@@ -184,7 +184,7 @@ def test_playlist_modes():
     assert Flp.parse(p.dumps()).playlist_items() == [
         {"position": 0, "pattern": 2, "length": 384, "track": 7}
     ]
-    with pytest.raises(FlpError, match="append or replace"):
+    with pytest.raises(FlpError, match="append, merge or replace"):
         p.set_playlist([(0, 1, 96, 1)], "oops")
     with pytest.raises(FlpError, match="1-500"):
         p.set_playlist([(0, 1, 96, 501)], "append")
