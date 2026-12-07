@@ -52,6 +52,16 @@ TOPICS = {
             "project, or a generated plan is too coarse.",
         ),
         Topic(
+            "sample",
+            "Chop and treat audio",
+            "Cut, re-order and treat audio the way producers do in FL Studio: slice a loop by "
+            "transients or grid, re-pattern it, stutter, gate, tape-stop, time-stretch, pitch, "
+            "pump, sweep and throw delays, then place the slices in a project as notes.",
+            "the user wants a sample flipped or chopped, a drum break re-patterned, vocal chops, "
+            "a stutter, glitch, tape stop, half-time, reverse or sidechain pump effect, a riser "
+            "or transition into a drop, or a loop fitted to another tempo or key.",
+        ),
+        Topic(
             "mix",
             "Mix and master",
             "Mix and master the open FL Studio project with measurements: fader balance, plugin "

@@ -144,11 +144,20 @@ def code_spans(text):
     return re.findall(r"`([^`\n]+)`", text)
 
 
+def recipe_arguments():
+    """Arguments the chop engine reads from a recipe: the sample guide writes them as key=value."""
+    from fl_mcp import chop
+
+    source = Path(chop.__file__).read_text(encoding="utf-8")
+    found = re.findall(r'(?:_num|_need)\(\s*op, "(\w+)"|op\.get\(\s*"(\w+)"|op\["(\w+)"\]', source)
+    return {name for group in found for name in group if name}
+
+
 @pytest.mark.parametrize("key", list(guides.TOPICS))
 def test_every_tool_and_argument_a_guide_names_exists(key):
     text = guides.body(key)
     names = {*NAMES, "fl_desk"}
-    known = tool_parameters()
+    known = tool_parameters() | (recipe_arguments() if key == "sample" else set())
     for span in code_spans(text):
         for tool in re.findall(r"\bfl_[a-z]+\b", span):
             assert tool in names, f"{key}: unknown tool {tool} in `{span}`"

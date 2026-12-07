@@ -26,6 +26,7 @@ from fl_mcp import (
     __version__,
     audio,
     chain,
+    chop,
     desk,
     guides,
     library,
@@ -776,6 +777,7 @@ async def fl_audio(
         "masking",
         "arc",
         "stems",
+        "chop",
         "status",
     ] = "analyze",
     path: Annotated[str | None, Field(description="audio file; default latest export")] = None,
@@ -789,12 +791,23 @@ async def fl_audio(
     ceiling: Annotated[float, Field(ge=-6, le=0, description="true peak limit, dBTP")] = -1.0,
     out_dir: Annotated[str | None, Field(description="render: output folder")] = None,
     split_mixer: Annotated[bool, Field(description="render: collect split mixer stems")] = False,
+    ops: Annotated[
+        str | None, Field(description="chop recipe: 'slice grid=1/8; order 0 3 2r'")
+    ] = None,
+    bpm: Annotated[float | None, Field(description="chop: tempo")] = None,
 ) -> str:
     """Audio & music intelligence. analyze: LUFS/TP/crest/stereo/spectrum/advice; render: export
     wav/mp3/ogg/flac/mid/zip (+split_mixer stems); compare: vs reference; transcribe: BPM+key;
-    masking: vocal vs backing EQ; arc: per-section LUFS; stems: stem balance; master: limiter."""
+    masking: vocal vs backing EQ; arc: per-section LUFS; stems: stem balance; master: limiter;
+    chop: slice/reorder/stutter/gate/stretch audio (sample guide)."""
     if action == "status":
         return _out({"analysis": audio.available(), **await _thread(render.status)})
+    if action == "chop":
+        if not path:
+            raise ToolError("chop needs path: the loop or sample to cut")
+        if not ops:
+            raise ToolError("chop needs ops, e.g. 'slice grid=1/8; order 0 0 3 2r' (sample guide)")
+        return _out(await _thread(chop.run, path, ops, bpm, out_dir))
     goal = target if target is not None else (GENRES[genre].lufs if genre else None)
     if action == "compare":
         if not reference:
