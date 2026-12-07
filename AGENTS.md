@@ -6,17 +6,20 @@
 # FL-MCP Production & Arrangement Rulebook
 
 ## 1. Autonomous Workflow Pipeline
-1. **Inspect First (`fl_state`)**: Always read the active project state (`status`, `channels`, `mixer`, `patterns`, `plugins`) before adding or modifying patterns, notes, or channels.
+1. **Inspect First (`fl_status`, `fl_list`)**: Always read the active project state (`fl_status`, then `fl_list` for channels, mixer, patterns and plugins) before adding or modifying patterns, notes, or channels.
 2. **Choose or Seed Template (`fl_produce`)**:
    - FL Studio MIDI scripts cannot spawn generator channels from thin air without desktop UI interaction or a pre-seeded `.flp` template.
-   - Discover available `.flp` templates via `fl_produce(action="templates")` or seed a multi-channel project from `~/.fl-mcp/templates/` before writing multi-instrument arrangements.
+   - Discover available `.flp` templates via `fl_produce(action="inspect", template="list")` or seed a multi-channel project from `~/.fl-mcp/templates/` before writing multi-instrument arrangements.
 3. **Library & Vault First (`fl_library`)**:
    - Search indexed drum kits, `~/.fl-mcp/assets/samples/` (TR-808, TR-909, Dirt-Samples), `~/.fl-mcp/assets/soundfonts/` (`TimGM6mb.sf2`, `FluidR3_GM.sf2`), and `~/.fl-mcp/assets/midi/` before asking the user for external packs.
    - Match samples by spectral centroid, attack time, decay profile, and RMS energy (`fl_library(action="similar")`).
+4. **Reference & Detail (`fl://guide/compose`)**:
+   - Before writing a note-level score, read `fl://example/score` and inspect a reference piece with `fl_produce(action="inspect", template="<file.mid>")`.
+   - Inspect your own score `.json` the same way until `detail` is empty or every remaining line is a decision.
 
 ## 2. Piano Roll vs. Step Sequencer Routing
 - **Step Sequencer (`fl_steps`)**: Use for 16-step percussive triggers (kick, snare, clap, closed/open hats, rimshots) when pitch is static.
-- **Piano Roll (`fl_notes` / `fl_score`)**:
+- **Piano Roll (`fl_notes`) and scores (`fl_produce(action="score")`)**:
   - Mandatory for pitched 808 basslines, chord progressions, arpeggios, counter-melodies, and 32nd/triplet hi-hat rolls.
   - **FL Studio 2025/2026 Sandbox Rule**: Piano roll scripts execute inside `Settings/Piano roll scripts` and read/write `inbox.json` and `state.json` in that folder when `FL_MCP_DIR` is not overridden.
 
@@ -39,7 +42,7 @@
 
 ## 1. Gain-Staging & Headroom Hierarchy
 1. **Pre-Mix Diagnostic (`fl_mix(action="doctor")`)**: Audit unrouted channels, clipping inserts (`>= 0.0 dBFS`), muted buses, and missing master safety limiters before moving faders.
-2. **Anchor-First Balance (`fl_mix(action="stage")`)**:
+2. **Anchor-First Balance (`fl_mix(action="balance")`)**:
    - **Kick & 808/Sub**: Anchor at `-9.0` to `-6.0 dBFS` individual peak so their summed bus sits near `-5.0 dBFS`.
    - **Snare / Clap / Lead Vocal**: Match perceived foreground punch (`-8.0` to `-6.5 dBFS`).
    - **Harmonic Bed (Keys, Pads, Guitars)**: Tuck `-14.0` to `-11.0 dBFS` with stereo width leaving center space for lead/vocal.
@@ -62,9 +65,9 @@ When comparing a foreground stem (vocal, lead synth, or kick) against a backing 
 
 # FL-MCP Mastering & Loudness Verification Rulebook
 
-## 1. Closed-Loop Render & Verification (`fl_render` + `fl_audio`)
+## 1. Closed-Loop Render & Verification (`fl_audio`)
 Never declare a mix or master complete based solely on mixer fader positions. Always execute the closed verification loop:
-1. Render a bounce via `fl_render` (or analyze the latest exported WAV/FLAC).
+1. Render a bounce via `fl_audio(action="render")` (or analyze the latest exported WAV/FLAC).
 2. Measure ITU-R BS.1770-4 loudness (`lufs_i`, `lufs_s_max`, `lufs_m_max`, `lra`), 4x oversampled `true_peak_db`, `crest_db`, stereo correlation (`corr`, `low_side_db`, `mono_loss_db`), and 7-band energy shares (`sub`, `bass`, `low_mid`, `mid`, `high_mid`, `high`, `air`).
 3. Apply corrective moves one parameter at a time and re-verify.
 
@@ -130,9 +133,9 @@ All FL-MCP Studio interfaces (`fl-mcp app`, `dashboard.html`, native Tkinter fal
 - **Single-Flight Serialized I/O**: A virtual MIDI port handles one request-response transaction at a time. When multiple AI clients (Claude, Cursor, Antigravity, Studio UI) run concurrently, route through the persistent `fl-mcp service` daemon (`http://127.0.0.1:8765/mcp`) so MIDI access is serialized safely.
 - **7-Bit Payload Budget**: Keep individual command payloads compact (`MAX_REQ = 16384` bytes TX, `_MAX_OUT = 8192` bytes RX); paginate large channel/mixer/plugin queries (`s`, `n`) rather than requesting unbounded dumps.
 
-## 2. Non-Destructive `.flp` Binary Surgery (`fl_flp`)
-- **Read-Only Inspection Default**: `summary`, `channels`, `patterns`, `notes`, `arrangements`, `mixer`, and `verify` never mutate the source `.flp`.
-- **Mandatory Backup Before Write**: Whenever cloning or patching a binary `.flp` project (`clone`, `set_tempo`, `swap_samples`), write to a distinct output path or create an automatic `.bak` copy first, and run structural chunk verification (`FLhd` + `FLdt` event stream integrity) before returning success.
+## 2. Non-Destructive `.flp` Binary Surgery (`fl_produce`)
+- **Read-Only Inspection Default**: `fl_produce(action="inspect")` (summary, channels, patterns, automation and `verify`) never mutates the source `.flp`.
+- **Write To A New File**: The `fl_produce` actions that write a project (`flp`, `arrange`, `score`) save a new `.flp` under `~/.fl-mcp` and leave the source untouched; they run structural verification (`FLhd` + `FLdt` event stream integrity, `verify`) before returning success.
 
 ## 3. Desktop Automation Guardrails (`fl_desk`)
 - **Opt-In Kill Switch**: Desktop UI automation (`fl_desk`) is disabled unless `~/.fl-mcp/desktop.on` exists (`fl-mcp desktop polite|stealth|foreground`).
