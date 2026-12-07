@@ -52,6 +52,7 @@ def _ensure_default_desktop(user32: Any) -> None:
                 except Exception:
                     pass
 
+
 LONG, DWORD, WORD = ctypes.c_int32, ctypes.c_uint32, ctypes.c_uint16
 ULONG_PTR = ctypes.c_size_t
 

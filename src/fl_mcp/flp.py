@@ -234,9 +234,7 @@ def set_soundfont_release(blob: bytes, release_value: int) -> bytes:
     return bytes(out)
 
 
-def patch_soundfont_blob(
-    blob: bytes, sf2_path: str, *, release: int | None = None
-) -> bytes:
+def patch_soundfont_blob(blob: bytes, sf2_path: str, *, release: int | None = None) -> bytes:
     """Replace the `.sf2` path (and optional release override) inside SoundFont Player event 213."""
     span = _find_soundfont_path_span(blob)
     if span is None:
@@ -1694,9 +1692,7 @@ def build_from_score(
         flp.set_time_signature(int(num), int(den), ticks=int(round(float(t_pos) * ticks_per_unit)))
 
     if score.get("tempo_map"):
-        pts = [
-            (int(round(float(p[0]) * ticks_per_unit)), float(p[1])) for p in score["tempo_map"]
-        ]
+        pts = [(int(round(float(p[0]) * ticks_per_unit)), float(p[1])) for p in score["tempo_map"]]
         flp.set_tempo_map(pts)
 
     end_tk = max((c[0] + c[2] for c in clips), default=int(round(max_end_unit * ticks_per_unit)))

@@ -50,6 +50,7 @@ from tests.flpgen import template
 
 def _make_minimal_sf2(path: Path) -> Path:
     """Build a valid minimal SoundFont 2.01 file with 2 zones (one short gen38, one missing)."""
+
     def _chunk(cid: bytes, payload: bytes) -> bytes:
         pad = b"\x00" if (len(payload) & 1) else b""
         return cid + struct.pack("<I", len(payload)) + payload + pad
@@ -291,9 +292,7 @@ def test_calibrate_build_flp_and_analyze_wav(tmp_path: Path):
     flute_r, cello_r = rep["channels"]
     assert flute_r["status"] == "OK"
     assert flute_r["atk_ms"] is not None and flute_r["atk_ms"] < 30.0
-    assert flute_r["recommended_level_db"] == pytest.approx(
-        -38.0 - flute_r["body_rms_db"], abs=0.2
-    )
+    assert flute_r["recommended_level_db"] == pytest.approx(-38.0 - flute_r["body_rms_db"], abs=0.2)
     assert "SLAM_CUT" in cello_r["status"]
     assert "DRY_TAIL" in cello_r["status"]
 
@@ -464,9 +463,7 @@ async def test_plugin_enums_acoustic_recipes_dismiss_and_space_fallback(fl, monk
 
     fl.fake.tracks[12]["slots"] = {0: "Fruity Limiter"}
     fl.fake.params[("m", 12, 0)] = [["Gain", 0.5, "db"]]
-    info = await _call_tool(
-        "fl_param", {"target": "mixer", "index": 12, "slot": 0, "view": "info"}
-    )
+    info = await _call_tool("fl_param", {"target": "mixer", "index": 12, "slot": 0, "view": "info"})
     assert info["plugin"] == "Fruity Limiter"
     assert "enums" in info and "comp_only" in info["enums"]
 

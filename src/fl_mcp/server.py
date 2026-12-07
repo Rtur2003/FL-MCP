@@ -1138,7 +1138,16 @@ def _build_score(template_path: str, score_path: str) -> dict[str, Any]:
 async def fl_produce(
     action: Annotated[
         Literal[
-            "make", "plan", "apply", "queue", "midi", "flp", "arrange", "score", "inspect", "show",
+            "make",
+            "plan",
+            "apply",
+            "queue",
+            "midi",
+            "flp",
+            "arrange",
+            "score",
+            "inspect",
+            "show",
             "genres",
         ],
         Field(description="make = plan + deliver; arrange = loop->song .flp; score = json->.flp"),

@@ -68,9 +68,7 @@ def _doctor() -> int:
             )
         else:
             fix = "run `fl-mcp install`, then restart FL Studio"
-        print(
-            f"FL Studio   : OUTDATED script v{live_ver} (need v{SCRIPT_VERSION}); {fix}"
-        )
+        print(f"FL Studio   : OUTDATED script v{live_ver} (need v{SCRIPT_VERSION}); {fix}")
         _extras()
         return 1
     print(f"FL Studio   : ok, {info.get('fl')} (API {info.get('api')}, script v{live_ver})")
@@ -992,9 +990,7 @@ def main(argv: list[str] | None = None) -> None:
                 print(f"Removed {res['removed']} render dir(s), freed {mb} MB")
             raise SystemExit(0)
         dirs = [d for d in root.iterdir() if d.is_dir()] if root.is_dir() else []
-        total_b = sum(
-            f.stat().st_size for d in dirs for f in d.rglob("*") if f.is_file()
-        )
+        total_b = sum(f.stat().st_size for d in dirs for f in d.rglob("*") if f.is_file())
         info = {"dir": str(root), "count": len(dirs), "bytes": total_b}
         if args.json:
             print(json.dumps(info, indent=2))

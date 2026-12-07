@@ -260,7 +260,6 @@ def wait_fl_title(substr: str, timeout: float = 45.0) -> tuple[int | None, str]:
     return find_fl_window()
 
 
-
 def build_gfxcapture_cmd(
     ffmpeg_exe: str,
     out_mp4: str | Path,
@@ -357,13 +356,9 @@ def capture_fl_video(
         restore_foreground(prev_fg, skip=hwnd)
         _mute(True)
 
-        cmd = build_gfxcapture_cmd(
-            ff, out, duration_s, window_title=window_title, fps=fps, crf=crf
-        )
+        cmd = build_gfxcapture_cmd(ff, out, duration_s, window_title=window_title, fps=fps, crf=crf)
         t_ff = time.monotonic()
-        proc = subprocess.Popen(
-            cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True
-        )
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
         playing = False
         try:
             time.sleep(startup_s)

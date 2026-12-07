@@ -468,9 +468,7 @@ def _fl_render_prefs(
         finally:
             if applied:
                 try:
-                    with winreg.OpenKey(
-                        winreg.HKEY_CURRENT_USER, subkey, 0, winreg.KEY_WRITE
-                    ) as k:
+                    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey, 0, winreg.KEY_WRITE) as k:
                         for name, prev in saved.items():
                             if prev is None:
                                 with contextlib.suppress(OSError):
@@ -527,9 +525,7 @@ def render(
     # Apply temporary Windows registry overrides only for real FL launches (never mock popen)
     want_prefs = popen is None and (split_mixer or tail is not None or trim_pdc is not None)
     prefs_ctx = (
-        _fl_render_prefs(
-            split_mixer=True if split_mixer else None, tail=tail, trim_pdc=trim_pdc
-        )
+        _fl_render_prefs(split_mixer=True if split_mixer else None, tail=tail, trim_pdc=trim_pdc)
         if want_prefs
         else contextlib.nullcontext(False)
     )
