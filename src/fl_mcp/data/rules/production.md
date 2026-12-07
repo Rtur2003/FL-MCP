@@ -1,17 +1,20 @@
 # FL-MCP Production & Arrangement Rulebook
 
 ## 1. Autonomous Workflow Pipeline
-1. **Inspect First (`fl_state`)**: Always read the active project state (`status`, `channels`, `mixer`, `patterns`, `plugins`) before adding or modifying patterns, notes, or channels.
+1. **Inspect First (`fl_status`, `fl_list`)**: Always read the active project state (`fl_status`, then `fl_list` for channels, mixer, patterns and plugins) before adding or modifying patterns, notes, or channels.
 2. **Choose or Seed Template (`fl_produce`)**:
    - FL Studio MIDI scripts cannot spawn generator channels from thin air without desktop UI interaction or a pre-seeded `.flp` template.
-   - Discover available `.flp` templates via `fl_produce(action="templates")` or seed a multi-channel project from `~/.fl-mcp/templates/` before writing multi-instrument arrangements.
+   - Discover available `.flp` templates via `fl_produce(action="inspect", template="list")` or seed a multi-channel project from `~/.fl-mcp/templates/` before writing multi-instrument arrangements.
 3. **Library & Vault First (`fl_library`)**:
    - Search indexed drum kits, `~/.fl-mcp/assets/samples/` (TR-808, TR-909, Dirt-Samples), `~/.fl-mcp/assets/soundfonts/` (`TimGM6mb.sf2`, `FluidR3_GM.sf2`), and `~/.fl-mcp/assets/midi/` before asking the user for external packs.
    - Match samples by spectral centroid, attack time, decay profile, and RMS energy (`fl_library(action="similar")`).
+4. **Reference & Detail (`fl://guide/compose`)**:
+   - Before writing a note-level score, read `fl://example/score` and inspect a reference piece with `fl_produce(action="inspect", template="<file.mid>")`.
+   - Inspect your own score `.json` the same way until `detail` is empty or every remaining line is a decision.
 
 ## 2. Piano Roll vs. Step Sequencer Routing
 - **Step Sequencer (`fl_steps`)**: Use for 16-step percussive triggers (kick, snare, clap, closed/open hats, rimshots) when pitch is static.
-- **Piano Roll (`fl_notes` / `fl_score`)**:
+- **Piano Roll (`fl_notes`) and scores (`fl_produce(action="score")`)**:
   - Mandatory for pitched 808 basslines, chord progressions, arpeggios, counter-melodies, and 32nd/triplet hi-hat rolls.
   - **FL Studio 2025/2026 Sandbox Rule**: Piano roll scripts execute inside `Settings/Piano roll scripts` and read/write `inbox.json` and `state.json` in that folder when `FL_MCP_DIR` is not overridden.
 

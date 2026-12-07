@@ -2,7 +2,7 @@
 
 ## 1. Gain-Staging & Headroom Hierarchy
 1. **Pre-Mix Diagnostic (`fl_mix(action="doctor")`)**: Audit unrouted channels, clipping inserts (`>= 0.0 dBFS`), muted buses, and missing master safety limiters before moving faders.
-2. **Anchor-First Balance (`fl_mix(action="stage")`)**:
+2. **Anchor-First Balance (`fl_mix(action="balance")`)**:
    - **Kick & 808/Sub**: Anchor at `-9.0` to `-6.0 dBFS` individual peak so their summed bus sits near `-5.0 dBFS`.
    - **Snare / Clap / Lead Vocal**: Match perceived foreground punch (`-8.0` to `-6.5 dBFS`).
    - **Harmonic Bed (Keys, Pads, Guitars)**: Tuck `-14.0` to `-11.0 dBFS` with stereo width leaving center space for lead/vocal.

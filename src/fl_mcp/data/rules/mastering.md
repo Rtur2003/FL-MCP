@@ -1,8 +1,8 @@
 # FL-MCP Mastering & Loudness Verification Rulebook
 
-## 1. Closed-Loop Render & Verification (`fl_render` + `fl_audio`)
+## 1. Closed-Loop Render & Verification (`fl_audio`)
 Never declare a mix or master complete based solely on mixer fader positions. Always execute the closed verification loop:
-1. Render a bounce via `fl_render` (or analyze the latest exported WAV/FLAC).
+1. Render a bounce via `fl_audio(action="render")` (or analyze the latest exported WAV/FLAC).
 2. Measure ITU-R BS.1770-4 loudness (`lufs_i`, `lufs_s_max`, `lufs_m_max`, `lra`), 4x oversampled `true_peak_db`, `crest_db`, stereo correlation (`corr`, `low_side_db`, `mono_loss_db`), and 7-band energy shares (`sub`, `bass`, `low_mid`, `mid`, `high_mid`, `high`, `air`).
 3. Apply corrective moves one parameter at a time and re-verify.
 

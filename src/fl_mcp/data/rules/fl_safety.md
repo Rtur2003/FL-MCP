@@ -5,9 +5,9 @@
 - **Single-Flight Serialized I/O**: A virtual MIDI port handles one request-response transaction at a time. When multiple AI clients (Claude, Cursor, Antigravity, Studio UI) run concurrently, route through the persistent `fl-mcp service` daemon (`http://127.0.0.1:8765/mcp`) so MIDI access is serialized safely.
 - **7-Bit Payload Budget**: Keep individual command payloads compact (`MAX_REQ = 16384` bytes TX, `_MAX_OUT = 8192` bytes RX); paginate large channel/mixer/plugin queries (`s`, `n`) rather than requesting unbounded dumps.
 
-## 2. Non-Destructive `.flp` Binary Surgery (`fl_flp`)
-- **Read-Only Inspection Default**: `summary`, `channels`, `patterns`, `notes`, `arrangements`, `mixer`, and `verify` never mutate the source `.flp`.
-- **Mandatory Backup Before Write**: Whenever cloning or patching a binary `.flp` project (`clone`, `set_tempo`, `swap_samples`), write to a distinct output path or create an automatic `.bak` copy first, and run structural chunk verification (`FLhd` + `FLdt` event stream integrity) before returning success.
+## 2. Non-Destructive `.flp` Binary Surgery (`fl_produce`)
+- **Read-Only Inspection Default**: `fl_produce(action="inspect")` (summary, channels, patterns, automation and `verify`) never mutates the source `.flp`.
+- **Write To A New File**: The `fl_produce` actions that write a project (`flp`, `arrange`, `score`) save a new `.flp` under `~/.fl-mcp` and leave the source untouched; they run structural verification (`FLhd` + `FLdt` event stream integrity, `verify`) before returning success.
 
 ## 3. Desktop Automation Guardrails (`fl_desk`)
 - **Opt-In Kill Switch**: Desktop UI automation (`fl_desk`) is disabled unless `~/.fl-mcp/desktop.on` exists (`fl-mcp desktop polite|stealth|foreground`).
