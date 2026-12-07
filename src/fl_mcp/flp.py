@@ -7,9 +7,11 @@ only by cloning structure that FL Studio itself wrote into the template. Format 
 the public reverse-engineering work (see NOTICE); no code from it is included.
 """
 
+import math
 import re
 import struct
 import zipfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -26,6 +28,13 @@ NEW_PAT, PAT_NAME, PAT_COLOR, AUTOMATION_DATA, NOTES, INIT_EVENTS = 65, 193, 150
 NEW_ARR, PLAYLIST = 99, 233
 TIME_MARKER_POS, TIME_MARKER_NAME, TIME_MARKER_NUM, TIME_MARKER_DEN = 148, 205, 33, 34
 REC_TEMPO = 0x40000005
+SONG_MODE = 9  # 1 = song mode (the playlist plays), 0 = pattern mode (one pattern plays)
+AUTOMATION_PATTERN = "Automation"
+# Event automation targets. FL plays these REC ids back from pattern event data (223); ids and
+# value ranges were measured on FL Studio renders. Mixer ids are (0x7000 + insert * 0x40) << 16.
+INSERT_PARAMS = {"vol": 0x1FC0, "pan": 0x1FC1, "stereo": 0x1FC2}
+CHANNEL_PARAMS = {"vol": 0, "pan": 1, "cutoff": 2, "res": 3}
+MAX_AUTOMATION_EVENTS = 200_000
 REEVERB2_FIELDS = {
     "highcut": 2,
     "lowcut": 3,
@@ -697,6 +706,8 @@ class Flp:
             "named_pattern_with_notes": self._seed_pattern() is not None,
             "sampler_channel": any(c.kind == "sampler" for c in self.channels()),
             "playlist_items": len(self.playlist_items()) if has_playlist else 0,
+            "song_mode": self.song_mode,
+            "automation": self.automation(),
         }
 
     # ---- patching
@@ -798,7 +809,10 @@ class Flp:
         *,
         synthesize: bool = False,
     ) -> int:
-        """items: (position ticks, pattern iid, length ticks, track 1-500); returns the count."""
+        """items: (position ticks, pattern iid, length ticks, track 1-500); returns the count.
+
+        `append` starts after the last existing clip, `merge` keeps existing clips and places the
+        new ones at their own positions, `replace` drops existing clips."""
         ev = self._playlist_event(arrangement)
         size = self._record_size(ev.data)
         old = [ev.data[k : k + size] for k in range(0, len(ev.data), size)]
@@ -841,8 +855,8 @@ class Flp:
                 struct.unpack_from("<I", r)[0] + struct.unpack_from("<I", r, 8)[0] for r in old
             )
             start = -(-start // (4 * self.ppq)) * 4 * self.ppq  # next bar line
-        elif mode not in ("append", "replace"):
-            raise FlpError("playlist mode must be append or replace")
+        elif mode not in ("append", "replace", "merge"):
+            raise FlpError("playlist mode must be append, merge or replace")
         new = []
         for idx, (pos, iid, length, track) in enumerate(items, start=1):
             if not 1 <= track <= 500:
@@ -853,11 +867,13 @@ class Flp:
             if not old and size >= 60:
                 struct.pack_into("<I", rec, 32, idx)
             new.append(bytes(rec))
-        merged = (old if mode == "append" else []) + new
+        merged = (old if mode in ("append", "merge") else []) + new
         merged.sort(
             key=lambda r: (struct.unpack_from("<I", r)[0], -struct.unpack_from("<H", r, 12)[0])
         )
         ev.data, ev.raw = b"".join(merged), None
+        if new:
+            self.set_song_mode(True)
         return len(new)
 
     def _version_major(self) -> int:
@@ -1035,7 +1051,7 @@ class Flp:
         if raw is None:
             if gain_db is None:
                 raise FlpError("set_mixer_fader needs gain_db or raw")
-            raw = max(0, min(16000, int(round(12800 * (10.0 ** (float(gain_db) / 20.0))))))
+            raw = max(0, min(16000, int(round(12800 * fader_position(gain_db)))))
         return self.patch_init_events({(insert, 0x1FC0): int(raw)})
 
     def set_mixer_pan(self, insert: int, pan: float) -> int:
@@ -1066,7 +1082,7 @@ class Flp:
         """Configure a mixer insert offline (name, fader dB, pan, stereo sep, sends) in 1 call."""
         updates: dict[tuple[int, int], int] = {}
         if gain_db is not None:
-            raw_v = max(0, min(16000, int(round(12800 * (10.0 ** (float(gain_db) / 20.0))))))
+            raw_v = max(0, min(16000, int(round(12800 * fader_position(gain_db)))))
             updates[(insert, 0x1FC0)] = raw_v
         if pan is not None:
             updates[(insert, 0x1FC1)] = max(-6400, min(6400, int(round(float(pan) * 6400))))
@@ -1194,33 +1210,158 @@ class Flp:
         pattern_iid: int | None = None,
         arrangement: int = 0,
     ) -> dict[str, Any]:
-        """Write a multi-point tempo map: base TEMPO + event-223 REC_Tempo automation + markers."""
+        """Write a multi-point tempo map: base TEMPO plus REC_Tempo event automation.
+
+        The points go to the dedicated automation pattern unless `pattern_iid` names a pattern
+        that holds notes."""
         if not points:
             raise FlpError("tempo map needs at least one (ticks, bpm) point")
         ordered = sorted((int(t), float(b)) for t, b in points)
         if ordered[0][0] < 0 or any(not 10.0 <= b <= 522.0 for _, b in ordered):
             raise FlpError("tempo points need ticks >= 0 and bpm in 10..522")
         self.set_tempo(ordered[0][1])
-        auto_blob = b"".join(
-            struct.pack("<IIi", tick, REC_TEMPO, int(round(bpm * 1000))) for tick, bpm in ordered
-        )
+        lane = [(tick, int(round(bpm * 1000))) for tick, bpm in ordered]
         blocks = self._pattern_blocks()
-        target_pat = pattern_iid or (min(blocks) if blocks else 1)
-        if target_pat in blocks and blocks[target_pat]["notes"]:
-            s, e = blocks[target_pat]["notes"][0]
+        if pattern_iid in blocks and blocks[pattern_iid]["notes"]:
+            auto_blob = b"".join(struct.pack("<IIi", t, REC_TEMPO, v) for t, v in lane)
+            s, e = blocks[pattern_iid]["notes"][0]
             existing_auto = next((x for x in self.events[s:e] if x.id == AUTOMATION_DATA), None)
             if existing_auto is not None:
                 existing_auto.data, existing_auto.raw = auto_blob, None
             else:
                 self.events.insert(e, Event(AUTOMATION_DATA, auto_blob))
+            target_pat = pattern_iid
         else:
-            anchor = self._first_arrangement()
-            self.events[anchor:anchor] = [
-                Event(NEW_PAT, struct.pack("<H", target_pat)),
-                Event(PAT_NAME, _utf16("Tempo Map")),
-                Event(AUTOMATION_DATA, auto_blob),
-            ]
+            target_pat = self.set_automation({REC_TEMPO: lane}, arrangement=arrangement)["pattern"]
         return {"base_bpm": ordered[0][1], "points": len(ordered), "pattern": target_pat}
+
+    def set_song_mode(self, song: bool = True) -> None:
+        """Song mode plays the playlist; in pattern mode FL plays and renders one pattern only."""
+        ev = self.first(SONG_MODE)
+        if ev is None:
+            anchor = next((i for i, e in enumerate(self.events) if e.id == TEMPO), -1) + 1
+            ev = Event(SONG_MODE, b"\x00")
+            self.events.insert(anchor, ev)
+        ev.data, ev.raw = bytes([1 if song else 0]), None
+
+    @property
+    def song_mode(self) -> bool:
+        ev = self.first(SONG_MODE)
+        return bool(ev is not None and ev.data[:1] == b"\x01")
+
+    def _automation_events(self) -> list[tuple[int, Event]]:
+        out, pat = [], 0
+        for ev in self.events:
+            if ev.id == NEW_PAT:
+                pat = struct.unpack("<H", ev.data)[0]
+            elif ev.id == AUTOMATION_DATA:
+                out.append((pat, ev))
+        return out
+
+    def automation(self) -> list[dict[str, Any]]:
+        """Event automation stored in patterns, one row per pattern and target (raw values)."""
+        rows: dict[tuple[int, int], list[tuple[int, int]]] = {}
+        for pat, ev in self._automation_events():
+            for off in range(0, len(ev.data) - 11, 12):
+                tick, rid, val = struct.unpack_from("<IIi", ev.data, off)
+                rows.setdefault((pat, rid), []).append((tick, val))
+        return [
+            {
+                "pattern": pat,
+                "target": describe_automation_id(rid),
+                "id": rid,
+                "points": len(pts),
+                "ticks": [min(t for t, _ in pts), max(t for t, _ in pts)],
+                "range": [min(v for _, v in pts), max(v for _, v in pts)],
+            }
+            for (pat, rid), pts in sorted(rows.items())
+        ]
+
+    def set_automation(
+        self,
+        lanes: dict[int, list[tuple[int, int]]],
+        *,
+        track: int | None = None,
+        arrangement: int = 0,
+    ) -> dict[str, Any]:
+        """Write event automation lanes, {REC id: [(tick, raw value), ...]}, to one pattern.
+
+        The lanes live in a pattern named "Automation" that holds no notes. FL plays pattern
+        event data from the playlist only, so the pattern gets a clip at tick 0 on a free
+        playlist track and the project is switched to song mode. Lanes written earlier stay
+        unless the same id is written again."""
+        fresh: dict[tuple[int, int], int] = {}  # the last value written for a tick wins
+        for rid, pts in lanes.items():
+            if not 0 <= int(rid) <= 0xFFFFFFFF:
+                raise FlpError(f"automation id {rid} is out of range")
+            for tick, val in pts:
+                if int(tick) < 0 or not -(2**31) <= int(val) < 2**31:
+                    raise FlpError("automation points need ticks >= 0 and 32-bit values")
+                fresh[(int(tick), int(rid))] = int(val)
+        if not fresh:
+            raise FlpError("automation needs at least one point")
+        blocks = self._pattern_blocks()
+        iid, span = None, None
+        for pid, blk in blocks.items():
+            for s, e in blk["meta"]:
+                if any(
+                    x.id == PAT_NAME and _text(x.data) == AUTOMATION_PATTERN
+                    for x in self.events[s:e]
+                ):
+                    iid, span = pid, (s, e)
+        kept: list[tuple[int, int, int]] = []
+        existing = None
+        if span is not None:
+            existing = next(
+                (x for x in self.events[span[0] : span[1]] if x.id == AUTOMATION_DATA), None
+            )
+            if existing is not None:
+                for off in range(0, len(existing.data) - 11, 12):
+                    rec = struct.unpack_from("<IIi", existing.data, off)
+                    if rec[1] not in lanes:
+                        kept.append(rec)
+        records = sorted(kept + [(t, rid, val) for (t, rid), val in fresh.items()])
+        if len(records) > MAX_AUTOMATION_EVENTS:
+            raise FlpError(f"automation is limited to {MAX_AUTOMATION_EVENTS} events")
+        blob = b"".join(struct.pack("<IIi", *rec) for rec in records)
+        if existing is not None:
+            existing.data, existing.raw = blob, None
+        elif span is not None:
+            self.events.insert(span[1], Event(AUTOMATION_DATA, blob))
+        else:
+            iid = max(blocks, default=0) + 1
+            anchor = next(
+                (idx for idx, ev in enumerate(self.events) if ev.id in (NEW_ARR, PLAYLIST)),
+                len(self.events),
+            )
+            self.events[anchor:anchor] = [
+                Event(NEW_PAT, struct.pack("<H", iid)),
+                Event(PAT_COLOR, bytes([255, 122, 47, 0])),
+                Event(PAT_NAME, _utf16(AUTOMATION_PATTERN)),
+                Event(AUTOMATION_DATA, blob),
+            ]
+        placed = None
+        if any(e.id == PLAYLIST for e in self.events):
+            items = self.playlist_items(arrangement)
+            clip = next((it for it in items if it.get("pattern") == iid), None)
+            if clip is not None:
+                placed = clip["track"]
+            else:
+                placed = track or min(500, max((it["track"] for it in items), default=0) + 1)
+                bar = 4 * self.ppq
+                end = max([records[-1][0], 1, *(it["position"] + it["length"] for it in items)])
+                self.set_playlist(
+                    [(0, iid, -(-end // bar) * bar, placed)],
+                    mode="merge",
+                    arrangement=arrangement,
+                    synthesize=True,
+                )
+        return {
+            "pattern": iid,
+            "events": len(records),
+            "lanes": len({rec[1] for rec in records}),
+            "track": placed,
+        }
 
     def verify(self) -> dict[str, Any]:
         """Run an offline structural & musical readiness check on this `.flp`."""
@@ -1304,6 +1445,117 @@ class Flp:
 
 
 # ---------------------------------------------------------------- plan -> project
+
+
+def fader_position(gain_db: float) -> float:
+    """Fader travel (1.0 = 0 dB) for a gain in dB on FL's volume curve, gain = (11^x - 1) / 10.
+
+    Mixer faders and channel volume share the curve; it was measured on FL Studio renders."""
+    gain = 10.0 ** (max(float(gain_db), -120.0) / 20.0)
+    return math.log(1.0 + 10.0 * gain, 11)
+
+
+def _clamp(value: float, lo: int, hi: int) -> int:
+    return max(lo, min(hi, int(round(value))))
+
+
+def automation_target(
+    target: str, channels: dict[str, int] | None = None
+) -> tuple[int, Callable[[float], int]]:
+    """Resolve an automation target to its REC id and a converter from natural units to raw.
+
+    Targets: `insert:<n>:vol|pan|stereo` and `master:vol|pan|stereo` (vol in dB, pan and stereo
+    -1..1), `channel:<name or iid>:vol|pan|cutoff|res` (vol, cutoff, res 0..1, pan -1..1),
+    `tempo` (BPM) and `raw:<id>` (raw integer values)."""
+    text = str(target).strip()
+    kind, _, rest = text.partition(":")
+    kind = kind.lower()
+    try:
+        if kind == "tempo" and not rest:
+            return REC_TEMPO, lambda v: _clamp(v * 1000, 10_000, 522_000)
+        if kind == "raw":
+            return int(rest, 0), lambda v: int(round(v))
+        if kind in ("master", "insert"):
+            num, _, param = rest.partition(":") if kind == "insert" else ("0", "", rest)
+            insert = int(num)
+            if not 0 <= insert <= 500 or param.lower() not in INSERT_PARAMS:
+                raise ValueError
+            rid = ((0x7000 + insert * 0x40) << 16) | INSERT_PARAMS[param.lower()]
+            if param.lower() == "vol":
+                return rid, lambda v: _clamp(12800 * fader_position(v), 0, 16000)
+            return rid, lambda v: _clamp(v * 6400, -6400, 6400)
+        if kind == "channel":
+            name, _, param = rest.rpartition(":")
+            lookup = {str(k).lower(): int(i) for k, i in (channels or {}).items()}
+            iid = lookup[name.lower()] if name.lower() in lookup else int(name)
+            if not 0 <= iid < 0x1000 or param.lower() not in CHANNEL_PARAMS:
+                raise ValueError
+            rid = (iid << 16) | CHANNEL_PARAMS[param.lower()]
+            if param.lower() == "vol":
+                return rid, lambda v: _clamp(v * 12800, 0, 12800)
+            if param.lower() == "pan":
+                return rid, lambda v: _clamp(6400 + v * 6400, 0, 12800)
+            return rid, lambda v: _clamp(v * 256, 0, 256)
+    except (ValueError, KeyError):
+        pass
+    raise FlpError(
+        f"unknown automation target {target!r}: use insert:<n>:vol|pan|stereo, "
+        "master:vol|pan|stereo, channel:<name>:vol|pan|cutoff|res, tempo or raw:<id>"
+    )
+
+
+def describe_automation_id(rid: int) -> str:
+    """The automation target name of a REC id, or `raw:0x...` for ids without a name here."""
+    hi, lo = rid >> 16, rid & 0xFFFF
+    if rid == REC_TEMPO:
+        return "tempo"
+    if 0x7000 <= hi < 0x7000 + 501 * 0x40 and hi % 0x40 == 0:
+        name = next((k for k, v in INSERT_PARAMS.items() if v == lo), None)
+        if name:
+            insert = (hi - 0x7000) // 0x40
+            return f"master:{name}" if insert == 0 else f"insert:{insert}:{name}"
+    if hi < 0x1000:
+        name = next((k for k, v in CHANNEL_PARAMS.items() if v == lo), None)
+        if name:
+            return f"channel:{hi}:{name}"
+    return f"raw:0x{rid:08x}"
+
+
+def automation_lanes(
+    specs: list[dict[str, Any]],
+    ticks_per_unit: float,
+    ppq: int,
+    channels: dict[str, int] | None = None,
+) -> dict[int, list[tuple[int, int]]]:
+    """Turn score automation into REC id lanes for `Flp.set_automation`.
+
+    Each spec is `{"target", "points": [[time, value], ...], "curve": "linear" | "hold"}`.
+    FL plays event automation as steps, so a linear segment is written as one event every
+    1/32 note."""
+    step = max(1, ppq // 8)
+    lanes: dict[int, list[tuple[int, int]]] = {}
+    for spec in specs:
+        rid, to_raw = automation_target(str(spec.get("target", "")), channels)
+        curve = str(spec.get("curve") or "linear").lower()
+        if curve not in ("linear", "hold"):
+            raise FlpError("automation curve must be linear or hold")
+        pts = sorted((float(p[0]), float(p[1])) for p in (spec.get("points") or []))
+        if not pts or pts[0][0] < 0:
+            raise FlpError(f"automation {spec.get('target')!r} needs points with time >= 0")
+        lane: list[tuple[int, int]] = []
+        for (t0, v0), (t1, v1) in zip(pts, pts[1:], strict=False):
+            a, b = int(round(t0 * ticks_per_unit)), int(round(t1 * ticks_per_unit))
+            if curve == "hold" or b - a <= step:
+                lane.append((a, to_raw(v0)))
+                continue
+            lane.extend((t, to_raw(v0 + (v1 - v0) * (t - a) / (b - a))) for t in range(a, b, step))
+        lane.append((int(round(pts[-1][0] * ticks_per_unit)), to_raw(pts[-1][1])))
+        deduped = [lane[0]]
+        for point in lane[1:]:
+            if point[1] != deduped[-1][1]:
+                deduped.append(point)
+        lanes[rid] = deduped
+    return lanes
 
 
 def note_record(
@@ -1507,6 +1759,8 @@ def build_from_score(
       - `chord_bounds`: optional extra chord-change times in seconds
       - `inserts`: optional dict `{insert_idx: {name, gain_db, pan, stereo, sends}}`
       - `hall`: optional dict for `patch_fruity_reeverb2(..., send_bus=True)`
+      - `automation`: optional list of `{target, points: [[time, value]], curve}` in the score's
+        time unit (see `automation_target` for targets and units)
     """
     from fl_mcp.music import articulation as artic
     from fl_mcp.music.theory import (
@@ -1594,9 +1848,9 @@ def build_from_score(
         pan = float(spec["pan"]) if spec.get("pan") is not None else None
         vol: float | None = None
         if spec.get("level_db") is not None:
-            # Map level_db relative to 0 dB = 10000/12800 (~0.78125)
-            gain = 10.0 ** (float(spec["level_db"]) / 20.0)
-            vol = max(0.0, min(1.0, (10000.0 / 12800.0) * gain))
+            # level_db is relative to the channel default, 10000/12800 on FL's volume curve
+            default_db = 20.0 * math.log10((11.0 ** (10000.0 / 12800.0) - 1.0) / 10.0)
+            vol = max(0.0, min(1.0, fader_position(default_db + float(spec["level_db"]))))
         if kind in ("wav", "sampler"):
             sample_path = str(spec.get("wav") or spec.get("sample") or "")
             if not sample_path:
@@ -1696,6 +1950,13 @@ def build_from_score(
         flp.set_tempo_map(pts)
 
     end_tk = max((c[0] + c[2] for c in clips), default=int(round(max_end_unit * ticks_per_unit)))
+    auto_report: dict[str, Any] | None = None
+    if score.get("automation"):
+        lanes = automation_lanes(list(score["automation"]), ticks_per_unit, ppq, ch_iids)
+        # an event on or after the end tick adds a bar to the song
+        auto_report = flp.set_automation(
+            {rid: [(min(t, end_tk - 1), v) for t, v in pts] for rid, pts in lanes.items()}
+        )
     flp.set_end_marker(end_tk, create=True)
 
     out_path = Path(out).expanduser().resolve()
@@ -1712,4 +1973,5 @@ def build_from_score(
         "harmony_audit": harmony_audit,
         "articulation": physics,
         "melody_audit": melody_audit,
+        "automation": auto_report,
     }
