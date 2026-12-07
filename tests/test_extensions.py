@@ -604,6 +604,7 @@ def test_onboarding_registry_diagnostics_new_clients_mac_jxa_and_ocr(monkeypatch
         assert Path(r["path"]).is_file()
 
     # 2. install.configure_fl_midi refuses when FL Studio is running
+    real_platform = sys.platform
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(install, "is_fl_running", lambda: True)
     running_res = install.configure_fl_midi("FL MCP")
@@ -677,6 +678,7 @@ def test_onboarding_registry_diagnostics_new_clients_mac_jxa_and_ocr(monkeypatch
     assert diag["configured"] is True
 
     # 4. dashboard dispatch_action("onboard") & build_state metadata
+    monkeypatch.setattr(sys, "platform", real_platform)
     monkeypatch.setattr(
         install,
         "onboard",
@@ -687,7 +689,7 @@ def test_onboarding_registry_diagnostics_new_clients_mac_jxa_and_ocr(monkeypatch
         },
     )
     onb_act = dashboard.dispatch_action({"action": "onboard"})
-    assert onb_act["ok"] is True and onb_act["action"] == "onboard"
+    assert onb_act["ok"] is True and onb_act["action"] == "onboard", onb_act
     state = dashboard.build_state()
     assert state["meta"]["tools_count"] >= 14 and "context" in state
 

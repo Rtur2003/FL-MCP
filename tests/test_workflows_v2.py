@@ -46,6 +46,7 @@ from fl_mcp.flp import (
 )
 from fl_mcp.music import theory
 from tests.flpgen import template
+from tests.names import NtOs
 
 
 def _make_minimal_sf2(path: Path) -> Path:
@@ -473,7 +474,7 @@ async def test_plugin_enums_acoustic_recipes_dismiss_and_space_fallback(fl, monk
     )
     monkeypatch.setattr(capture, "find_fl_window", lambda: (12345, "Song - FL Studio 2025"))
     monkeypatch.setattr(capture, "toggle_play_space", lambda hwnd: hwnd == 12345)
-    monkeypatch.setattr(server.os, "name", "nt")
+    monkeypatch.setattr(server, "os", NtOs())
     tr_out = await _call_tool("fl_transport", {"action": "play"})
     assert tr_out == {
         "fallback": "win32_space",
