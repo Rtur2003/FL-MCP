@@ -7,6 +7,7 @@ MCP server for **FL Studio**. Any MCP client that can start a local server (Clau
 - **Beyond the API.** Where FL's scripting API stops (load a plugin, write notes, export audio, create channels), a ladder of other routes takes over: FL's own UI driven from inside FL, generated `.flp` projects, FL's command-line render, and the desktop. See `docs/CAPABILITIES.md`.
 - **Guides for every client.** What a model needs to know about producing, mixing and plugins ships as MCP resources and prompts, and as a Claude Code plugin with skills.
 - **Safe link to FL:** a small controller script inside FL answers framed MIDI CC messages. No `exec`/`eval`, no network, no SysEx. Only allowlisted FL API modules are reachable.
+- **Audio, not only notes.** `fl_audio action=chop` slices a loop by transients or grid, re-orders it, and stutters, gates, tape-stops, stretches, pumps and sweeps it, then hands the slices back as notes on sampler channels. A project built that way matches the engine sample for sample in an FL Studio render.
 - Windows and macOS, FL Studio 2024+ (scripting API 33+). Python 3.10-3.12 (`python-rtmidi` has no wheels for 3.13+; `uv` picks a matching Python for you).
 
 > **Status.** Verified live against **FL Studio 2025 (`Producer Edition v25.2.5 [build 5319]`, API 40)** on Windows 11 (`fl-mcp selftest --deep`: 17/17 checks passing), as well as against a stateful fake FL built on the official API stubs, real FL Studio project files (`.flp`), and the ITU-R BS.1770 reference loudness filter. After setup run `fl-mcp selftest`: it checks every layer against your FL, puts back what it touched, and saves a report you can send with an issue.
@@ -76,7 +77,7 @@ fl-mcp templates          # list auto-discovered .flp project templates
 /plugin install fl-studio@fl-mcp
 ```
 
-The plugin starts the server and adds five skills (**setup**, **produce**, **mix**, **plugins**, **automation**) and a `mix-engineer` subagent. See `plugin/README.md`.
+The plugin starts the server and adds seven skills (**setup**, **produce**, **compose**, **sample**, **mix**, **plugins**, **automation**) and a `mix-engineer` subagent. See `plugin/README.md`.
 
 ## Tools
 
@@ -84,7 +85,7 @@ The plugin starts the server and adds five skills (**setup**, **produce**, **mix
 | --- | --- |
 | `fl_produce` | **Fast production.** Builds a genre-aware song plan, expands existing loops into sections (`arrange` keeping user melodies intact), exports MIDI, or writes full `.flp`/`.zip` projects (`flp`, `inspect` for `.flp/.zip/.fsc/.fst`) |
 | `fl_mix` | `doctor` finds issues; `fix` applies 1-call pan/HPF/mud EQ/clip protection; `meter` & `balance` drive faders; `bus` routes sends; `chain` sets compressors/limiters/reverbs/delays by meaning |
-| `fl_audio` | **Audio & DSP.** BS.1770 loudness, active RMS, spectrum, stereo & advice; `render` (`wav/mp3/ogg/flac` + CLI `/M` `mid` & `/Z` `zip`); `transcribe` (BPM, key, F0 melody); `masking` (vocal vs backing EQ cuts); `compare` & `master` |
+| `fl_audio` | **Audio & DSP.** BS.1770 loudness, active RMS, spectrum, stereo & advice; `render` (`wav/mp3/ogg/flac` + CLI `/M` `mid` & `/Z` `zip`); `transcribe` (BPM, key, F0 melody); `masking` (vocal vs backing EQ cuts); `compare` & `master`; `chop` (slice, re-order, stutter, gate, tape-stop, stretch and pump a sample; `fl://guide/sample`) |
 | `fl_param` | **Any plugin**: filter by name or semantic category (`find="cat:Filter"`), solve real units (`real="-18 dB"`), batch `settings=`, read/load presets & `view="io"` routing |
 | `fl_list` | channels, mixer tracks (up to 500 inserts), patterns, playlist tracks or every plugin in the project |
 | `fl_library` | indexes sample packs, `.sf2` & `.fst`; multi-role CSV `find` (`kick,snare,hat`), acoustic closeness `similar`, and genre drum kits |
@@ -110,10 +111,21 @@ Try: *"Make a 128 BPM techno track in F# minor, then mix and master it."*
 | `plan`, `show`, `genres` | build and read plans without touching FL |
 | `apply`, `midi` | deliver or export a stored plan again |
 | `queue` | send one melodic part to the piano roll (see below) |
-| `inspect` | read a template `.flp`: channels, roles it can fill, patterns, playlist |
+| `inspect` | read a template `.flp`: channels, roles it can fill, patterns, playlist, automation; or a `.mid` / score `.json`: range, velocity, timing and texture per part, and what is still schematic (a MIDI file is also saved as a score) |
+| `score` | build a project from a note-level score `.json` (`plan=`): sections, mixer levels, a tempo map and automation (fades, pan, filter, tempo); `fl://guide/compose` documents the format and `fl://example/score` is a complete one |
 | `flp` | write a full project: your template plus every pattern with all notes and the playlist; `sounds=auto` also adds sample channels from one pack that `fl_library` chose |
 
 **Templates.** Pass `template="auto"` (or a template name like `"4x4"`) to build on auto-discovered FL Studio templates, `inspect` with `template="list"` to list them, or pass any `.flp` path you saved (at least one named pattern with a note and one playlist clip). The template is never modified; the result is a new file. Channel names match roles automatically (`Kick`, `808 Bass`, `Lead Synth`...); `channels="kick=0,bass=3"` overrides. Open the result with `fl_desk macro=open` (desktop control on) or by hand.
+
+### Chop and treat audio
+
+```text
+fl_audio action=chop path=break.wav ops="slice transient"            # slice table: beat, length, peak, low/mid/high
+fl_audio action=chop path=break.wav bpm=170 ops="slice transient high; order 0 0 2 1 0 2 2x4 3r step=1/8 repeat=2; export"
+fl_audio action=chop path=vox.wav ops="slice grid=1/8; order 0 0^12 0^7 _ 0^5 0^7 0^12/2 _; pump depth=10; throw at=7 time=1/8d"
+```
+
+24 operations: `slice` (transients, grid or count), `order` (per step: reverse, roll, pitch, gate, gain, rest, swing), `shuffle`, `stutter`, `gate`, `tapestop`, `halftime`, `reverse`, `pitch`, `stretch`, `pump`, `sweep`, `swell` (reverse reverb), `throw` (delay throw), `crush`, `lofi`, `granular`, `dropout`, `fade`, `gain`, `normalize`, `repeat`, `trim` and `export`. Positions are in beats, so a recipe moves between loops and tempos. `export` writes a score `.json` with one sampler channel per step; `fl_produce action=score` turns it into a project whose hits are notes. The source file is never changed. `fl://guide/sample` has the argument table and recipes for boom bap, lo-fi, trap, drill, house, jungle, future bass and glitch.
 
 ### Piano roll notes
 
@@ -129,11 +141,19 @@ fl-mcp desktop polite     # default for `on` (`stealth`, `polite`, or `foregroun
 
 ## Guides, prompts and resources
 
-`fl://guide/setup`, `produce`, `mix`, `plugins` and `automation` are MCP resources (markdown, with tables filled from the real genre and plugin data), alongside `fl://live/traffic`, `fl://live/studio`, and `fl://info/paths` for live telemetry, cached studio state, and resolved universal paths. The prompts `make_beat`, `mix_check`, `master`, `fix_connection` and `load_plugin` carry the task plus the relevant guide, so clients that surface prompts as slash commands get one-shot workflows. The Claude Code plugin's skills are generated from the same files (`python scripts/build_plugin.py`; a test fails if they drift).
+`fl://guide/setup`, `produce`, `compose`, `sample`, `mix`, `plugins` and `automation` are MCP resources (markdown, with tables filled from the real genre and plugin data), alongside `fl://live/traffic`, `fl://live/studio`, and `fl://info/paths` for live telemetry, cached studio state, and resolved universal paths. The prompts `make_beat`, `mix_check`, `master`, `fix_connection` and `load_plugin` carry the task plus the relevant guide, so clients that surface prompts as slash commands get one-shot workflows. The Claude Code plugin's skills are generated from the same files (`python scripts/build_plugin.py`; a test fails if they drift).
 
 ## Limits
 
-FL's scripting API cannot create channels or plugins, load samples, place playlist clips, or render audio; this server does not fake those. The `.flp` writer, FL's own UI, the command-line render and the desktop tier cover them; each reports plainly when it cannot. `docs/CAPABILITIES.md` lists what is possible, by which route, and how sure we are. `docs/RESEARCH.md` records what other FL, Ableton and DaVinci Resolve MCPs do and how paid MCP access is built.
+FL's scripting API cannot create channels or plugins, load samples, place playlist clips, or render audio; this server does not fake those. The `.flp` writer, FL's own UI, the command-line render and the desktop tier cover them; each reports plainly when it cannot. `docs/CAPABILITIES.md` lists what is possible, by which route, and how sure we are. `docs/RESEARCH.md` records what other FL, Ableton and DaVinci Resolve MCPs do and how paid MCP access is built. `docs/COMPARISON.md` sets FL-MCP beside the other public FL Studio MCP servers, feature by feature, including what they do that this one does not.
+
+## Support the project
+
+FL-MCP is free and MIT licensed. If it saves you time:
+
+- [Sponsor the author on GitHub](https://github.com/sponsors/Rtur2003), one time or monthly. It keeps the project maintained and every release verified against FL Studio.
+- Star the repository and tell another producer. That is how a tool like this gets found.
+- [Open an issue](https://github.com/Rtur2003/FL-MCP/issues) with the output of `fl-mcp doctor` when something fails. A reproducible report is worth as much as money.
 
 ## Licence and credits
 
