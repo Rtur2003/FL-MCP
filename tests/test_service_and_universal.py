@@ -297,6 +297,8 @@ def test_service_pid_cleanup_and_autostart_generators(tmp_path, monkeypatch, cap
 def test_mcpb_bundle_contains_icon_and_assets(tmp_path):
     import importlib.util
 
+    pytest.importorskip("tomllib")
+
     spec = importlib.util.spec_from_file_location("build_mcpb", Path("packaging/build_mcpb.py"))
     bm = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(bm)
