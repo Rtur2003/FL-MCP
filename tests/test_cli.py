@@ -336,3 +336,39 @@ def test_onboard_config_all_and_serve_profile_cli(monkeypatch, fl_home, tmp_path
             os.environ.pop("FL_MCP_PROFILE", None)
         else:
             os.environ["FL_MCP_PROFILE"] = prev_prof
+
+
+def test_a_slow_process_listing_reads_as_not_running(monkeypatch):
+    import subprocess
+
+    from fl_mcp import install
+
+    def slow(cmd, **kw):
+        raise subprocess.TimeoutExpired(cmd, kw.get("timeout", 5))
+
+    monkeypatch.setattr(install.subprocess, "run", slow)
+    monkeypatch.setattr(install, "_process_names_win", lambda: None)
+    monkeypatch.setattr(install.sys, "platform", "win32")
+    assert install.is_fl_running() is False
+    assert install.is_loopmidi_running() is False
+    monkeypatch.setattr(install.sys, "platform", "darwin")
+    assert install.is_fl_running() is False
+
+
+def test_the_process_snapshot_decides_before_tasklist(monkeypatch):
+    import sys
+
+    from fl_mcp import install
+
+    def no_tasklist(*a, **kw):
+        raise AssertionError("tasklist must not run when the snapshot answers")
+
+    monkeypatch.setattr(install.subprocess, "run", no_tasklist)
+    monkeypatch.setattr(install.sys, "platform", "win32")
+    monkeypatch.setattr(install, "_process_names_win", lambda: {"fl64.exe", "explorer.exe"})
+    assert install.is_fl_running() is True
+    assert install.is_loopmidi_running() is False
+    if sys.platform == "win32":
+        monkeypatch.undo()
+        names = install._process_names_win()
+        assert names and "python.exe" in names

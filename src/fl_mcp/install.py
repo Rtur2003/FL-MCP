@@ -44,10 +44,60 @@ def find_loopmidi() -> Path | None:
     return Path(found) if found else None
 
 
+def _process_names_win() -> set[str] | None:
+    """Lower-case image names of every process, from a toolhelp snapshot.
+
+    `tasklist` takes seconds on a busy machine, which stalls doctor and the dashboard.
+    """
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class Entry(ctypes.Structure):
+            _fields_ = [
+                ("dwSize", wintypes.DWORD),
+                ("cntUsage", wintypes.DWORD),
+                ("th32ProcessID", wintypes.DWORD),
+                ("th32DefaultHeapID", ctypes.c_size_t),
+                ("th32ModuleID", wintypes.DWORD),
+                ("cntThreads", wintypes.DWORD),
+                ("th32ParentProcessID", wintypes.DWORD),
+                ("pcPriClassBase", wintypes.LONG),
+                ("dwFlags", wintypes.DWORD),
+                ("szExeFile", wintypes.WCHAR * 260),
+            ]
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+        k32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(Entry)]
+        k32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(Entry)]
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        snap = k32.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
+        if not snap or snap == wintypes.HANDLE(-1).value:
+            return None
+        try:
+            entry = Entry()
+            entry.dwSize = ctypes.sizeof(Entry)
+            names: set[str] = set()
+            more = k32.Process32FirstW(snap, ctypes.byref(entry))
+            while more:
+                names.add(entry.szExeFile.lower())
+                more = k32.Process32NextW(snap, ctypes.byref(entry))
+            return names or None
+        finally:
+            k32.CloseHandle(snap)
+    except (OSError, AttributeError, ValueError):
+        return None
+
+
 def _process_running_win(names: tuple[str, ...]) -> bool:
     if sys.platform != "win32":
         return False
     low = {n.lower() for n in names}
+    running = _process_names_win()
+    if running is not None:
+        return bool(low & running)
     try:
         res = subprocess.run(
             ["tasklist", "/FO", "CSV", "/NH"],
@@ -60,7 +110,7 @@ def _process_running_win(names: tuple[str, ...]) -> bool:
             head = line.split(",", 1)[0].strip().strip('"').lower()
             if head in low:
                 return True
-    except OSError:
+    except (OSError, subprocess.SubprocessError):
         pass
     return False
 
@@ -75,7 +125,7 @@ def is_fl_running() -> bool:
                 ["pgrep", "-x", "OsxFL"], capture_output=True, text=True, timeout=3, check=False
             )
             return res.returncode == 0
-        except OSError:
+        except (OSError, subprocess.SubprocessError):
             return False
     return False
 
