@@ -15,6 +15,13 @@ def no_real_menu(monkeypatch):
     monkeypatch.setattr(popupkeys, "window", lambda: 0)
 
 
+@pytest.fixture(autouse=True)
+def isolated_fl_user_dir(monkeypatch, tmp_path_factory):
+    # install.targets() resolves the real FL Studio user folder; a test that writes there
+    # replaces the controller script FL loads.
+    monkeypatch.setenv("FL_MCP_FL_USER_DIR", str(tmp_path_factory.mktemp("fl") / "FL Studio"))
+
+
 @pytest.fixture
 def fl(monkeypatch):
     fake = FakeFL()

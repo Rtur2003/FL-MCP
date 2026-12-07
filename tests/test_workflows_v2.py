@@ -521,7 +521,7 @@ async def test_plugin_enums_acoustic_recipes_dismiss_and_space_fallback(fl, monk
 
 def test_dashboard_and_cli_new_commands(monkeypatch, tmp_path: Path, capsys):
     monkeypatch.setenv("FL_MCP_DIR", str(tmp_path))
-    monkeypatch.setenv("FL_MCP_FL_DIR", str(tmp_path / "fl_user"))
+    monkeypatch.setenv("FL_MCP_FL_USER_DIR", str(tmp_path / "fl_user"))
 
     # Create an outdated controller script on disk
     from fl_mcp import install
