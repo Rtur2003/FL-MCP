@@ -216,7 +216,8 @@ def set_fl_app_mute(muted: bool, *, proc_name: str = "FL64") -> dict[str, Any]:
         check=False,
     )
     out = (res.stdout or res.stderr or "").strip()
-    return {"ok": res.returncode == 0, "muted": muted, "detail": out}
+    # PowerShell exits 0 when CoreAudio throws; only the script's own summary means it ran.
+    return {"ok": res.returncode == 0 and "sessions=" in out, "muted": muted, "detail": out}
 
 
 def current_desktop_name() -> str:
