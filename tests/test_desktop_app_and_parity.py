@@ -139,6 +139,9 @@ def test_build_app_pyinstaller_command_and_names(tmp_path):
         dist_dir=tmp_path, work_dir=tmp_path, spec_dir=tmp_path, os_name="windows"
     )
     assert any(a.endswith("icon.ico") for a in win_cmd)
+    collected = [win_cmd[i + 1] for i, a in enumerate(win_cmd) if a == "--collect-submodules"]
+    assert "mcp.server" in collected and "fl_mcp" in collected
+    assert "mcp" not in collected and "mcp.cli" not in collected
     out = build_app.build_app_archive(tmp_path, os_name="linux", arch="arm64", dry_run=True)
     assert out.name.endswith("-linux-arm64.tar.gz")
 

@@ -28,6 +28,7 @@ All notable changes to FL-MCP are documented here. The format follows
 - **The test suite overwrote the installed FL script**: `test_dashboard_and_cli_new_commands` set `FL_MCP_FL_DIR` instead of `FL_MCP_FL_USER_DIR`, so `pytest` on a machine with FL Studio replaced `device_FLMCP.py` with a stub. An autouse fixture now points every test at a temporary FL user folder.
 - **`fl-mcp doctor`** reported `FL script: ok, disk v1` for an outdated controller script on disk; it now prints `OUTDATED` with the install hint.
 - **CI**: `ruff format --check .` failed on `main` for 12 files, which hid tests that only passed on a Windows machine with every extra installed. They now run, or skip with a reason, on Linux, macOS, Windows and Python 3.10.
+- **The release workflow never published**: `uv pip install --system` is refused by uv's managed Python, and PyInstaller's `--collect-submodules mcp` imported `mcp.cli`, which exits without `typer`. The workflow now uses a virtual environment and the app bundle collects every `mcp` subpackage but the CLI.
 - **`set_fl_app_mute` reported `ok` when CoreAudio threw**: PowerShell exits 0 on a COM error, so a machine without an audio endpoint looked muted. `ok` now needs the script's own `sessions=` summary.
 - **Rulebooks** (`fl://rules/*`, `CLAUDE.md`, `AGENTS.md`) named tools and actions that do not exist (`fl_state`, `fl_score`, `fl_render`, `fl_flp`, `fl_mix(action="stage")`, `fl_produce(action="templates")`); they now name the real ones.
 
