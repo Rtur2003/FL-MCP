@@ -74,6 +74,8 @@ def packs(tmp_path, monkeypatch):
     monkeypatch.setenv("FL_MCP_FL_DIR", str(tmp_path / "nowhere"))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    fl_user = tmp_path / "home" / "Documents" / "Image-Line" / "FL Studio"
+    monkeypatch.setenv("FL_MCP_FL_USER_DIR", str(fl_user))
     return root
 
 
