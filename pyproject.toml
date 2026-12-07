@@ -59,6 +59,10 @@ fl-mcp-studio = "fl_mcp.app:main"
 
 [project.urls]
 Homepage = "https://github.com/Rtur2003/FL-MCP"
+Repository = "https://github.com/Rtur2003/FL-MCP"
+Issues = "https://github.com/Rtur2003/FL-MCP/issues"
+Changelog = "https://github.com/Rtur2003/FL-MCP/blob/main/CHANGELOG.md"
+Funding = "https://github.com/sponsors/Rtur2003"
 
 [tool.hatch.version]
 path = "src/fl_mcp/__init__.py"
