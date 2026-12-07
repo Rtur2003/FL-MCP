@@ -30,6 +30,16 @@ def artifact_filename(
     return f"fl-mcp-studio-{version}-{os_n}-{ar_n}.{ext}"
 
 
+def _mcp_subpackages() -> list[str]:
+    """Every mcp subpackage but the CLI: it exits on import without typer, which stops
+    PyInstaller's submodule collector."""
+    import pkgutil
+
+    import mcp
+
+    return sorted(f"mcp.{m.name}" for m in pkgutil.iter_modules(mcp.__path__) if m.name != "cli")
+
+
 def pyinstaller_args(
     *,
     dist_dir: Path,
@@ -91,10 +101,10 @@ def pyinstaller_args(
         "--hidden-import",
         "sse_starlette.sse",
         "--collect-submodules",
-        "mcp",
-        "--collect-submodules",
         "fl_mcp",
     ]
+    for name in _mcp_subpackages():
+        cmd.extend(["--collect-submodules", name])
     if os_n == "macos":
         cmd.extend(["--osx-bundle-identifier", "io.flmcp.studio"])
     for src, dst in datas:
