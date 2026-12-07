@@ -5,6 +5,9 @@ All notable changes to FL-MCP are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **MCP Registry listing**: `.github/workflows/mcp-registry.yml` lists a release's `.mcpb` in the official MCP Registry as `io.github.Rtur2003/fl-mcp`. It runs after a tagged release, or by hand for an existing tag, and authenticates with GitHub OIDC, so the repository stores no token.
+
 ## [0.4.0] - 2026-12-08
 
 ### Added
