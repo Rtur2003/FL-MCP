@@ -1,0 +1,170 @@
+"""Reference scores: turn a MIDI file into a score, and measure how detailed a score is.
+
+A score is the dict `flp.build_from_score` takes. `describe_score` reports, per part, what a
+reader of sheet music would look at (range, dynamics, rhythm, texture) and lists where the
+score is still schematic, so a written score can be held against a reference piece.
+"""
+
+import statistics
+from pathlib import Path
+from typing import Any
+
+GRID = 0.25  # a 1/16 note in beats
+ON_GRID = 1 / 96  # starts closer than this to the grid count as quantized
+
+
+def score_from_midi(path: str | Path) -> dict[str, Any]:
+    """Read a Standard MIDI File as a score in beats, one channel per track and MIDI channel.
+
+    The channels carry notes, the General MIDI program and a drums flag, but no sound source:
+    add `sf2` or `wav` to each before building a project."""
+    import mido
+
+    mid = mido.MidiFile(str(Path(path).expanduser()))
+    tpb = mid.ticks_per_beat or 480
+    tempos: list[tuple[float, float]] = []
+    sigs: list[list[float]] = []
+    parts: dict[tuple[int, int], dict[str, Any]] = {}
+    names: dict[int, str] = {}
+    for ti, track in enumerate(mid.tracks):
+        tick = 0
+        held: dict[tuple[int, int], list[tuple[int, int]]] = {}
+        for msg in track:
+            tick += msg.time
+            if msg.type == "track_name":
+                names.setdefault(ti, msg.name.strip())
+            elif msg.type == "set_tempo":
+                tempos.append((tick / tpb, round(mido.tempo2bpm(msg.tempo), 3)))
+            elif msg.type == "time_signature":
+                sigs.append([round(tick / tpb, 4), msg.numerator, msg.denominator])
+            elif msg.type == "program_change":
+                parts.setdefault((ti, msg.channel), {"events": []})["program"] = msg.program
+            elif msg.type == "note_on" and msg.velocity > 0:
+                held.setdefault((msg.channel, msg.note), []).append((tick, msg.velocity))
+            elif msg.type in ("note_on", "note_off") and held.get((msg.channel, msg.note)):
+                start, vel = held[(msg.channel, msg.note)].pop(0)
+                parts.setdefault((ti, msg.channel), {"events": []})["events"].append(
+                    [round(start / tpb, 4), round(max(1, tick - start) / tpb, 4), msg.note, vel]
+                )
+    channels = []
+    for (ti, ch), part in sorted(parts.items()):
+        if not part["events"]:
+            continue
+        shared = sum(1 for key in parts if key[0] == ti and parts[key]["events"]) > 1
+        name = names.get(ti) or f"Track {ti + 1}"
+        channels.append(
+            {
+                "id": f"t{ti + 1}c{ch + 1}",
+                "name": f"{name} ch{ch + 1}" if shared else name,
+                "program": part.get("program", 0),
+                "drums": ch == 9,
+                "events": sorted(part["events"]),
+            }
+        )
+    tempos.sort()
+    score: dict[str, Any] = {
+        "source": Path(path).name,
+        "tempo": tempos[0][1] if tempos else 120.0,
+        "time_unit": "beats",
+        "channels": channels,
+    }
+    if len({bpm for _, bpm in tempos}) > 1:
+        score["tempo_map"] = [[round(t, 4), bpm] for t, bpm in tempos]
+    if sigs:
+        score["time_signatures"] = sorted(sigs)
+    return score
+
+
+def _polyphony(events: list[list[float]]) -> int:
+    edges = sorted(
+        [(e[0], 1) for e in events] + [(e[0] + e[1], -1) for e in events],
+        key=lambda x: (x[0], x[1]),
+    )
+    now = peak = 0
+    for _, step in edges:
+        now += step
+        peak = max(peak, now)
+    return peak
+
+
+def describe_score(score: dict[str, Any]) -> dict[str, Any]:
+    """Measure a score part by part and list what keeps it from being a detailed arrangement."""
+    bpm = float(score.get("tempo") or 120.0)
+    per_beat = bpm / 60.0 if str(score.get("time_unit") or "seconds").lower() == "seconds" else 1.0
+    sig = (score.get("time_signatures") or [[0, 4, 4]])[0]
+    bar = 4.0 * float(sig[1]) / float(sig[2])
+    parts, notes_on, end = [], [], 0.0
+    for idx, ch in enumerate(score.get("channels") or []):
+        events = [
+            [
+                float(e[0]) * per_beat,
+                float(e[1]) * per_beat,
+                int(e[2]),
+                int(e[3]) if len(e) > 3 else 100,
+            ]
+            for e in ch.get("events") or []
+        ]
+        name = str(ch.get("name") or ch.get("id") or f"ch{idx}")
+        if not events:
+            parts.append({"name": name, "notes": 0})
+            continue
+        vels = [e[3] for e in events]
+        off = sum(1 for e in events if abs(e[0] / GRID - round(e[0] / GRID)) * GRID > ON_GRID)
+        end = max(end, max(e[0] + e[1] for e in events))
+        part = {
+            "name": name,
+            "notes": len(events),
+            "range": [min(e[2] for e in events), max(e[2] for e in events)],
+            "velocity": [min(vels), round(statistics.fmean(vels)), max(vels)],
+            "velocity_spread": round(statistics.pstdev(vels), 1),
+            "off_grid": round(off / len(events), 2),
+            "polyphony": _polyphony(events),
+            "bars": len({int(e[0] // bar) for e in events}),
+        }
+        parts.append(part)
+        if part["notes"] >= 8 and part["velocity_spread"] < 4:
+            notes_on.append(
+                f"{name}: velocity is flat (spread {part['velocity_spread']}); "
+                "write accents and ghost notes"
+            )
+    bars = int(-(-end // bar)) if end else 0
+    sections = score.get("sections") or []
+    automation = [str(a.get("target")) for a in score.get("automation") or []]
+    timed = [p for p in parts if p["notes"] >= 16]
+    if timed and all(p["off_grid"] == 0 for p in timed):
+        notes_on.append("every part sits on the 1/16 grid; add swing or micro-timing where it fits")
+    if bars >= 16 and len(sections) < 2:
+        notes_on.append(f"one section over {bars} bars; mark the form with `sections`")
+    if bars >= 8 and not automation:
+        notes_on.append("no automation; move a level, pan, filter or tempo at the section changes")
+    if len(parts) > 1 and not score.get("inserts"):
+        notes_on.append("no mixer levels; set `inserts` so the balance is part of the score")
+    return {
+        "tempo": bpm,
+        "bars": bars,
+        "sections": [s[1] for s in sections],
+        "tempo_points": len(score.get("tempo_map") or []),
+        "automation": automation,
+        "parts": parts,
+        "detail": notes_on,
+    }
+
+
+def inspect_score(path: str | Path, out_dir: Path | None = None) -> dict[str, Any]:
+    """Describe a score `.json` or a MIDI file; a MIDI file is also saved as a score `.json`."""
+    import json
+
+    src = Path(path).expanduser()
+    if src.suffix.lower() in (".mid", ".midi"):
+        score = score_from_midi(src)
+        report = describe_score(score)
+        if out_dir is not None:
+            out_dir.mkdir(parents=True, exist_ok=True)
+            saved = out_dir / f"{src.stem}.score.json"
+            saved.write_text(json.dumps(score), encoding="utf-8")
+            report["score"] = str(saved)
+        return report
+    score = json.loads(src.read_text(encoding="utf-8"))
+    if not isinstance(score, dict):
+        raise ValueError("score json must be an object with a 'channels' list")
+    return describe_score(score)

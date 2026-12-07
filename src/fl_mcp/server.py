@@ -1167,7 +1167,7 @@ async def fl_produce(
     pattern: Annotated[str | None, Field(description="queue/show: name or index")] = None,
     role: Annotated[str | None, Field(description="queue: part to send to the piano roll")] = None,
     template: Annotated[
-        str | None, Field(description=".flp path or 'auto'; inspect 'list'")
+        str | None, Field(description=".flp path or 'auto'; inspect: 'list', .mid, score .json")
     ] = None,
     replace_playlist: Annotated[bool, Field(description="flp: drop the template's clips")] = False,
     sounds: Annotated[
@@ -1616,6 +1616,23 @@ def _info_vault() -> str:
     from fl_mcp import vault
 
     return _out(vault.status())
+
+
+@mcp.resource(
+    "fl://example/score",
+    name="example_score",
+    title="Reference score",
+    description=(
+        "A complete 16-bar score for fl_produce action=score: voiced chords, a mono bass, swung "
+        "drums, sections, mixer levels, a tempo map and automation. Read it before writing one."
+    ),
+    mime_type="application/json",
+)
+def _example_score() -> str:
+    from importlib import resources
+
+    example = resources.files("fl_mcp").joinpath("data/examples/lofi_detailed.json")
+    return example.read_text(encoding="utf-8")
 
 
 def _rule_reader(topic_id: str) -> Any:

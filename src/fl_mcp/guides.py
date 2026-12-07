@@ -42,6 +42,16 @@ TOPICS = {
             "arrangement in FL Studio, in any genre.",
         ),
         Topic(
+            "compose",
+            "Write a detailed score",
+            "Write a note-level score for FL Studio and build it into a project: every note with "
+            "velocity and timing, sections, mixer levels, tempo changes and automation, checked "
+            "against a reference score or an imported MIDI file.",
+            "the user gives sheet music, a MIDI file or a reference piece, asks for a detailed or "
+            "realistic arrangement, wants automation, fades or tempo changes written into a "
+            "project, or a generated plan is too coarse.",
+        ),
+        Topic(
             "mix",
             "Mix and master",
             "Mix and master the open FL Studio project with measurements: fader balance, plugin "
