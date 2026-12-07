@@ -453,6 +453,12 @@ def inspect_flp(template: str | Path) -> dict[str, Any]:
             "templates": items,
         }
     cand = Path(raw).expanduser()
+    if cand.suffix.lower() in (".mid", ".midi", ".json"):
+        from fl_mcp.music import reference
+
+        if not cand.is_file():
+            raise ValueError(f"no such score or MIDI file: {cand}")
+        return reference.inspect_score(cand, paths.data_dir() / "exports")
     if cand.suffix.lower() == ".fst":
         if not cand.is_file():
             if "/" not in raw and "\\" not in raw:
