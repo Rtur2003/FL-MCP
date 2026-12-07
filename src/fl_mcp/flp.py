@@ -1455,6 +1455,17 @@ def fader_position(gain_db: float) -> float:
     return math.log(1.0 + 10.0 * gain, 11)
 
 
+def velocity_gain_db(velocity: int) -> float:
+    """Level of a sampler note against velocity 100: FL runs velocity through the fader curve."""
+    gain = (11.0 ** (min(max(int(velocity), 1), 127) / 100.0) - 1.0) / 10.0
+    return 20.0 * math.log10(gain)
+
+
+def velocity_for_db(gain_db: float) -> int:
+    """The note velocity that plays a sample `gain_db` away from velocity 100 (+6 dB at most)."""
+    return min(127, max(1, round(100.0 * fader_position(gain_db))))
+
+
 def _clamp(value: float, lo: int, hi: int) -> int:
     return max(lo, min(hi, int(round(value))))
 

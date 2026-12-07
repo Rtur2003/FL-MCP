@@ -140,3 +140,12 @@ def test_a_score_can_carry_automation(tmp_path):
 def test_fader_positions_follow_the_measured_volume_curve():
     raw = [round(12800 * flp.fader_position(db)) for db in (3, 0, -6, -12, -24, -200)]
     assert raw == [14500, 12800, 9575, 6705, 2611, 0]
+
+
+def test_note_velocity_follows_the_fader_curve():
+    # Measured on FL Studio 2025 renders of one sample at eight velocities.
+    measured = {127: 6.03, 112: 2.71, 100: 0.0, 80: -4.72, 64: -8.78, 48: -13.31, 32: -18.76}
+    for velocity, db in measured.items():
+        assert flp.velocity_gain_db(velocity) == pytest.approx(db, abs=0.03)
+        assert flp.velocity_for_db(db) == velocity
+    assert flp.velocity_for_db(12.0) == 127 and flp.velocity_for_db(-200.0) == 1
