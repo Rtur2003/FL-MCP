@@ -36,7 +36,10 @@ Confidence: **verified** = tested against real FL files or a reference implement
 | Problem finding: clipping, headroom, routing, pan, missing plugins | API | verified (FL 2025) | `fl_mix doctor`, worst first |
 | Find sounds & similar samples | File | verified (FL 2025) | `fl_library`: multi-role CSV search, weighted Euclidean audio similarity (`similar`), genre drum kits, presets/SoundFonts |
 | See the screen, click, type | Desktop | verified (Windows 11) / tested (macOS) | `stealth` (`PrintWindow` + `PostMessage`, zero focus steal), `polite` (background first, idle gate + restore window), and `foreground`; opt-in |
-| Recording by MIDI, plugin sidechain source, automation clips | not done | | Possible through the desktop tier case by case; no tool of its own yet |
+| Automation: mixer level, pan and stereo, channel volume, pan and filter, tempo | File | verified (FL 2025 render) | `automation` in a score: event automation in its own pattern and playlist clip, linear or hold; `inspect` reads it back. Faders and channel volume use FL's measured curve, so a requested dB is the rendered dB |
+| Chop and treat audio: slice by transients or grid, re-order, roll, pitch, gate, stutter, tape stop, half-time, stretch, pump, sweep, reverse reverb, delay throw, crush, lo-fi, granular | File | verified (FL 2025 render) | `fl_audio action=chop` with a recipe; positions in beats; `export` returns the slices as sampler channels with notes in a score. A project built from that score renders in FL identical to the engine's audio (correlation 1.0000, residual -68 dB). `fl://guide/sample` |
+| Reference scores | File | tested | `inspect` on a `.mid` or a score `.json`: range, velocity, timing and texture per part, and what is still schematic; `fl://example/score` is a complete score |
+| Recording by MIDI, plugin sidechain source, automation clip channels, plugin parameters automated in a file | not done | | Plugin parameters are set live (`fl_param`); the rest is possible through the desktop tier case by case |
 
 ## How a professional works, and where this follows it
 

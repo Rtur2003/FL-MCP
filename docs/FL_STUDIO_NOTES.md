@@ -38,3 +38,22 @@ Empirical format and Win32 behavior notes verified on FL Studio 2024 / 2025 duri
   - Updating or adding the `"end"` marker prevents truncated FL renders when generated arrangements extend beyond the template's original end marker.
 - **`Flp.verify()`**:
   - Computes bars, duration from tempo/PPQ/clips, channel count, loaded plugins (`.fst`/`.sf2`), pattern counts, empty patterns, and warns on empty playlists, zero-note patterns, truncated `"end"` markers, or all channels routed strictly to Master (`insert 0`).
+
+## 5. Measured on FL Studio 2025 renders (v0.4.0)
+
+Each line comes from writing a `.flp`, rendering it with `FL64.exe /R` and measuring the audio.
+
+- **Song mode is event 9.** `1` plays the playlist, `0` plays the selected pattern, and `/R` follows it: a project saved in pattern mode renders one pattern however full its playlist is. `Flp.set_playlist` writes `1`.
+- **Pattern event data (223) is `<IIi`**: tick, REC id, int32 value. A float32 value renders as noise.
+- **REC ids in a file are the scripting API's ids.** Channel: `(channel iid << 16) | param`, with 0 volume, 1 pan, 2 filter cutoff, 3 resonance. Mixer: `((0x7000 + insert * 0x40 + slot) << 16) | param`, with `0x1FC0` level, `0x1FC1` pan and `0x1FC2` stereo separation on slot 0. Tempo: `0x40000005`, BPM * 1000.
+- **Ranges.** Mixer level 0..16000 (12800 = 0 dB), mixer pan and separation -6400..6400, channel volume 0..12800 (default 10000), channel pan 0..12800 (6400 = centre), channel cutoff and resonance 0..256.
+- **Volume curve.** Mixer faders and channel volume share `gain = (11^x - 1) / 10` with `x = raw / 12800`. Requested -6, -12, -24 and +3 dB measured -6.0, -12.0, -24.0 and +3.0 dB.
+- **`REC_MainVol` (`0x40000000`) in pattern event data does nothing.** Automate insert 0.
+- **Event automation is stepped.** A ramp needs dense events: one every 1/32 note gives a 0 to -40 dB fade that measures -10 dB per bar.
+- **A pattern without notes plays its events** from a playlist clip in song mode, past the clip's length.
+- **An event on the end tick adds a bar** to the rendered song.
+- **Note velocity is a gain on the same curve.** A Sampler note plays at `gain = (11^(v/100) - 1) / 10` against velocity 100: 127 measured +6.03 dB, 112 +2.71, 80 -4.72, 64 -8.78, 48 -13.31, 32 -18.76, 16 -26.6 dB. `flp.velocity_gain_db` and `flp.velocity_for_db` convert both ways.
+- **A Sampler at its defaults plays a file 8.19 dB down** at velocity 100: -5.18 dB from the default channel volume (10000 of 12800) and a constant -3.01 dB.
+- **A note's length does not stop a Sampler one-shot.** A half-beat note on a two-second sample rendered the full two seconds at full level.
+- **Chopped audio survives the round trip.** `fl_audio action=chop` with `export`, built with `build_from_score` on `Templates/Minimal/Basic` and rendered: 12 sampler channels, 14 notes, zero samples of lag, waveform correlation 1.0000 and a -68 dB residual against the engine's own output.
+- **Open:** projects built on the bundled `FL-MCP_*.flp` templates render one silent bar, with or without event 9. Templates saved by FL Studio (`Templates/Minimal/Basic`) render correctly.
