@@ -117,9 +117,7 @@ def inspect_sf2(path: str | Path) -> dict[str, Any]:
             zones_with_gen38 += 1
             releases.extend(timecents_to_seconds(v) for v in zone_rel)
 
-    presets = (
-        _parse_names(data, subs[b"phdr"][0], subs[b"phdr"][1], 38) if b"phdr" in subs else []
-    )
+    presets = _parse_names(data, subs[b"phdr"][0], subs[b"phdr"][1], 38) if b"phdr" in subs else []
     instruments = (
         _parse_names(data, subs[b"inst"][0], subs[b"inst"][1], 22) if b"inst" in subs else []
     )

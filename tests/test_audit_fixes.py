@@ -189,9 +189,7 @@ def test_flp_init_events_reeverb2_markers_time_sig_donor_and_tempo_map():
     upd = base.set_end_marker(768)
     assert upd == {"action": "updated", "position": 768}
     end_ev = next(
-        base.events[m["idx_pos"]]
-        for m in base.markers()
-        if m["name"].strip().lower() == "end"
+        base.events[m["idx_pos"]] for m in base.markers() if m["name"].strip().lower() == "end"
     )
     assert struct.unpack("<I", end_ev.data)[0] == ((4 << 24) | 768)
 

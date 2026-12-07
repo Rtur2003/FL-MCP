@@ -18,9 +18,7 @@ _MIN_CHAPTER_S = 10.0  # YouTube ignores chapters shorter than 10 s
 _MIN_CHAPTERS = 3
 
 
-def write_midi(
-    events: Sequence[Sequence[Any]], out_mid: str | Path, *, bpm: float = 120.0
-) -> Path:
+def write_midi(events: Sequence[Sequence[Any]], out_mid: str | Path, *, bpm: float = 120.0) -> Path:
     """Write `[start_sec, dur_sec, pitch, vel]` events as a single-track Standard MIDI File."""
     tpb = 480
     ticks_per_sec = tpb * bpm / 60.0
@@ -204,9 +202,7 @@ def package(
     bpm = float(score.get("tempo") or 120.0)
     # events are in seconds, so write them against a fixed 120 BPM grid (1 beat = 0.5 s)
     midis = export_channel_midis(channels, folder / "MIDI", skip=skip, bpm=120.0)
-    total = max(
-        (float(e[0]) + float(e[1]) for evs in channels.values() for e in evs), default=None
-    )
+    total = max((float(e[0]) + float(e[1]) for evs in channels.values() for e in evs), default=None)
     chapters = youtube_chapters(score.get("sections") or [], total)
     chapters_file = folder / "chapters.txt"
     chapters_file.write_text(chapters["text"] + "\n", encoding="utf-8")

@@ -87,9 +87,7 @@ def _wire_capture(monkeypatch: pytest.MonkeyPatch, dies: bool = False) -> list[A
         capture, "toggle_play_space", lambda h=None: calls.append(("space", h)) or True
     )
     monkeypatch.setattr(capture.time, "sleep", lambda _s: None)
-    monkeypatch.setattr(
-        capture.subprocess, "Popen", lambda cmd, **_k: _FakeProc(cmd, dies=dies)
-    )
+    monkeypatch.setattr(capture.subprocess, "Popen", lambda cmd, **_k: _FakeProc(cmd, dies=dies))
     return calls
 
 

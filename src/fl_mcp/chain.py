@@ -129,9 +129,29 @@ _ACOUSTIC_STYLES = frozenset(
     {"acoustic", "piano", "classical", "orchestral", "ambient", "ost", "solo"}
 )
 _ACOUSTIC_HINTS = (
-    "piano", "grand", "upright", "felted", "salamander", "violin", "viola", "cello",
-    "contrabass", "strings", "harp", "flute", "oboe", "clarinet", "horn", "brass",
-    "guitar", "nylon", "acoustic", "glock", "marimba", "choir", "orchestra",
+    "piano",
+    "grand",
+    "upright",
+    "felted",
+    "salamander",
+    "violin",
+    "viola",
+    "cello",
+    "contrabass",
+    "strings",
+    "harp",
+    "flute",
+    "oboe",
+    "clarinet",
+    "horn",
+    "brass",
+    "guitar",
+    "nylon",
+    "acoustic",
+    "glock",
+    "marimba",
+    "choir",
+    "orchestra",
 )
 _EDM_DRUM_HINTS = ("kick", "808", "snare", "clap", "hihat", "hat", "trap", "sub", "reese")
 
