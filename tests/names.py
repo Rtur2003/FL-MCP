@@ -1,5 +1,17 @@
 """The tools the server offers: one place, so a new tool is added here and nowhere else."""
 
+import os
+
+
+class NtOs:
+    """A module's `os` that reports Windows. Patching os.name itself breaks pathlib on POSIX."""
+
+    name = "nt"
+
+    def __getattr__(self, item):
+        return getattr(os, item)
+
+
 NAMES = [
     "fl_status",
     "fl_produce",

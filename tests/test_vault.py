@@ -174,6 +174,8 @@ def test_cli_vault_and_dashboard_actions(tmp_path, monkeypatch, capsys):
 
 
 def test_onnx_basic_pitch_and_silero_vad_inference():
+    for extra in ("onnxruntime", "soxr", "pedalboard", "pyloudnorm", "pretty_midi"):
+        pytest.importorskip(extra)
     import numpy as np
     from scipy import signal
 

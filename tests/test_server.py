@@ -7,7 +7,7 @@ import pytest
 from mcp import Client
 
 from fl_mcp import server
-from tests.names import NAMES
+from tests.names import NAMES, NtOs
 
 pytestmark = pytest.mark.anyio
 
@@ -620,6 +620,7 @@ async def test_parallel_hidden_render_works_while_fl_is_open(wired, mixdown, mon
             "isolated_desktop": True,
         }
 
+    monkeypatch.setattr(server, "os", NtOs())
     monkeypatch.setattr(server.render, "find_fl", lambda: Path("C:/FL/FL64.exe"))
     monkeypatch.setattr(server.render, "render", fake_render)
     out = await run("fl_audio", {"action": "render", "project": str(flp), "fmt": "wav"})

@@ -360,6 +360,8 @@ def test_the_process_snapshot_decides_before_tasklist(monkeypatch):
 
     from fl_mcp import install
 
+    on_windows = sys.platform == "win32"
+
     def no_tasklist(*a, **kw):
         raise AssertionError("tasklist must not run when the snapshot answers")
 
@@ -368,7 +370,7 @@ def test_the_process_snapshot_decides_before_tasklist(monkeypatch):
     monkeypatch.setattr(install, "_process_names_win", lambda: {"fl64.exe", "explorer.exe"})
     assert install.is_fl_running() is True
     assert install.is_loopmidi_running() is False
-    if sys.platform == "win32":
+    if on_windows:
         monkeypatch.undo()
         names = install._process_names_win()
         assert names and "python.exe" in names
