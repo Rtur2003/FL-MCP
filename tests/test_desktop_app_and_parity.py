@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def _load_pkg_mod(name: str):
+    pytest.importorskip("tomllib")  # the packaging scripts read pyproject.toml
     spec = importlib.util.spec_from_file_location(name, ROOT / "packaging" / f"{name}.py")
     mod = importlib.util.module_from_spec(spec)
     assert spec is not None and spec.loader is not None
