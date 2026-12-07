@@ -479,6 +479,18 @@ def _fl_render_prefs(
                     pass
 
 
+def _wait_readable(path: Path, sleep: Callable[[float], None], tries: int = 20) -> bool:
+    """FL can hold its export open for a moment after the size stops changing."""
+    for _ in range(tries):
+        try:
+            with open(path, "rb") as fh:
+                fh.read(64)
+            return True
+        except OSError:
+            sleep(0.5)
+    return False
+
+
 def render(
     flp: str | Path,
     fmt: str = "wav",
@@ -583,6 +595,7 @@ def render(
                             res["render_prefs_applied"] = True
                         if stems:
                             res["stems"] = [str(s) for s in stems]
+                        _wait_readable(found, sleep)
                         offset_s = _measure_start_offset_s(found)
                         if offset_s is not None:
                             res["start_offset_s"] = offset_s
