@@ -481,3 +481,26 @@ def test_transcribe_masking_active_rms_and_cli_mid_zip(tmp_path):
     )
     assert m["masking_index"] > 20.0
     assert any(mv["gain_db"] < 0 for mv in m["eq_moves"])
+
+
+def test_render_waits_for_a_file_fl_still_holds(tmp_path, monkeypatch):
+    import builtins
+
+    from fl_mcp import render
+
+    wav = tmp_path / "mix.wav"
+    wav.write_bytes(b"RIFF" + bytes(64))
+    real, calls, naps = builtins.open, [], []
+
+    def held(path, *a, **kw):
+        if str(path) == str(wav):
+            calls.append(1)
+            if len(calls) <= 3:
+                raise PermissionError(13, "sharing violation")
+        return real(path, *a, **kw)
+
+    monkeypatch.setattr(builtins, "open", held)
+    assert render._wait_readable(wav, naps.append) is True
+    assert len(calls) == 4 and naps == [0.5, 0.5, 0.5]
+    calls.clear()
+    assert render._wait_readable(wav, naps.append, tries=2) is False
