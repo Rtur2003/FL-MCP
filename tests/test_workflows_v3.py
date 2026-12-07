@@ -36,6 +36,20 @@ def test_mute_command_uses_encoded_scriptblock_with_param_first():
         capture._mute_command("loud", "FL64")
 
 
+def test_mute_reports_failure_when_coreaudio_throws(monkeypatch):
+    from types import SimpleNamespace
+
+    answers = [
+        SimpleNamespace(returncode=0, stdout="", stderr="#< CLIXML ... COMException"),
+        SimpleNamespace(returncode=0, stdout="sessions=3 hits=1\n", stderr=""),
+    ]
+    monkeypatch.setattr(capture.sys, "platform", "win32")
+    monkeypatch.setattr(capture.subprocess, "run", lambda *a, **kw: answers.pop(0))
+    assert capture.set_fl_app_mute(True)["ok"] is False
+    done = capture.set_fl_app_mute(True)
+    assert done == {"ok": True, "muted": True, "detail": "sessions=3 hits=1"}
+
+
 @pytest.mark.skipif(
     sys.platform != "win32" or not shutil.which("powershell"), reason="Windows PowerShell only"
 )
