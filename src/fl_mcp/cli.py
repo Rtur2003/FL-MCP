@@ -41,8 +41,12 @@ def _doctor() -> int:
         print(f"loopMIDI    : {lm if lm else 'not found'}")
     device, script = targets()
     disk_ver = _disk_script_version(device) if device.exists() else None
-    ver_note = f", disk v{disk_ver}" if disk_ver is not None else ""
-    dev_state = f"ok{ver_note}" if device.exists() else "missing, run `fl-mcp install`"
+    if not device.exists():
+        dev_state = "missing, run `fl-mcp install`"
+    elif disk_ver is not None and disk_ver < SCRIPT_VERSION:
+        dev_state = f"OUTDATED v{disk_ver} (need v{SCRIPT_VERSION}), run `fl-mcp install`"
+    else:
+        dev_state = "ok" + (f", disk v{disk_ver}" if disk_ver is not None else "")
     print(f"FL script   : {dev_state} ({device})")
     print(f"piano roll  : {'ok' if script.exists() else 'missing, run `fl-mcp install`'}")
     midi_diag = diagnose_fl_midi(bridge.port)

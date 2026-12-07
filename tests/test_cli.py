@@ -94,6 +94,12 @@ def test_doctor_reports_each_layer(monkeypatch, fl_home, capsys):
     cli._doctor()
     assert "FL script   : ok" in capsys.readouterr().out
 
+    from fl_mcp.install import targets
+
+    targets(fl_home)[0].write_text("VERSION = 1\n", encoding="utf-8")
+    cli._doctor()
+    assert f"FL script   : OUTDATED v1 (need v{SCRIPT_VERSION})" in capsys.readouterr().out
+
     def silent(self, req):
         raise FLError("No answer from FL Studio")
 
