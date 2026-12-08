@@ -147,6 +147,13 @@ fl-mcp desktop polite     # default for `on` (`stealth`, `polite`, or `foregroun
 
 FL's scripting API cannot create channels or plugins, load samples, place playlist clips, or render audio; this server does not fake those. The `.flp` writer, FL's own UI, the command-line render and the desktop tier cover them; each reports plainly when it cannot. `docs/CAPABILITIES.md` lists what is possible, by which route, and how sure we are. `docs/RESEARCH.md` records what other FL, Ableton and DaVinci Resolve MCPs do and how paid MCP access is built. `docs/COMPARISON.md` sets FL-MCP beside the other public FL Studio MCP servers, feature by feature, including what they do that this one does not.
 
+## Listings
+
+- **MCP Registry**: `io.github.Rtur2003/fl-mcp` in the [official registry](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.Rtur2003/fl-mcp). Each tagged release is listed by the release workflow.
+- **Glama**: [glama.ai/mcp/servers/@Rtur2003/FL-MCP](https://glama.ai/mcp/servers/@Rtur2003/FL-MCP) shows the tools and a quality score.
+
+[![FL-MCP on Glama](https://glama.ai/mcp/servers/@Rtur2003/FL-MCP/badges/score.svg)](https://glama.ai/mcp/servers/@Rtur2003/FL-MCP)
+
 ## Support the project
 
 FL-MCP is free and MIT licensed. If it saves you time:
