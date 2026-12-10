@@ -60,6 +60,9 @@ Ka = karl-andres, CJ = CryptoJones.
 | Note-level score with a detail report against a reference | y | n | n | n | n | n | n | n |
 | Desktop control as a fallback | y | p | n | n | n | ? | p | n |
 | Checkpoint and rollback of the agent's edits | y | y | y | ? | ? | y | n | n |
+| Staged edits: look at a change before it reaches FL | y | ? | ? | ? | ? | y | ? | ? |
+| Loudness and spectrum of what plays, without a render | y | ? | y | ? | ? | y | ? | ? |
+| Diff and audit of `.flp` files without FL | y | ? | y | ? | ? | ? | ? | ? |
 | Check the API reference against the running FL build | y | n | n | n | n | n | n | n |
 | Web dashboard with live traffic | y | n | n | n | n | n | n | n |
 | HTTP service for several clients | y | y | n | n | n | n | n | n |
@@ -105,36 +108,52 @@ SyncFL documents WAV inspection and editing, which is why its chop row reads "pa
   FL cannot write files the bridge falls back to MIDI alone. `docs/FL_STUDIO_NOTES.md` has the
   table.
 - **Rollback that finishes the job.** FL's undo history brings levels and notes back but leaves
-  names, colours, mutes and step sequencer grids as they were. The journal records what each
-  edit overwrote and writes those back too, counting only the values it had to change.
+  names, colours, mutes, step sequencer grids and mixer EQ bands as they were. The journal
+  records what each edit overwrote and writes those back too, counting only the values it had
+  to change.
+- **Moves that report what they measured.** Hearing tracks one at a time finds the band two of
+  them crowd; `apply=true` cuts it on the mixer's EQ and hears the track again, so the answer is
+  "2.5 dB lower at 2 to 6 kHz", not "cut requested". A sidechain is followed by
+  `fl_mix action=meter targets='1->5'`, which plays the bars with and without the trigger and
+  gives the duck in dB.
 - **An allowlist instead of `exec`.** The script runs named FL API functions from ten modules
   and nothing else, so a prompt injection cannot make FL Studio run arbitrary Python.
 - **Many clients at once.** A background HTTP service serialises access to the one MIDI port,
   with a dashboard that shows every MIDI and MCP call.
+- **It knows what you did by hand.** The controller script listens to FL's own change reports
+  and tells its edits from yours: an ordinary write is reported back within 50 ms, a plugin
+  load within about a second, and the script allows for both. `fl_status` then says which mixer
+  tracks and channels changed since the client last looked. (origami's script also listens to
+  FL's dirty callbacks; the other scripts searched do not use `OnDirtyMixerTrack`.)
+- **Staged edits for the whole project.** Draft mode queues every tool that writes, not only
+  piano roll notes, shows each call as text, and applies the queue under one checkpoint.
+- **A sidechain that is finished, not only routed.** FL's API has no call that chooses a
+  plugin's sidechain input. `fl_mix action=sidechain targets='1->5'` makes the route, sets the
+  input of the Fruity Limiter on the ducked track through a preset file and keeps the
+  limiter's settings; the result was read on FL's own meter (a hat peaked 4.4 dB lower while
+  the kick played).
+- **Playbooks a tool-only client can read.** 17 procedures reach any client through
+  `fl_api module=guide`, and a test fails when one names a tool, action or parameter that does
+  not exist.
 
 ## What the others do that FL-MCP does not
 
 Each of these is a real gap, listed so nobody has to find it out the hard way.
 
-- **Live measurement while FL plays** (geezoria `mixer_listen`, `audio_capture_live`; origami
-  `fl.meters`): loudness and masking read from loopback audio. FL-MCP measures renders and reads
-  mixer peaks, not a live loudness stream.
+- **Every track measured at once** (geezoria `mixer_listen`, `audio_capture_live`; origami
+  `fl.meters`). FL-MCP 0.6.0 reads mixer peaks for all tracks in one pass, but loudness and
+  spectrum come from the output device: it hears tracks one after the other, muting the rest
+  (`fl_mix action=listen targets='1,2,5'`), 17.6 s for four tracks at 3 s each, at the system's
+  volume. Eight tracks is its limit for one call.
 - **A native bridge** (origami's plugin for FL Studio 2026; fl-native-bridge's engine calls for
   one FL 26.1.7 build): channels from a file path, playlist clips moved, trimmed and split,
   automation points edited and arrangements switched, all in the open project. FL-MCP writes
   clips, automation and channels into a new `.flp`, and loads plugins into the open project
   through FL's browser; it does not edit playlist clips or automation points in place.
-- **Staged edits** (PatternPilot; origami `fl.draft`): changes wait for the user to apply them.
-  FL-MCP applies an edit at once and can roll it back.
 - **Calibrated third-party plugins** (SyncFL: 50 profiles, 4,872 named controls for FabFilter,
   Auto-Tune, Soundtoys, Serum). FL-MCP converts units for FL's own plugins and addresses
   third-party parameters by name without a calibration table.
 - **Stem separation** (origami `fl.separate`) and **humming to MIDI** (geezoria `voice`).
-- **Sidechain and send wiring in one call** (geezoria `mixer_setup_sidechain`). FL-MCP sets
-  routes and sends (`fl_mix action=bus targets='1->5@0'` is a sidechain route); the sidechain
-  input of Fruity Limiter is not among its 18 automatable parameters, so choosing it still
-  needs the desktop tier.
-- **Project diff and audit** (geezoria `project_diff_flp`, `project_audit_flp`).
 - **A plugin atlas** (PostFader `atlas_search`, `atlas_recommend`) and resumable production runs.
 - **Linux through Wine** (giang17's fork).
 
