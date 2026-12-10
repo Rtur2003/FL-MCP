@@ -657,6 +657,99 @@
       flex-basis: 100%;
     }
 
+    .track-picks {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0 14px;
+      flex: 1 1 320px;
+      min-inline-size: 0;
+      margin: 0;
+      padding: 0;
+      border: 0;
+    }
+
+    .track-picks legend {
+      padding: 0;
+      font-family: var(--mono);
+      font-size: 0.62rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+    }
+
+    .track-picks label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-block-size: 28px;
+      font-size: 0.74rem;
+      cursor: pointer;
+    }
+
+    .track-picks input {
+      inline-size: 14px;
+      block-size: 14px;
+      margin: 0;
+      accent-color: var(--accent);
+    }
+
+    #panel-audio,
+    #panel-audio .grid-2 {
+      height: auto;
+    }
+
+    .apart-wrap {
+      flex: none;
+      max-height: none;
+    }
+
+    .apart th.num,
+    .apart td.num {
+      text-align: right;
+      font-family: var(--mono);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .apart tbody th {
+      position: static;
+      background: none;
+      color: var(--text);
+      font-family: inherit;
+      font-size: inherit;
+      font-weight: 600;
+      text-transform: none;
+      letter-spacing: 0;
+      border-bottom: 1px solid #1c1e23;
+    }
+
+    /* a band more than 12 dB under the track's strongest one does not count for it */
+    .apart td.far {
+      color: var(--dim);
+    }
+
+    .apart td.hit {
+      color: var(--warn);
+      font-weight: 600;
+    }
+
+    .apart-hits {
+      list-style: none;
+      margin: 8px 0 0;
+      padding: 0;
+      font-size: 0.75rem;
+    }
+
+    .apart-hits li {
+      padding: 6px 0;
+      border-bottom: 1px solid #22252b;
+    }
+
+    .apart-hits li:last-child {
+      border-bottom: 0;
+    }
+
     .field-inline label {
       font-family: var(--mono);
       font-size: 0.62rem;
@@ -1635,6 +1728,25 @@
           <ul class="checklist" id="audioStats"></ul>
         </div>
       </div>
+      <div class="card">
+        <h2>Tracks One at a Time <span class="meta-note" id="apartMeta"></span></h2>
+        <form id="apartForm" class="inline-form" aria-label="Listen to mixer tracks one at a time">
+          <fieldset class="track-picks" id="apartTracks">
+            <legend>Tracks to hear</legend>
+          </fieldset>
+          <div class="field-inline">
+            <label for="apartSeconds">Each track</label>
+            <select id="apartSeconds" name="seconds">
+              <option value="2">2 s</option>
+              <option value="3" selected>3 s</option>
+              <option value="5">5 s</option>
+            </select>
+          </div>
+          <button type="submit" class="primary" id="apartBtn" aria-describedby="apartNote">Listen to each</button>
+          <span class="meta-note" id="apartNote">Mutes the other tracks while each one plays, then puts every mute back.</span>
+        </form>
+        <div id="apartBox" class="empty">No tracks heard yet.</div>
+      </div>
     </section>
 
     <section class="panel-section" id="panel-setup" role="tabpanel" aria-labelledby="tab-setup" hidden>
@@ -2074,6 +2186,84 @@
       else if (rows[pick]) sel.value = String(rows[pick][0]);
     }
 
+    const APART_MAX = 8;
+
+    function fillPicks(rows) {
+      const box = $("apartTracks");
+      const sig = rows.map((r) => `${r[0]}:${r[1]}`).join("|");
+      if (box.dataset.sig === sig) return;
+      const had = box.dataset.sig !== undefined;
+      const on = new Set([...box.querySelectorAll("input:checked")].map((i) => i.value));
+      box.querySelectorAll("label, .empty").forEach((el) => el.remove());
+      box.insertAdjacentHTML("beforeend", rows.length ? rows.map((r, idx) => {
+        const checked = had ? on.has(String(r[0])) : idx < 4;
+        return `<label><input type="checkbox" name="track" value="${r[0]}"${checked ? " checked" : ""}>${r[0]} ${esc(r[1])}</label>`;
+      }).join("") : '<span class="empty">No mixer track is in use.</span>');
+      box.dataset.sig = sig;
+    }
+
+    const APART_BANDS = [["sub", "Sub"], ["bass", "Bass"], ["low_mid", "Low mid"], ["mid", "Mid"], ["high_mid", "High mid"], ["high", "High"], ["air", "Air"]];
+
+    function hzRange(lo, hi) {
+      const f = (v) => (v >= 1000 ? `${v / 1000} kHz` : `${v} Hz`);
+      return `${f(lo)} to ${f(hi)}`;
+    }
+
+    function renderApart(r) {
+      const name = new Map(r.rows.map((row) => [row[0], row[1]]));
+      const hit = new Set(r.collisions.flatMap((c) => c.tracks.map((t) => `${t}:${c.band}`)));
+      const head = `<th scope="col">Track</th><th scope="col" class="num">LUFS</th><th scope="col" class="num">Peak dB</th>`
+        + APART_BANDS.map(([, lbl]) => `<th scope="col" class="num">${lbl}</th>`).join("");
+      const body = r.rows.map((row) => {
+        const bands = row.slice(4);
+        const top = Math.max(...bands);
+        const cells = bands.map((v, i) => {
+          const cls = hit.has(`${row[0]}:${APART_BANDS[i][0]}`) ? " hit" : (top - v > 12 ? " far" : "");
+          return `<td class="num${cls}">${Number(v).toFixed(1)}</td>`;
+        }).join("");
+        return `<tr><th scope="row">${row[0]} ${esc(row[1])}</th><td class="num">${row[2] == null ? "" : Number(row[2]).toFixed(1)}</td><td class="num">${Number(row[3]).toFixed(1)}</td>${cells}</tr>`;
+      }).join("");
+      const hits = r.collisions.map((c) => {
+        const [a, b] = c.tracks;
+        const keep = c.cut === a ? b : a;
+        const band = APART_BANDS.find(([k]) => k === c.band)[1].toLowerCase();
+        return `<li><strong>${esc(name.get(c.cut))}</strong> and ${esc(name.get(keep))} are ${c.gap_db.toFixed(1)} dB apart in the ${band} band (${hzRange(c.hz[0], c.hz[1])}). Cut ${esc(name.get(c.cut))} there.</li>`;
+      }).join("");
+      const silent = (r.silent || []).length ? `<p class="meta-note">Nothing was heard from track ${r.silent.join(", ")}.</p>` : "";
+      $("apartMeta").textContent = `${r.per_track_s.toFixed(1)} s each on ${r.device || "the output device"}`;
+      $("apartBox").className = "";
+      $("apartBox").innerHTML = (r.rows.length ? `<div class="table-wrap apart-wrap"><table class="apart">
+        <caption class="visually-hidden">Each track alone: loudness, peak and the share of its energy in seven bands, in dB</caption>
+        <thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>` : "")
+        + (hits ? `<ul class="apart-hits" aria-label="Crowded bands">${hits}</ul>`
+          : (r.rows.length > 1 ? '<p class="meta-note">No two of these tracks crowd the same band.</p>' : ""))
+        + silent;
+    }
+
+    async function listenApart() {
+      const tracks = [...$("apartTracks").querySelectorAll("input:checked")].map((i) => Number(i.value));
+      if (!tracks.length || tracks.length > APART_MAX) {
+        const msg = tracks.length ? `Pick at most ${APART_MAX} tracks.` : "Pick at least one track.";
+        $("apartNote").textContent = msg;
+        announce(msg);
+        return;
+      }
+      const btn = $("apartBtn");
+      btn.disabled = true;
+      $("apartNote").textContent = `Listening to ${tracks.length} ${tracks.length === 1 ? "track" : "tracks"}, one after the other`;
+      try {
+        const out = await runAction({ action: "listen", tracks, seconds: Number($("apartSeconds").value) }, "Listen to each");
+        if (out.ok && out.result) {
+          renderApart(out.result);
+          $("apartNote").textContent = "Every mute is back as it was.";
+        } else {
+          $("apartNote").textContent = out.error || "The tracks were not heard.";
+        }
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
     async function sidechain(source, measure = false) {
       const target = Number($("scTarget").value);
       if (!target || source === target) {
@@ -2111,6 +2301,7 @@
       const tracks = insertTracks(studio);
       fillTracks($("scSource"), tracks, 0);
       fillTracks($("scTarget"), tracks, 1);
+      fillPicks(tracks);
       const pks = new Map((studio.peaks?.rows || []).map((r) => [r[0], r]));
       const clips = new Set(studio.peaks?.clipping || []);
       $("mixMeta").textContent = mix.length ? `${mix.length} active` : "";
@@ -2704,6 +2895,10 @@
     });
     $("scOffBtn").addEventListener("click", () => sidechain(0));
     $("scMeasureBtn").addEventListener("click", () => sidechain(Number($("scSource").value), true));
+    $("apartForm").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      await listenApart();
+    });
 
     $("composeForm").addEventListener("submit", async (e) => {
       e.preventDefault();

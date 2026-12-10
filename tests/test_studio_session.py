@@ -238,6 +238,44 @@ def test_the_studio_sets_and_removes_a_sidechain(studio, tmp_path, monkeypatch):
     assert studio.fake.tracks[1]["mute"] == 0 and studio.fake.keyed[key] == 0  # only measured
 
 
+def test_the_studio_hears_tracks_one_at_a_time(studio, monkeypatch):
+    import numpy as np
+
+    from fl_mcp import listen
+
+    fake = studio.fake
+    for chan, track in zip(fake.chans, (1, 2, 3), strict=True):
+        chan["fx"] = track
+    spans = []
+
+    def record(seconds, device=None):
+        spans.append(seconds)
+        t = np.arange(int(seconds * listen.RATE)) / listen.RATE
+        hz = 50.0 if fake.tracks[2]["mute"] else 1000.0  # track 1 and 3 are low, track 2 is not
+        mono = 0.2 * np.sin(2 * np.pi * hz * t)
+        return np.stack([mono, mono], axis=1).astype("float32"), listen.RATE, "Speakers"
+
+    monkeypatch.setattr(listen, "missing", lambda: None)
+    monkeypatch.setattr(listen.apart, "__kwdefaults__", {"record": record, "sleep": lambda s: None})
+    out = studio.act(action="listen", tracks=[1, 2, 3], seconds=2)
+    assert out["ok"] and spans == [2.0, 2.0, 2.0]
+    assert [(r[0], r[1]) for r in out["result"]["rows"]] == [(1, "Kick"), (2, "Snare"), (3, "Lead")]
+    assert [(c["tracks"], c["band"]) for c in out["result"]["collisions"]] == [([1, 3], "sub")]
+    assert not any(fake.tracks[t]["mute"] for t in (1, 2, 3, 10)) and fake.playing is False
+    assert "audio" not in dashboard.build_state()["studio"]  # the whole mix was not measured
+
+    assert "in use: 1 Kick" in studio.act(action="listen", tracks=[77])["error"]
+
+
+def test_the_audio_tab_hears_tracks_one_at_a_time():
+    html = dashboard.load_html()
+    panel = html[html.index('id="panel-audio"') : html.index('id="panel-setup"')]
+    for control in ("apartForm", "apartTracks", "apartSeconds", "apartBtn", "apartBox"):
+        assert f'id="{control}"' in panel
+    assert "<legend>Tracks to hear</legend>" in panel and '<label for="apartSeconds">' in panel
+    assert 'action: "listen", tracks' in html and "fillPicks(tracks)" in html
+
+
 def test_the_mixer_tab_has_a_sidechain_form():
     html = dashboard.load_html()
     panel = html[html.index('id="panel-mixer"') : html.index('id="panel-roll"')]
