@@ -276,10 +276,12 @@ def apart(
     now = dict(before)
 
     def mute(want: dict[int, int]) -> None:
-        moves = [["mixer.muteTrack", t, m] for t, m in want.items() if now[t] != m]
+        moves = {t: m for t, m in want.items() if now[t] != m}
         if moves:
-            call({"o": "call", "c": moves})
-            now.update(want)
+            # unknown until FL answers: a request that fails may have muted some of them
+            now.update(dict.fromkeys(moves, -1))
+            call({"o": "call", "c": [["mixer.muteTrack", t, m] for t, m in moves.items()]})
+            now.update(moves)
 
     if bar is not None:
         call({"o": "tr", "a": "position", "v": bar})
@@ -304,7 +306,13 @@ def apart(
             if not heard[track].get("silent"):
                 levels[track] = _band_levels(x, fs)
     finally:
-        mute(before)
+        try:
+            mute(before)
+        except Exception as exc:
+            left = ", ".join(str(t) for t in used if now[t] != before[t])
+            raise ListenError(
+                f"the mutes could not be put back ({exc}): check tracks {left} in the mixer"
+            ) from exc
     bands = [name for name, _, _ in audio.BANDS]
     table = []
     for track in wanted:

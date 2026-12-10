@@ -293,6 +293,50 @@ def test_the_trigger_is_unmuted_when_the_second_pass_fails(duck):
     assert duck.fake.tracks[1]["mute"] == 0 and duck.fake.playing is False
 
 
+def test_the_trigger_is_unmuted_when_the_mute_itself_loses_its_answer(duck):
+    playing_loop(duck.fake)
+    real = duck.call
+
+    def flaky(req):
+        out = real(req)
+        if req.get("c") == [["mixer.muteTrack", 1, 1]]:
+            raise RuntimeError("no answer")  # FL muted the track; the host never heard so
+        return out
+
+    with pytest.raises(RuntimeError, match="no answer"):
+        sidechain.depth(flaky, 1, 5, sleep=lambda s: None, clock=iter(range(10**6)).__next__)
+    assert duck.fake.tracks[1]["mute"] == 0 and duck.fake.playing is False
+
+
+def test_the_second_pass_waits_for_the_limiter_and_the_meter_to_settle(duck):
+    playing_loop(duck.fake)
+    seen, real = [], duck.call
+
+    def spy(req):
+        if req.get("o") == "call" and req["c"][0][0] in ("transport.setSongPos", "mixer.muteTrack"):
+            seen.append(tuple(req["c"][0]))
+        return real(req)
+
+    now = iter(range(10**6))
+    sidechain.depth(spy, 1, 5, sleep=lambda s: seen.append(s), clock=lambda: next(now) / 10)
+    waits = [x for x in seen if x == sidechain.SETTLE_S or isinstance(x, tuple)]
+    start = waits[1][1]
+    assert waits == [
+        ("mixer.muteTrack", 1, 1),
+        ("transport.setSongPos", start, 2),
+        sidechain.SETTLE_S,
+        ("transport.setSongPos", start, 2),
+        ("mixer.muteTrack", 1, 0),
+    ]
+
+
+def test_a_reading_at_the_meters_floor_is_not_a_duck():
+    keyed = [(0, 0.8, 0.25), (12, 0.8, 0.0), (24, 0.01, 0.5)]
+    free = [(0, 0.0, 0.5), (12, 0.0, 0.5), (24, 0.0, 0.5)]
+    loud, quiet, top = sidechain._dips(keyed, free, 12)
+    assert loud == [pytest.approx(6.02, abs=0.01)] and quiet == [0.0] and top == 0.8
+
+
 async def test_fl_mix_meter_measures_the_duck_from_a_client(duck, monkeypatch):
     monkeypatch.setattr(server, "bridge", duck.bridge)
     playing_loop(duck.fake)
