@@ -294,6 +294,87 @@ def test_a_cut_leaves_alone_what_it_should_not_touch(band, monkeypatch):
     assert out["collisions"] == [] and out["note"].endswith("Nothing was cut")
 
 
+def test_a_bus_and_a_track_that_feeds_it_are_not_compared(band):
+    """The snare on 2 plays through the bus on 10: heard alone, each is the same signal."""
+    out = band.listen([2, 10], cut=True)
+    assert [r[0] for r in out["rows"]] == [2, 10] and band.muted == [[1, 3, 5], [1, 3, 5]]
+    assert out["collisions"] == [] and "cuts" not in out and "skipped" not in out
+    assert "a bus and a track that feeds it are not compared" in out["note"]
+    assert all(v["g"] == 0.5 for v in band.fake.eq.values())
+
+    bands = [name for name, _, _ in listen.audio.BANDS]
+    levels = {t: dict.fromkeys(bands, -20.0) for t in (1, 2, 3)}
+    assert len(listen.collisions(levels, top=99)) == 3 * len(bands)
+    hits = listen.collisions(levels, top=99, together={1: {1, 3}, 2: {2}, 3: {3, 1}})
+    assert {tuple(h["tracks"]) for h in hits} == {(1, 2), (2, 3)}
+
+
+def test_cuts_that_cannot_be_heard_again_are_still_named(band, monkeypatch):
+    monkeypatch.setitem(HZ, 5, 1200.0)
+    band.level[5] = 0.1
+    takes = []
+
+    def record(seconds, device=None):
+        takes.append(seconds)
+        if len(takes) == 3:  # the first pass heard both tracks; the cut is in FL by now
+            raise RuntimeError("the output device went away")
+        return band.defaults["record"](seconds)
+
+    out = listen.apart(band.call, [2, 5], cut=True, record=record, sleep=lambda s: None)
+    (cut,) = out["cuts"]
+    assert cut["track"] == 5 and "measured_db" not in cut and "left" not in out
+    assert out["not_measured"] == "the output device went away"
+    assert out["note"].endswith("fl_transport action=rollback takes them back")
+    assert band.fake.mixer_getEqGain(5, 1, 1) == pytest.approx(cut["gain_db"], abs=0.06)
+    assert not any(band.fake.tracks[t]["mute"] for t in (1, 2, 3, 5, 10))
+
+    real, takes[:] = band.call, []
+    band.call({"o": "eq", "i": 5, "b": 1, "g": 0.0})
+
+    def dead(req):  # this time the bridge goes with the device: the mutes stay too
+        if len(takes) >= 3 and req.get("o") == "call" and req["c"][0][0] == "mixer.muteTrack":
+            raise RuntimeError("bridge gone")
+        return real(req)
+
+    with pytest.raises(listen.ListenError) as err:
+        listen.apart(dead, [2, 5], cut=True, record=record, sleep=lambda s: None)
+    assert "could not be put back (bridge gone)" in str(err.value)
+    assert str(err.value).endswith(
+        "EQ cuts were made on tracks 5: fl_transport action=rollback takes them back"
+    )
+
+
+def test_a_track_that_cannot_be_cut_in_one_band_is_cut_in_its_next():
+    quiet = dict.fromkeys(("sub", "bass", "low_mid", "mid", "high_mid", "high", "air"), -90.0)
+    levels = {
+        1: {**quiet, "sub": -20.0, "bass": -24.0},  # a kick
+        2: {**quiet, "sub": -21.0, "bass": -25.0, "low_mid": -24.0},  # a bass with some body
+        3: {**quiet, "low_mid": -22.0, "mid": -24.0},  # a pad
+    }
+    hits = listen.collisions(levels)
+    assert [(h["band"], h["cut"]) for h in hits] == [("sub", 2), ("bass", 2), ("low_mid", 2)]
+    cuts, skipped = listen.plan_cuts(hits, levels)
+    # the low end is a sidechain's job, said once; the body under the pad is cut
+    assert [(c["track"], c["eq"]) for c in cuts] == [(2, "peak 350 Hz")]
+    assert [(k["track"], k["band"]) for k in skipped] == [(2, "sub")]
+    assert skipped[0]["why"].startswith("its strongest band: duck it under track 1")
+
+    # the peak band is taken: nothing else on this track can answer the pad
+    cuts, skipped = listen.plan_cuts(hits, levels, {(2, 1): -3.0})
+    assert cuts == [] and [k["band"] for k in skipped] == ["sub", "low_mid"]
+    assert skipped[1]["why"].startswith("its peak already holds -3.0 dB")
+
+    # a low shelf would take a sub-heavy track's weight with it, whichever low band collides
+    levels[1] = {**quiet, "bass": -24.0}
+    levels[2] = {**quiet, "sub": -18.0, "bass": -25.0}
+    hits = listen.collisions(levels)
+    assert [(h["band"], h["cut"]) for h in hits] == [("bass", 2)]
+    cuts, skipped = listen.plan_cuts(hits, levels)
+    assert cuts == [] and skipped[0]["why"].startswith(
+        "the low shelf would also cut its strongest band, sub: duck it under track 1"
+    )
+
+
 def test_one_cut_per_track_for_its_worst_collision():
     levels = {
         1: {"sub": -90, "bass": -60, "low_mid": -30, "mid": -20, "high_mid": -22, "high": -60},

@@ -173,17 +173,27 @@ def _band_levels(x: Any, fs: int) -> dict[str, float]:
     }
 
 
-def collisions(levels: dict[int, dict[str, float]], top: int = 8) -> list[dict[str, Any]]:
+def collisions(
+    levels: dict[int, dict[str, float]],
+    top: int = 8,
+    together: dict[int, set[int]] | None = None,
+) -> list[dict[str, Any]]:
     """Pairs of tracks that both put much of their energy into one band at a similar level.
 
     A band counts for a track when it is within 12 dB of that track's strongest band; two tracks
     collide there when their levels are within 9 dB of each other. The track the band matters
-    less to is the one to cut. A score under 0.25 is two tracks that only brush each other."""
+    less to is the one to cut. A score under 0.25 is two tracks that only brush each other.
+
+    `together` names, per track, the tracks that were audible with it. A bus and a track that
+    feeds it are one signal heard twice, not two tracks in one band, so such a pair is left out."""
     found = []
     order = sorted(levels)
     weight = {t: {b: 1 - (max(v.values()) - v[b]) / 12 for b in v} for t, v in levels.items()}
+    one = together or {}
     for i, a in enumerate(order):
         for b in order[i + 1 :]:
+            if b in one.get(a, ()) or a in one.get(b, ()):
+                continue
             for name, lo, hi in audio.BANDS:
                 wa, wb = weight[a][name], weight[b][name]
                 gap = abs(levels[a][name] - levels[b][name])
@@ -220,66 +230,67 @@ EQ_KIND = ("low shelf", "peak", "high shelf")
 
 
 def plan_cuts(
-    hits: list[dict[str, Any]], levels: dict[int, dict[str, float]]
+    hits: list[dict[str, Any]],
+    levels: dict[int, dict[str, float]],
+    held: dict[tuple[int, int], float] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """One EQ move per track, for its worst collision: 2 to 4 dB by how close the two are.
+    """One EQ move per track, for its worst collision that can be cut: 2 to 4 dB by how close
+    the two are.
 
-    A track is not cut in the low end when that is its strongest band: a kick and a bass that
-    both live there want a sidechain, not an EQ."""
+    A track whose weight is in the low end is not cut there: the low shelf would take that
+    weight with it, and a kick and a bass that both live there want a sidechain, not an EQ. A
+    band of the mixer's EQ that already holds a move (`held`: dB by track and EQ band) is left
+    alone, because someone set it for a reason. Either way the track's next collision is
+    looked at."""
     cuts: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
-    seen: set[int] = set()
+    done: set[int] = set()
+    told: set[tuple[int, int]] = set()
+    has = held or {}
     for hit in hits:
         track, band = hit["cut"], hit["band"]
-        if track in seen:
+        if track in done:
             continue
-        seen.add(track)
+        eq_band, hz = EQ_MOVES[band]
         other = next(t for t in hit["tracks"] if t != track)
-        own = max(levels[track].values()) - levels[track][band] < 0.5
-        if own and band in ("sub", "bass"):
-            skipped.append(
+        strongest = max(levels[track], key=lambda b: levels[track][b])
+        duck = (
+            f"duck it under track {other} with fl_mix action=sidechain targets='{other}->{track}'"
+        )
+        if band in ("sub", "bass") and max(levels[track].values()) - levels[track][band] < 0.5:
+            why = f"its strongest band: {duck}"
+        elif eq_band == 0 and strongest in ("sub", "bass"):
+            why = f"the low shelf would also cut its strongest band, {strongest}: {duck}"
+        elif abs(has.get((track, eq_band), 0.0)) > 0.25:
+            why = (
+                f"its {EQ_KIND[eq_band]} already holds {round(has[(track, eq_band)], 1)} dB: "
+                "change it with an EQ plugin and fl_param"
+            )
+        else:
+            done.add(track)
+            cuts.append(
                 {
                     "track": track,
                     "band": band,
-                    "why": f"its strongest band: duck it under track {other} with fl_mix "
-                    f"action=sidechain targets='{other}->{track}'",
+                    "eq_band": eq_band,
+                    "eq": f"{EQ_KIND[eq_band]} {hz} Hz",
+                    "gain_db": round(-(2 + 2 * hit["score"]), 1),
                 }
             )
             continue
-        eq_band, hz = EQ_MOVES[band]
-        cuts.append(
-            {
-                "track": track,
-                "band": band,
-                "eq_band": eq_band,
-                "eq": f"{EQ_KIND[eq_band]} {hz} Hz",
-                "gain_db": round(-(2 + 2 * hit["score"]), 1),
-            }
-        )
+        if (track, eq_band) not in told:  # say it once for each band of the EQ
+            told.add((track, eq_band))
+            skipped.append({"track": track, "band": band, "why": why})
     return cuts, skipped
 
 
-def _free(call: Call, cuts: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict]]:
-    """Leave an EQ band alone that already holds a move: someone set it for a reason."""
-    if not cuts:
-        return [], []
-    gains = call(
-        {"o": "call", "c": [["mixer.getEqGain", c["track"], c["eq_band"], 1] for c in cuts]}
-    )
-    free, held = [], []
-    for c, gain in zip(cuts, gains, strict=True):
-        if isinstance(gain, (int, float)) and abs(gain) > 0.25:
-            held.append(
-                {
-                    "track": c["track"],
-                    "band": c["band"],
-                    "why": f"its {EQ_KIND[c['eq_band']]} already holds {round(gain, 1)} dB: "
-                    "change it with an EQ plugin and fl_param",
-                }
-            )
-        else:
-            free.append(c)
-    return free, held
+def _held(call: Call, hits: list[dict[str, Any]]) -> dict[tuple[int, int], float]:
+    """The gain in dB of every mixer EQ band a cut could land on."""
+    keys = sorted({(h["cut"], EQ_MOVES[h["band"]][0]) for h in hits})
+    if not keys:
+        return {}
+    gains = call({"o": "call", "c": [["mixer.getEqGain", t, b, 1] for t, b in keys]})
+    return {k: float(g) for k, g in zip(keys, gains, strict=True) if isinstance(g, (int, float))}
 
 
 def _flow(call: Call, routes: list[tuple[int, int]]) -> dict[int, set[int]]:
@@ -393,13 +404,13 @@ def apart(
     cuts: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
     left: list[dict[str, Any]] | None = None
+    unheard = ""
+    together = {t: _with(t, flow) for t in wanted}
     try:
         hear_each(wanted, levels)
-        hits = collisions(levels)
+        hits = collisions(levels, together=together)
         if cut and hits:
-            cuts, skipped = plan_cuts(hits, levels)
-            cuts, held = _free(call, cuts)
-            skipped += held
+            cuts, skipped = plan_cuts(hits, levels, _held(call, hits))
         if cuts:
             ops = [
                 {
@@ -412,22 +423,34 @@ def apart(
                 for c in cuts
             ]
             lost = send(call, ops, "cut colliding bands")
-            after = dict(levels)
-            hear_each([c["track"] for c in cuts], after)
             for c in cuts:
                 c.pop("eq_band")
-                if c["track"] in after:
-                    c["measured_db"] = round(
-                        after[c["track"]][c["band"]] - levels[c["track"]][c["band"]], 1
-                    )
-            left = collisions(after)
+            after = dict(levels)
+            try:  # the cuts are in FL now: whatever happens next, the answer must name them
+                hear_each([c["track"] for c in cuts], after)
+            except Exception as exc:
+                unheard = str(exc)
+            else:
+                for c in cuts:
+                    if c["track"] in after:
+                        c["measured_db"] = round(
+                            after[c["track"]][c["band"]] - levels[c["track"]][c["band"]], 1
+                        )
+                left = collisions(after, together=together)
     finally:
         try:
             mute(before)
         except Exception as exc:
-            left = ", ".join(str(t) for t in used if now[t] != before[t])
+            stuck = ", ".join(str(t) for t in used if now[t] != before[t])
+            made = ", ".join(str(c["track"]) for c in cuts if "eq_band" not in c)
             raise ListenError(
-                f"the mutes could not be put back ({exc}): check tracks {left} in the mixer"
+                f"the mutes could not be put back ({exc}): check tracks {stuck} in the mixer"
+                + (
+                    f"; EQ cuts were made on tracks {made}: fl_transport action=rollback takes "
+                    "them back"
+                    if made
+                    else ""
+                )
             ) from exc
     bands = [name for name, _, _ in audio.BANDS]
     table = []
@@ -452,7 +475,10 @@ def apart(
     }
     if cuts:
         out["cuts"] = cuts
-        out["left"] = left
+        if unheard:
+            out["not_measured"] = unheard
+        else:
+            out["left"] = left
         if lost:
             out["not_kept"] = lost
     if skipped:
@@ -461,11 +487,17 @@ def apart(
     if silent:
         out["silent"] = silent
     out["note"] = (
-        "each track alone with what plays into it and what it plays into; band columns are "
+        "each track alone with what plays into it and what it plays into (a bus and a track "
+        "that feeds it are not compared with each other); band columns are "
         "shares of that track's energy in dB. Levels follow the system's volume for FL Studio, "
         "so compare tracks with each other, not with a target. "
     )
-    if cuts:
+    if unheard:
+        out["note"] += (
+            "The cuts were made on the mixer's own EQ but could not be heard again (see "
+            "not_measured): fl_transport action=rollback takes them back"
+        )
+    elif cuts:
         out["note"] += (
             "rows are the tracks after the cuts; measured_db is how far each cut moved its band "
             "(a cut of 3 dB in the middle of a band moves the whole band by less). The cuts are "
