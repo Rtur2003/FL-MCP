@@ -162,13 +162,45 @@ async def test_mix_balance_uses_the_plan_targets(studio, monkeypatch):
     assert out["peaks_db"]["4"] < -17  # hats stay quiet
 
 
+async def test_mix_balance_without_a_plan_reads_the_channel_names(studio, monkeypatch):
+    f = studio.fake
+    monkeypatch.setattr(mixing.time, "sleep", lambda _: None)
+    base = {1: 0.9, 2: 0.6, 3: 0.5, 4: 0.5}  # every track is above its target
+    f.peak_fn = lambda i: (
+        0.2 * sum(base[t] * f.tracks[t]["vol"] / 0.8 for t in base)
+        if i == 0
+        else base.get(i, 0.0) * f.tracks[i]["vol"] / 0.8
+    )
+    out = await run("fl_mix", {"action": "balance", "seconds": 1})
+    assert out["from"] == "the channel names"
+    # insert 4 carries the hat, the open hat and the percussion: the loudest target wins
+    assert out["roles"] == {"1": "kick", "2": "clap", "3": "bass", "4": "hat"}
+    assert out["targets_db"] == {"1": -8.0, "2": -12.0, "3": -9.0, "4": -20.0}
+    for track, goal in out["targets_db"].items():
+        assert abs(out["peaks_db"][track] - goal) <= 1.6
+
+    own = await run("fl_mix", {"action": "balance", "seconds": 1, "targets": "2=-12"})
+    assert own["targets_db"] == {"2": -12.0} and "roles" not in own
+
+
 async def test_mix_errors(studio):
     assert "targets look like" in await run(
         "fl_mix", {"action": "balance", "targets": "kick"}, expect_error=True
     )
-    assert "no plan yet" in await run("fl_mix", {"action": "balance"}, expect_error=True)
+    assert "unknown plan" in await run(
+        "fl_mix", {"action": "balance", "plan": "house-0abc"}, expect_error=True
+    )
     for c in studio.fake.chans:
         c["fx"] = 0
+    assert "own mixer track" in await run("fl_mix", {"action": "balance"}, expect_error=True)
+    names = [c["name"] for c in studio.fake.chans]
+    for i, c in enumerate(studio.fake.chans):
+        c["name"] = f"Sampler {i}"
+    assert "no channel name says what it plays" in await run(
+        "fl_mix", {"action": "balance"}, expect_error=True
+    )
+    for c, name in zip(studio.fake.chans, names, strict=True):
+        c["name"] = name
     await run("fl_produce", {"action": "plan", "genre": "house", "seed": 1, "length": "sketch"})
     assert "own mixer track" in await run("fl_mix", {"action": "balance"}, expect_error=True)
 
