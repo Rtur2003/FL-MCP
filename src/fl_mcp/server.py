@@ -2,6 +2,7 @@
 
 import contextlib
 import contextvars
+import difflib
 import functools
 import inspect
 import json
@@ -1770,10 +1771,17 @@ def _known_only(tool: str, model: Any) -> Any:
         if isinstance(data, dict):
             extra = [k for k in data if k not in names and not str(k).startswith("_")]
             if extra:
+                near = [n for n in (_near(str(k), names) for k in extra) if n]
+                hint = f" Did you mean {', '.join(near)}?" if near else ""
                 raise PydanticCustomError(
                     "unknown_parameter",
-                    "{tool} has no parameter {extra}. Its parameters: {names}",
-                    {"tool": tool, "extra": ", ".join(map(repr, extra)), "names": ", ".join(names)},
+                    "{tool} has no parameter {extra}.{hint} Its parameters: {names}",
+                    {
+                        "tool": tool,
+                        "extra": ", ".join(map(repr, extra)),
+                        "hint": hint,
+                        "names": ", ".join(names),
+                    },
                 )
         return data
 
@@ -1781,6 +1789,17 @@ def _known_only(tool: str, model: Any) -> Any:
         model.__name__, (model,), {"_known": model_validator(mode="before")(classmethod(known))}
     )
     return strict
+
+
+def _near(word: str, names: list[str]) -> str | None:
+    """The parameter a wrong name most likely stood for: set -> settings, valeu -> value."""
+    low = word.lower()
+    if len(low) >= 3:
+        for name in names:
+            if name.startswith(low) or low.startswith(name):
+                return name
+    close = difflib.get_close_matches(low, names, n=1, cutoff=0.7)
+    return close[0] if close else None
 
 
 _READ = dict(readOnlyHint=True, destructiveHint=False, idempotentHint=True)
