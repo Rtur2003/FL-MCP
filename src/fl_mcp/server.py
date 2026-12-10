@@ -42,6 +42,7 @@ from fl_mcp import (
     popupkeys,
     produce,
     render,
+    sidechain,
     telemetry,
     uiload,
     units,
@@ -1421,23 +1422,25 @@ async def fl_produce(
 
 
 async def fl_mix(
-    action: Literal["meter", "listen", "balance", "doctor", "chain", "fix", "bus"] = "meter",
-    seconds: Annotated[float, Field(ge=1, le=30, description="how long to play and measure")] = 6.0,
-    bar: Annotated[float | None, Field(ge=1, description="start playing from this bar")] = None,
-    plan: Annotated[
-        str | None, Field(description="role targets from this plan; default latest")
-    ] = None,
+    action: Literal[
+        "meter", "listen", "balance", "doctor", "chain", "fix", "bus", "sidechain"
+    ] = "meter",
+    seconds: Annotated[float, Field(ge=1, le=30, description="how long to play")] = 6.0,
+    bar: Annotated[float | None, Field(ge=1, description="start at this bar")] = None,
+    plan: Annotated[str | None, Field(description="plan with role targets; default latest")] = None,
     targets: Annotated[
-        str | None, Field(description="balance: '1=-8,2=-9'; bus: '1,2->10@0.35'")
+        str | None,
+        Field(description="balance: '1=-8,2=-9'; bus: '1,2->10@0.35'; sidechain: '1->5'"),
     ] = None,
-    track: Annotated[int | None, Field(ge=0, description="chain/bus: target mixer track")] = None,
-    role: Annotated[str | None, Field(description="chain/bus: role or bus track name")] = None,
-    style: Annotated[str | None, Field(description="doctor/fix: 'acoustic', 'piano', etc.")] = None,
-    apply: Annotated[bool, Field(description="chain: set the role's starting values")] = False,
+    track: Annotated[int | None, Field(ge=0, description="chain/bus: mixer track")] = None,
+    role: Annotated[str | None, Field(description="chain/bus: role or bus name")] = None,
+    style: Annotated[str | None, Field(description="doctor/fix: 'acoustic', 'piano'")] = None,
+    apply: Annotated[bool, Field(description="chain/sidechain: set starting values")] = False,
 ) -> str:
-    """Measure and shape mixer tracks. meter: dBFS peaks; listen: live LUFS/stereo/spectrum;
+    """Measure and shape the mix. meter: dBFS peaks; listen: live LUFS/stereo/spectrum;
     balance: hit target peaks; doctor: ranked mix issues; fix: auto pan, HPF/mud EQ and clip
-    gain; bus: route sends; chain: check or set compressor/limiter/reverb/delay plugins."""
+    gain; bus: route sends; sidechain: key one track's Fruity Limiter from another; chain: check
+    or set compressor/limiter/reverb/delay."""
     if action == "listen":
         heard = await _thread(listen.hear, bridge.call, seconds, bar)
         if not heard.get("silent"):
@@ -1475,6 +1478,26 @@ async def fl_mix(
             raise ToolError("bus needs source track indices in targets, e.g. '1,2->10'")
         return _out(
             await _thread(mixing.setup_bus, bridge.call, srcs, bus_trk, name=role, send_level=lvl)
+        )
+    if action == "sidechain":
+        _require_writable("set sidechain input")
+        src, _, dst = (targets or "").partition("->")
+        try:
+            source, target = int(src), int(dst)
+        except ValueError:
+            raise ToolError(
+                "sidechain needs targets='1->5': the track that triggers, then the one that "
+                "ducks; '0->5' turns it off"
+            ) from None
+        return _out(
+            await _thread(
+                sidechain.key,
+                bridge.call,
+                source,
+                target,
+                duck=apply,
+                load=lambda t: uiload.load(bridge.call, sidechain.LIMITER, t),
+            )
         )
     if action == "chain":
         if apply:

@@ -1468,34 +1468,55 @@ def _target(value, unit):
     return got
 
 
-def _solve_param(i, slot, glob, p, want, unit):
+def _one_to(text):
+    """True for a ratio written 1:4, False for 4:1, 1:1 and anything that is not a ratio."""
+    head, sep, tail = str(text).replace(" ", "").partition(":")
+    a, b = _scan_number(head), _scan_number(tail)
+    return bool(sep and a and b and a[0] == 1.0 and not a[1] and b[0] != 1.0)
+
+
+def _solve_param(i, slot, glob, p, want, unit, one_to=False):
     """Set parameter p so that its own value text shows `want`: sample, bracket, bisect, verify."""
     start = plugins.getParamValue(p, i, slot, glob)
 
     def put(x):
         plugins.setParamValue(x, p, i, slot, midi.PIM_None, glob)
-        return _parse_text(_shown(i, slot, glob, p))
+        text = _shown(i, slot, glob, p)
+        got = _parse_text(text)
+        return None if got is None else (got[0], got[1], _one_to(text))
 
     try:
-        first = _parse_text(_shown(i, slot, glob, p))
+        text = _shown(i, slot, glob, p)
+        first = _parse_text(text)
         if first is None:
             raise ValueError("this plugin does not show the value as text; use value 0-1")
         if unit and first[1] and unit != first[1]:
             raise ValueError("the parameter is in %s, not %s" % (first[1], unit))
         tol = max(abs(want) * 0.02, _TOL.get(unit or first[1], 0.01))
-        if abs(first[0] - want) <= tol / 8:
+        # 1:4 and 4:1 read as the same number, so only the same form counts as already there
+        if abs(first[0] - want) <= tol / 8 and _one_to(text) == one_to:
             return True
-        samples = []
+        shown = []
         for k in range(17):
             got = put(k / 16.0)
             if got is not None:
-                samples.append((k / 16.0, got[0]))
-        if len(samples) < 3:
+                shown.append((k / 16.0, got[0], got[2]))
+        if len(shown) < 3:
             raise ValueError("the value text is not numeric")
     except Exception:
         plugins.setParamValue(start, p, i, slot, midi.PIM_None, glob)
         raise
+    # a control that shows both 1:4 and 4:1 runs from expansion to compression: 1:4 is a quarter
+    both = any(inv for _, _, inv in shown) and any(v != 1.0 and not inv for _, v, inv in shown)
+
+    def real(v, inv):
+        return 1.0 / v if both and inv and v else v
+
+    samples = [(x, real(v, inv)) for x, v, inv in shown]
     tol = max(abs(want) * 0.02, _TOL.get(unit or first[1], 0.01))
+    if both and one_to and want:
+        tol /= want * want  # the same tolerance on the inverted scale
+        want = 1.0 / want
     best = min(samples, key=lambda sv: abs(sv[1] - want))
     x_best, v_best = best
     for (x1, v1), (x2, v2) in zip(samples, samples[1:]):
@@ -1506,6 +1527,7 @@ def _solve_param(i, slot, glob, p, want, unit):
                 got = put(mid)
                 if got is None:
                     break
+                got = (real(got[0], got[2]), got[1])
                 if abs(got[0] - want) < abs(v_best - want):
                     x_best, v_best = mid, got[0]
                 if abs(got[0] - want) <= tol / 8:  # as close as the plugin can show
@@ -1646,7 +1668,7 @@ def _set_one(i, slot, glob, item, cache=None):
     ok = True
     if item.get("r") is not None:
         want, unit = _target(item["r"], item.get("u"))
-        ok = _solve_param(i, slot, glob, p, want, unit)
+        ok = _solve_param(i, slot, glob, p, want, unit, _one_to(item["r"]))
     elif item.get("v") is not None:
         plugins.setParamValue(_num(item["v"], 0, 1, "value"), p, i, slot, midi.PIM_None, glob)
     else:
