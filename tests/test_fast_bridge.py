@@ -226,7 +226,8 @@ def test_a_full_undo_history_moves_the_journal_with_it(fl, monkeypatch, ring):
     assert [r[2:4] for r in hist["rows"]][-5:] == [[2, 2], [2, 3], [3, 4], [4, 5], [5, 6]]
 
     back = fl.call({"o": "undo", "a": "to"})
-    assert (back["to"], back["moved"], back["restored"]) == (mark, 4, 4)
+    # one name was changed four times: it is written once, as the first change found it
+    assert (back["to"], back["moved"], back["restored"]) == (mark, 4, 1)
     assert (fl.fake.tracks[3]["name"], fl.fake.tracks[4]["name"]) == ("N4", "")
     with pytest.raises(FLError, match="no such journal entry"):  # FL no longer holds that one
         fl.call({"o": "undo", "a": "to", "n": first})
@@ -305,6 +306,92 @@ def test_rollback_to_an_entry_undoes_it_and_what_followed(fl):
     assert [r[1] for r in fl.call({"o": "undo"})["rows"]] == ["set mixer 1", "set mixer 4"]
     with pytest.raises(FLError, match="no such journal entry"):
         fl.call({"o": "undo", "a": "to", "n": rows[2][0]})
+
+
+def test_a_mute_changed_twice_comes_back_as_it_was(fl):
+    """FL Studio 25.2.5 answers a read in the same tick with what it held before the tick and
+    takes a mute write as one pending flip against that, so each value is written once."""
+    fake = fl.fake
+    fake.enable_history()
+    shown, flips = {}, set()
+
+    def muted(index):
+        return bool(shown.setdefault(index, fake.tracks[index]["mute"]))
+
+    def mute(index, value):
+        if value == -1 or bool(value) != muted(index):
+            flips.add(index)
+
+    def call(req):  # one request is one tick
+        out = fl.call(req)
+        for index in flips:
+            fake.tracks[index]["mute"] = 1 - fake.tracks[index]["mute"]
+        flips.clear()
+        shown.clear()
+        return out
+
+    fake.mixer_isTrackMuted, fake.mixer_muteTrack = muted, mute
+    call({"o": "undo", "a": "mark"})
+    for only in (3, 2, 4):  # three tracks soloed in turn by muting the others
+        for t in (1, 2, 3, 4, 5):
+            call({"o": "set", "k": "mixer", "i": t, "p": {"mute": int(t != only)}})
+    assert [fake.tracks[t]["mute"] for t in (1, 2, 3, 4, 5)] == [1, 1, 1, 0, 1]
+    back = call({"o": "undo", "a": "to"})
+    assert [fake.tracks[t]["mute"] for t in (1, 2, 3, 4, 5)] == [0, 0, 0, 0, 0]
+    assert back["restored"] == 4  # track 4 is as it was at the checkpoint already
+
+    call({"o": "undo", "a": "forward", "n": back["moved"]})
+    assert [fake.tracks[t]["mute"] for t in (1, 2, 3, 4, 5)] == [1, 1, 1, 0, 1]
+
+
+def test_a_mute_fl_lost_is_written_again(fl, monkeypatch):
+    """Mute then unmute inside the time FL takes to show a mute: FL judges the second write
+    against the old state and drops it. The script remembers what it wrote and settles it."""
+    fake, script = fl.fake, fl.script
+    now = [100.0]
+    monkeypatch.setattr(script, "_clock", lambda: now[0])
+    pending = {}  # what FL will show once its own cycle has run
+
+    def mute(index, value):
+        if bool(value) != bool(fake.tracks[index]["mute"]):  # judged against what it shows
+            pending[index] = 1 - fake.tracks[index]["mute"]
+
+    def fl_cycle():
+        for index, value in pending.items():
+            fake.tracks[index]["mute"] = value
+        pending.clear()
+
+    monkeypatch.setattr(script.mixer, "muteTrack", mute)
+    assert fl.call({"o": "set", "k": "mixer", "i": 2, "p": {"mute": 1}})["mute"] == 1
+    assert fake.tracks[2]["mute"] == 0  # FL has not shown it yet, the answer is what was written
+    now[0] += 0.03
+    assert fl.call({"o": "set", "k": "mixer", "i": 2, "p": {"mute": 0}})["mute"] == 0  # lost
+    fl_cycle()
+    assert fake.tracks[2]["mute"] == 1  # the first write landed, the second did not
+    script.OnIdle()  # too early to tell
+    assert fake.tracks[2]["mute"] == 1
+    now[0] += 0.2
+    script.OnIdle()
+    fl_cycle()
+    assert fake.tracks[2]["mute"] == 0
+    now[0] += 0.2
+    script.OnIdle()
+    assert script._mutes == {}
+
+    # the checkpoint sees the mute the script wrote, not the one FL still shows
+    fake.enable_history()
+    fl.call({"o": "undo", "a": "mark"})
+    fl.call({"o": "set", "k": "mixer", "i": 3, "p": {"mute": 1}})
+    now[0] += 0.03
+    fl.call({"o": "set", "k": "mixer", "i": 3, "p": {"mute": 0}})
+    fl_cycle()
+    now[0] += 0.2
+    script.OnIdle()
+    fl_cycle()
+    assert fake.tracks[3]["mute"] == 0
+    now[0] += 1.0
+    script.OnIdle()
+    assert fl.call({"o": "undo", "a": "to"})["restored"] == 0 and fake.tracks[3]["mute"] == 0
 
 
 def test_rollback_restores_the_step_grid(fl):
