@@ -1427,20 +1427,30 @@ async def fl_mix(
     ] = "meter",
     seconds: Annotated[float, Field(ge=1, le=30, description="how long to play")] = 6.0,
     bar: Annotated[float | None, Field(ge=1, description="start at this bar")] = None,
-    plan: Annotated[str | None, Field(description="plan with role targets; default latest")] = None,
+    plan: Annotated[str | None, Field(description="plan id; default latest")] = None,
     targets: Annotated[
         str | None,
-        Field(description="balance: '1=-8,2=-9'; bus: '1,2->10@0.35'; sidechain/meter: '1->5'"),
+        Field(
+            description="balance: '1=-8,2=-9'; bus: '1,2->10@0.35'; sidechain/meter: '1->5'; "
+            "listen: '1,2,5'"
+        ),
     ] = None,
     track: Annotated[int | None, Field(ge=0, description="chain/bus: mixer track")] = None,
     role: Annotated[str | None, Field(description="chain/bus: role or bus name")] = None,
-    style: Annotated[str | None, Field(description="doctor/fix: 'acoustic', 'piano'")] = None,
+    style: Annotated[str | None, Field(description="doctor/fix: 'acoustic' etc.")] = None,
     apply: Annotated[bool, Field(description="chain/sidechain: set starting values")] = False,
 ) -> str:
     """Measure and shape the mix. meter: peaks, '1->5' duck depth; listen: live
     LUFS/stereo/spectrum; balance: hit target peaks; doctor: ranked issues; fix: auto pan,
     HPF/mud EQ, clip gain; bus: route sends; sidechain: key a Fruity Limiter from another track;
     chain: check/set compressor/limiter/reverb/delay."""
+    if action == "listen" and targets:
+        try:
+            each = [int(t) for t in targets.split(",")]
+        except ValueError:
+            raise ToolError("listen takes mixer tracks to hear one by one: '1,2,5'") from None
+        _require_writable("mute the other tracks while listening", stage=False)
+        return _out(await _thread(listen.apart, bridge.call, each, seconds, bar))
     if action == "listen":
         heard = await _thread(listen.hear, bridge.call, seconds, bar)
         if not heard.get("silent"):

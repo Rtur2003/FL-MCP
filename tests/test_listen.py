@@ -107,3 +107,114 @@ def test_a_recording_that_fails_stops_playback(fl, monkeypatch):
     with pytest.raises(listen.ListenError, match="could not record"):
         listen.hear(fl.bridge.call, 1.0, record=broken, sleep=lambda s: None)
     assert fl.fake.playing is False
+
+
+HZ = {1: 50.0, 2: 1000.0, 3: 55.0, 5: 3000.0}
+
+
+@pytest.fixture
+def band(ears):
+    """Kick on 1 and a sub on 3 share the low end; the snare on 2 plays through a bus on 10; the
+    lead is on 5, which the kick keys through a route at level 0."""
+    fake = ears.fake
+    fake.chans.append(fake._chan("Sub", 0))
+    for chan, track in zip(fake.chans, (1, 2, 5, 3), strict=True):
+        chan["fx"] = track
+    fake.tracks[2]["routes"] = {10}
+    fake.tracks[1]["routes"] = {0, 5}
+    fake.tracks[1]["levels"][5] = 0.0
+    ears.level = dict.fromkeys(HZ, 0.2)
+    ears.muted = []
+
+    def reaches_master(track):
+        t = fake.tracks[track]
+        if t["mute"]:
+            return False
+        outs = [d for d in t["routes"] if t["levels"].get(d, 1.0) > 0]
+        return 0 in outs or any(reaches_master(d) for d in outs)
+
+    def record(seconds, device=None):
+        ears.muted.append(sorted(t for t in (1, 2, 3, 5, 10) if fake.tracks[t]["mute"]))
+        ears.heard.append((seconds, fake.playing, fake.ticks))
+        mix = sum(tone(seconds, ears.level[t], hz) for t, hz in HZ.items() if reaches_master(t))
+        return mix + tone(seconds, 0.0), listen.RATE, "Speakers"
+
+    ears.listen = lambda *a, **kw: listen.apart(
+        ears.call, *a, record=record, sleep=lambda s: None, **kw
+    )
+    ears.defaults = {"record": record, "sleep": lambda s: None}
+    return ears
+
+
+def test_tracks_are_heard_one_at_a_time_and_mutes_are_put_back(band):
+    band.fake.tracks[5]["mute"] = 1  # muted by the user: heard all the same, and muted after
+    band.fake.ticks = 96
+    out = band.listen([1, 2, 5], 2.0)
+    # the snare keeps its bus; the kick does not keep the lead it only keys
+    assert band.muted == [[2, 3, 5, 10], [1, 3, 5], [1, 2, 3, 10]]
+    assert [h[0] for h in band.heard] == [2.0, 2.0, 2.0] and all(h[1] for h in band.heard)
+    assert {h[2] for h in band.heard} == {96}  # each capture starts where the first one did
+    assert [t for t in (1, 2, 3, 5, 10) if band.fake.tracks[t]["mute"]] == [5]
+    assert band.fake.playing is False and out["per_track_s"] == 2.0
+    assert out["cols"][:4] == ["track", "name", "lufs", "peak_db"]
+    assert [(r[0], r[1]) for r in out["rows"]] == [(1, "Kick"), (2, "Snare"), (5, "Lead")]
+    kick, snare, lead = ({c: v for c, v in zip(out["cols"], r, strict=True)} for r in out["rows"])
+    assert kick["sub"] > -1 and snare["mid"] > -1 and lead["high_mid"] > -1
+    assert out["collisions"] == [] and "silent" not in out
+
+
+def test_two_tracks_in_one_band_are_named_with_the_one_to_cut(band):
+    band.level[3] = 0.1  # the sub is 6 dB under the kick
+    out = band.listen([1, 3, 2])
+    assert len(out["collisions"]) == 1
+    hit = out["collisions"][0]
+    assert hit["tracks"] == [1, 3] and hit["band"] == "sub" and hit["hz"] == [20, 60]
+    assert hit["cut"] == 3 and 5.5 < hit["gap_db"] < 6.5 and 0 < hit["score"] < 1
+    band.level[3] = 0.01  # 26 dB under: the kick owns the band
+    assert band.listen([1, 3])["collisions"] == []
+
+
+def test_a_silent_track_and_a_long_list_are_handled(band):
+    band.level[5] = 0.0
+    out = band.listen([5, 1], 30)
+    assert out["silent"] == [5] and [r[0] for r in out["rows"]] == [1]
+    band.heard.clear()
+    assert band.listen([1, 2, 3, 5, 10], 30)["per_track_s"] == 12.0  # a minute in all
+    assert [h[0] for h in band.heard] == [12.0] * 5
+
+    with pytest.raises(listen.ListenError, match="in use: 1 Kick, 2 Snare, 3 Sub, 5 Lead, 10 Dr"):
+        band.listen([1, 99])
+    with pytest.raises(listen.ListenError, match="give 1 to 8 mixer tracks"):
+        band.listen([])
+    band.fake.tracks[2]["solo"] = 1
+    with pytest.raises(listen.ListenError, match="a mixer track is soloed"):
+        band.listen([1])
+
+
+def test_mutes_come_back_when_a_recording_fails(band):
+    band.fake.tracks[3]["mute"] = 1
+
+    def broken(seconds, device=None):
+        raise listen.ListenError("device unplugged")
+
+    with pytest.raises(listen.ListenError, match="device unplugged"):
+        listen.apart(band.call, [1, 2], record=broken, sleep=lambda s: None)
+    assert [t for t in (1, 2, 3, 5, 10) if band.fake.tracks[t]["mute"]] == [3]
+    assert band.fake.playing is False
+
+
+async def test_fl_mix_listen_takes_tracks_from_a_client(band, monkeypatch):
+    monkeypatch.setattr(listen.apart, "__kwdefaults__", band.defaults)
+    band.level[3] = 0.1
+    async with Client(server.mcp) as client:
+
+        async def hear(**args):
+            result = await client.call_tool("fl_mix", {"action": "listen", **args})
+            return result.content[0].text
+
+        out = json.loads(await hear(targets="1, 3", seconds=1))
+        assert [r[0] for r in out["rows"]] == [1, 3] and out["collisions"][0]["cut"] == 3
+        assert "listen takes mixer tracks" in await hear(targets="kick,bass")
+        monkeypatch.setenv("FL_MCP_READONLY", "1")
+        assert "read-only mode" in await hear(targets="1,3")
+        assert "heard_s" in await hear(seconds=1)  # the whole mix is still a plain read

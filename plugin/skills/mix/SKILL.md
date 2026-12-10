@@ -16,7 +16,8 @@ Order matters: level and balance, then tone, then dynamics, then space, then the
 4. `fl_mix action=bus targets="1,2,3->10@0.35" role="Drum Bus"`: creates and balances send routing to reverb, delay, or stem buses in one call.
 5. `fl_mix action=sidechain targets="1->5"`: keys the Fruity Limiter on track 5 from track 1 (kick ducks bass or pad). Without `apply=true` the limiter's own settings stay; with it they start at -24 dB, 4:1, 1 ms attack, 150 ms release. Repeat the call after changing which tracks are routed into the ducked track: FL numbers the inputs by source track. `fl_mix action=meter targets="1->5"` measures the dip: it plays the bars twice, once with track 1 muted, and compares track 5 on FL's meter.
 6. `fl_mix action=chain`: shows each track's plugins against what its role wants and in what order; `apply=true` sets compressor, limiter, reverb and delay values by meaning on plugins already there, and names missing ones.
-7. Hear & inspect deeper:
+7. `fl_mix action=listen targets="1,2,5" seconds=3`: hears those tracks one at a time (needs the `listen` extra) and returns `collisions`: two tracks strong in the same band. Cut the `cut` track there by 2 to 4 dB, or below 250 Hz duck it under the other (step 5). Listen again after the cut.
+8. Hear & inspect deeper:
    - `fl_audio action=render fmt=<wav|mp3|ogg|flac|mid|zip>` (`/M` MIDI export, `/Z` Zipped Loop Package supported alongside audio renders, including parallel hidden-desktop render on Windows while FL stays open).
    - `fl_audio action=masking path=<vocal.wav> reference=<beat.wav>`: measures critical-band spectral collision and returns exact `freq_hz` / `gain_db` / `q` carving suggestions.
    - `fl_audio action=compare reference=<file>`: compares loudness, crest, width, and 7-band spectrum.
