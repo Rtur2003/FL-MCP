@@ -710,3 +710,24 @@ def test_onboarding_registry_diagnostics_new_clients_mac_jxa_and_ocr(monkeypatch
     )
     assert mac_loaded is not None and mac_loaded["via"] == "Fruity Limiter"
     assert desk_win.ocr_png(b"") == []
+
+
+def test_ocr_reads_words_the_console_code_page_cannot_decode(monkeypatch):
+    """On a Turkish Windows (cp1254) the words came back as nothing: one byte could not decode."""
+    import subprocess
+
+    if sys.platform != "win32":
+        pytest.skip("Windows OCR")
+    words = [{"text": "Señal ▶ İnsert", "line": "x", "x": 1, "y": 2, "w": 3, "h": 4}]
+    seen = {}
+
+    def run(cmd, **kw):
+        seen.update(kw)
+        return SimpleNamespace(
+            returncode=0, stdout=json.dumps(words, ensure_ascii=False).encode("utf-8")
+        )
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert desk_win.ocr_png(b"png") == words
+    assert not seen.get("text")  # bytes, decoded as UTF-8 here
+    assert "OutputEncoding" in desk_win._WINRT_OCR_PS

@@ -714,6 +714,7 @@ class WindowsBackend(Backend):
 
 _WINRT_OCR_PS = r"""
 param([string]$ImgPath)
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime]
 $null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Foundation, ContentType=WindowsRuntime]
@@ -796,15 +797,15 @@ def ocr_png(png_bytes: bytes, *, timeout: float = 8.0) -> list[dict[str, Any]]:
                     str(ps1),
                     str(img),
                 ],
-                capture_output=True,
-                text=True,
+                capture_output=True,  # bytes: the console code page cannot decode every word
                 timeout=timeout,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 check=False,
             )
-        if proc.returncode != 0 or not proc.stdout.strip():
+        out = proc.stdout.decode("utf-8", "replace").strip()
+        if proc.returncode != 0 or not out:
             return []
-        raw = json.loads(proc.stdout)
+        raw = json.loads(out)
         if isinstance(raw, dict):
             return [raw]
         return [r for r in raw if isinstance(r, dict) and "text" in r]
