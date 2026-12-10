@@ -21,7 +21,8 @@ from mcp.server.mcpserver import Image
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.tools import Tool
 from mcp.types import ToolAnnotations
-from pydantic import Field
+from pydantic import Field, model_validator
+from pydantic_core import PydanticCustomError
 
 from fl_mcp import (
     __version__,
@@ -1756,7 +1757,30 @@ def _tool(fn: Any, **hints: bool) -> Tool:
         structured_output=False,
     )
     tool.parameters = _flat(tool.parameters)
+    tool.fn_metadata.arg_model = _known_only(tool.name, tool.fn_metadata.arg_model)
     return tool
+
+
+def _known_only(tool: str, model: Any) -> Any:
+    """Refuse a parameter the tool does not have. The SDK drops it without a word, and the call
+    then does something else: fl_param with `set=` in place of `settings=` lists parameters."""
+    names = [f.alias or n for n, f in model.model_fields.items()]
+
+    def known(cls: Any, data: Any) -> Any:
+        if isinstance(data, dict):
+            extra = [k for k in data if k not in names and not str(k).startswith("_")]
+            if extra:
+                raise PydanticCustomError(
+                    "unknown_parameter",
+                    "{tool} has no parameter {extra}. Its parameters: {names}",
+                    {"tool": tool, "extra": ", ".join(map(repr, extra)), "names": ", ".join(names)},
+                )
+        return data
+
+    strict = type(
+        model.__name__, (model,), {"_known": model_validator(mode="before")(classmethod(known))}
+    )
+    return strict
 
 
 _READ = dict(readOnlyHint=True, destructiveHint=False, idempotentHint=True)
