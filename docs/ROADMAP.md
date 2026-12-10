@@ -69,30 +69,37 @@ reachable by keyboard with a visible focus ring, no decoration that carries no i
 
 ### 0.6.0: playbooks and a two-way bridge
 
-- [ ] **Playbooks over MCP.** Ten new playbooks beside the seven guides: `drums`, `bass`,
+- [x] **Playbooks over MCP.** Ten new playbooks beside the seven guides: `drums`, `bass`,
       `arrange`, `sound`, `vocal`, `reference`, `master`, `deliver`, `review`, `safe`. One
       source feeds four readers: `fl_api module=guide` (any tool-only client), MCP resources,
       MCP prompts, and the Claude plugin's skills. A test fails when a playbook names a tool,
       action or parameter that does not exist.
-- [ ] **Three more plugin agents**: `producer`, `mastering-engineer` and a read-only
+- [x] **Three more plugin agents**: `producer`, `mastering-engineer` and a read-only
       `project-reviewer`, beside `mix-engineer`.
-- [ ] **A change feed from FL.** The controller script listens to FL's refresh events and keeps
+- [x] **A change feed from FL.** The controller script listens to FL's refresh events and keeps
       what changed, by area and index, split into edits the bridge made and edits made by hand.
       `fl_status` reports the hand-made ones since the last look.
-- [ ] **Draft mode.** `fl_transport action=draft` queues every edit to the open project instead
+- [x] **Draft mode.** `fl_transport action=draft` queues every edit to the open project instead
       of applying it. `apply` runs the queue under one checkpoint, `discard` drops it. The
       Studio window shows the queue.
-- [ ] **Project diff and audit.** Compare two `.flp` files, or check one for missing samples,
+- [x] **Project diff and audit.** Compare two `.flp` files, or check one for missing samples,
       empty patterns, unrouted channels and an empty playlist, without opening FL.
-- [ ] **A Session tab in the Studio window**: timeline, draft queue, hand-made changes.
-- [ ] **Listening while FL plays** (stretch): loudness and spectrum from loopback audio in a
-      few seconds, without a render.
-- [ ] **Sidechain in one call** (stretch).
+- [x] **A Session tab in the Studio window**: timeline, draft queue, hand-made changes.
+- [x] **Listening while FL plays**: loudness, crest, stereo and spectrum of the output device in
+      a few seconds, without a render (`fl_mix action=listen`, the `listen` extra).
+- [x] **Tracks heard one at a time**: `fl_mix action=listen targets='1,2,5'` captures each track
+      alone and names the bands two tracks crowd, with the one to cut.
+- [x] **The duck, measured**: `fl_mix action=meter targets='1->5'` plays the bars twice, once
+      with the trigger muted, and reads the difference on FL's meter.
+- [x] **Sidechain in one call**: `fl_mix action=sidechain targets='1->5'` keys the Fruity
+      Limiter on track 5 from track 1. The API has no call for the input, so a preset file
+      carries it; the limiter's settings are read before and written back after.
 
 ### 0.7.0: ears
 
 - A live loudness and spectrum stream while FL plays, per mixer track where the API allows.
-- A masking matrix across every pair of tracks, not one vocal against one bed.
+- A masking matrix on rendered stems, at critical-band resolution (0.6.0 compares seven bands
+  of live captures).
 - Stem separation and humming to MIDI through ONNX models in the vault.
 - Reference matching that returns the moves to make, not only the differences.
 
