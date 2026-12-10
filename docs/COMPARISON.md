@@ -1,23 +1,32 @@
 # FL-MCP beside the other FL Studio MCP servers
 
-Surveyed on 2026-12-07 from each project's README, tool documentation and repository metadata.
-Nothing here comes from running the other servers, so a "no" means "not documented", and a
-project may have moved on since. Corrections are welcome as issues.
+Surveyed on 2026-12-10 from each project's README, tool documentation, source and repository
+metadata. Nothing here comes from running the other servers, so a "no" means "not documented",
+and a project may have moved on since. Corrections are welcome as issues.
 
 ## The field
 
 | Project | Stars | Licence | How it reaches FL Studio | Tools |
 | :--- | ---: | :--- | :--- | ---: |
-| [karl-andres/fl-studio-mcp](https://github.com/karl-andres/fl-studio-mcp) | 325 | MIT | MIDI controller script, piano roll script triggered by keystroke | 52 to 61 |
-| [rosasynthesiz/flstudio-mcp](https://github.com/rosasynthesiz/flstudio-mcp) | 183 | MIT | MIDI CC bridge on two loopMIDI ports, piano roll script | 96 |
+| [karl-andres/fl-studio-mcp](https://github.com/karl-andres/fl-studio-mcp) | 332 | MIT | MIDI controller script, piano roll script triggered by keystroke | 52 to 61 |
+| [rosasynthesiz/flstudio-mcp](https://github.com/rosasynthesiz/flstudio-mcp) | 191 | MIT | MIDI CC bridge on two loopMIDI ports, piano roll script | 96 |
 | [veenastudio/flstudio-mcp](https://github.com/veenastudio/flstudio-mcp) | 108 | none stated | MIDI controller script | ? |
-| [calvinw/fl-studio-mcp](https://github.com/calvinw/fl-studio-mcp) | 54 | ? | Piano roll script and a JSON file, keystroke | 4 |
-| [geezoria/FLStudioMCP](https://github.com/geezoria/FLStudioMCP) | 16 | MIT | File transport with a MIDI wake-up, piano roll script | 213 (16 in compact mode) |
+| [ohhalim/flstudio-mcp](https://github.com/ohhalim/flstudio-mcp) | 58 | none stated | MIDI controller script, last pushed 2025-07 | ? |
+| [calvinw/fl-studio-mcp](https://github.com/calvinw/fl-studio-mcp) | 54 | MIT | Piano roll script and a JSON file, keystroke | 4 |
+| [geezoria/FLStudioMCP](https://github.com/geezoria/FLStudioMCP) | 18 | MIT | File transport with a MIDI wake-up, piano roll script | 226 (14 in compact mode) |
 | [synopsys0/postfader-fl-studio-mcp](https://github.com/synopsys0/postfader-fl-studio-mcp) | 16 | Apache-2.0 | MIDI bridge | 85 |
-| [origami-research/fl-studio-agent](https://github.com/origami-research/fl-studio-agent) | 5 | MIT | MIDI plus a native bridge plugin, FL Studio 2026 | not counted |
+| [Tayhirro/fl-native-bridge](https://github.com/Tayhirro/fl-native-bridge) | 14 | MIT | File queue polled by a controller script, plus a prebuilt native module that calls FL's engine at addresses fixed for one FL build | about 171 |
+| [404kidwiz/fl-studio-mcp](https://github.com/404kidwiz/fl-studio-mcp) | 10 | MIT | MIDI controller script | 166 |
+| [Zierax/fl-studio-mcp](https://github.com/Zierax/fl-studio-mcp) | 9 | MIT | MIDI controller script | 164 |
+| [origami-research/fl-studio-agent](https://github.com/origami-research/fl-studio-agent) | 6 | MIT | MIDI plus a native bridge plugin, FL Studio 2026 | not counted |
+| [KindaMAD-hav/fl-studio-mcp-KindaMAD](https://github.com/KindaMAD-hav/fl-studio-mcp-KindaMAD) | 4 | MIT | Fork of karl-andres: controller script that runs code sent to it, window screenshots, clicks and keys | 72 |
 | [ALX-CODE/SyncFL-MCP](https://github.com/ALX-CODE/SyncFL-MCP) | 2 | MIT | Native MIDI bridge, Windows | 157 |
 | [CryptoJones/FL-Studio-MCP-Server](https://github.com/CryptoJones/FL-Studio-MCP-Server) | 1 | Apache-2.0 | PyFLP offline, Flapi, piano roll scripts | 8 offline |
-| **FL-MCP** (this project) | 4 | MIT | MIDI CC bridge on one port, piano roll script, `.flp` writer, FL command-line render, opt-in desktop control | 15 |
+| [cyberneticangel/PatternPilot](https://github.com/cyberneticangel/PatternPilot) | 0 | AGPL-3.0 | File mailbox, writes are opt-in, piano roll edits are staged then applied | 9 |
+| [LunarTrout/flstudio-mcp](https://github.com/LunarTrout/flstudio-mcp) | 0 | MIT | MIDI controller script, live per-track metering | ? |
+| **FL-MCP** (this project) | 5 | MIT | MIDI CC bridge on one port with files for long payloads, piano roll script, `.flp` writer, FL command-line render, opt-in desktop control | 15 |
+
+The matrix below covers the projects surveyed first; the newer ones are described under it.
 
 ## Feature by feature
 
@@ -50,12 +59,31 @@ Ka = karl-andres, CJ = CryptoJones.
 | Chop engine: slice, re-order, stutter, gate, tape stop, stretch, with slices returned as notes | y | n | n | n | p | n | n | n |
 | Note-level score with a detail report against a reference | y | n | n | n | n | n | n | n |
 | Desktop control as a fallback | y | p | n | n | n | ? | p | n |
+| Checkpoint and rollback of the agent's edits | y | y | y | ? | ? | y | n | n |
+| Check the API reference against the running FL build | y | n | n | n | n | n | n | n |
 | Web dashboard with live traffic | y | n | n | n | n | n | n | n |
 | HTTP service for several clients | y | y | n | n | n | n | n | n |
 | One-command setup for AI clients | y (12) | p | y (5) | p | y | y (8) | p | n |
 | Automated tests | y | y | y | y | y | ? | n | y |
 
 SyncFL documents WAV inspection and editing, which is why its chop row reads "partly".
+
+### The newer projects
+
+- **Tayhirro/fl-native-bridge** goes further into the open project than any script can: it adds
+  channels from a file path, moves, trims, splits and deletes playlist clips, edits automation
+  points, and adds or switches arrangements. It does so by calling FL's engine from a prebuilt
+  native module at addresses hard-coded for FL Studio 26.1.7 build 5654 and gated by a hash of
+  the engine, so it works on that one build. Every write is read back, and a write that timed
+  out is never replayed.
+- **KindaMAD-hav/fl-studio-mcp-KindaMAD** adds `fl_exec`, which runs any Python the model sends
+  inside FL Studio, an API introspection tool, screenshots, clicks and keys, and tools that
+  record FL's output and describe it.
+- **cyberneticangel/PatternPilot** is the most cautious: nine tools, writes off until enabled,
+  and piano roll edits staged for the user to apply.
+- **404kidwiz** and **Zierax** list 160+ tools each over a controller script; 404kidwiz documents
+  stem separation with Demucs, a plugin database and popup dismissal.
+- **LunarTrout** documents per-track metering with peak hold and matching against a reference.
 
 ## Where FL-MCP is ahead
 
@@ -70,7 +98,17 @@ SyncFL documents WAV inspection and editing, which is why its chop row reads "pa
 - **A closed mastering loop.** Render, measure BS.1770 loudness and true peak, move one control,
   measure again, until the target is met.
 - **A small tool list.** 15 tools in about 4k tokens of schema, where the largest rival lists
-  213. Small and local models can hold the whole list.
+  226. Small and local models can hold the whole list.
+- **A fast bridge without leaving MIDI behind.** A MIDI frame orders the work and a file in the
+  script's folder carries anything long. Measured on FL Studio 25.2.5: every read, from a ping
+  to a 6.4 kB answer, returns in 12 to 16 ms, and requests are no longer capped at 16 kB. Where
+  FL cannot write files the bridge falls back to MIDI alone. `docs/FL_STUDIO_NOTES.md` has the
+  table.
+- **Rollback that finishes the job.** FL's undo history brings levels and notes back but leaves
+  names, colours, mutes and step sequencer grids as they were. The journal records what each
+  edit overwrote and writes those back too, counting only the values it had to change.
+- **An allowlist instead of `exec`.** The script runs named FL API functions from ten modules
+  and nothing else, so a prompt injection cannot make FL Studio run arbitrary Python.
 - **Many clients at once.** A background HTTP service serialises access to the one MIDI port,
   with a dashboard that shows every MIDI and MCP call.
 
@@ -81,28 +119,29 @@ Each of these is a real gap, listed so nobody has to find it out the hard way.
 - **Live measurement while FL plays** (geezoria `mixer_listen`, `audio_capture_live`; origami
   `fl.meters`): loudness and masking read from loopback audio. FL-MCP measures renders and reads
   mixer peaks, not a live loudness stream.
-- **Checkpoints and rollback** (geezoria `fl_history`, `fl_rollback`; rosasynthesiz
-  `fl_rollback_last_change`; origami `fl.draft`): an undo journal for the agent's own edits.
-  FL-MCP writes new files instead of changing the source and leaves undo to FL.
-- **A native bridge plugin** (origami): adds channels and loads presets and samples live, inside
-  FL Studio 2026. FL-MCP reaches the same result through FL's browser, the `.flp` writer or the
-  desktop tier.
+- **A native bridge** (origami's plugin for FL Studio 2026; fl-native-bridge's engine calls for
+  one FL 26.1.7 build): channels from a file path, playlist clips moved, trimmed and split,
+  automation points edited and arrangements switched, all in the open project. FL-MCP writes
+  clips, automation and channels into a new `.flp`, and loads plugins into the open project
+  through FL's browser; it does not edit playlist clips or automation points in place.
+- **Staged edits** (PatternPilot; origami `fl.draft`): changes wait for the user to apply them.
+  FL-MCP applies an edit at once and can roll it back.
 - **Calibrated third-party plugins** (SyncFL: 50 profiles, 4,872 named controls for FabFilter,
   Auto-Tune, Soundtoys, Serum). FL-MCP converts units for FL's own plugins and addresses
   third-party parameters by name without a calibration table.
 - **Stem separation** (origami `fl.separate`) and **humming to MIDI** (geezoria `voice`).
 - **Sidechain and send wiring in one call** (geezoria `mixer_setup_sidechain`). FL-MCP sets
-  routes and sends; the sidechain input of a plugin still needs the desktop tier.
+  routes and sends (`fl_mix action=bus targets='1->5@0'` is a sidechain route); the sidechain
+  input of Fruity Limiter is not among its 18 automatable parameters, so choosing it still
+  needs the desktop tier.
 - **Project diff and audit** (geezoria `project_diff_flp`, `project_audit_flp`).
 - **A plugin atlas** (PostFader `atlas_search`, `atlas_recommend`) and resumable production runs.
 - **Linux through Wine** (giang17's fork).
-- **Distribution.** Several rivals are in the official MCP registry and on Glama. FL-MCP is on
-  GitHub only at the time of writing.
 
 ## Reading the numbers
 
 Tool count is not capability. A server with 200 tools spends tens of thousands of tokens on its
-schema before the first call, and geezoria ships a 16-tool compact mode for that reason. FL-MCP
+schema before the first call, and geezoria ships a 14-tool compact mode for that reason. FL-MCP
 puts actions behind 15 tools and keeps the detail in guides that are read on demand.
 
 Star counts measure age and reach, not correctness. The oldest projects are the most starred.

@@ -30,6 +30,8 @@ The scripting API is the main door. Because it is limited, there are more (the *
 | Frame | `BEGIN(id)`, `DATA(byte)...`, `SUM_A`, `SUM_B` (Fletcher-style checksum modulo 127). A bad checksum is answered with `bad frame` and the server retries with the same id. |
 | Exactly once | The script caches its last answer by `(frame id, checksum)`, so a retried request is answered from the cache instead of running twice. |
 | Size | A request is at most 16384 bytes. Batches (`produce`, `fl_call`) are cut below 12000 bytes. |
+| Long payloads | A MIDI frame costs about 0.08 ms per byte in each direction, so anything over 96 bytes travels as a file in the script's folder (`flmcp_in.json`, `flmcp_out.json`) and the frame carries only its length and CRC-32. The frame still orders and acknowledges every request. The server uses a folder only if it holds `device_FLMCP.py` (or equals `FL_MCP_BOX`); a file that is missing or does not match is answered with `again`, which sends the same answer over MIDI. `FL_MCP_BOX=0` keeps everything on MIDI. |
+| Pacing | FL reads its own answer back from the loopback port. A request that arrives while it does is dropped, so the server waits 3 ms plus 0.12 ms per answer byte sent over MIDI (60 ms at most) before the next one. |
 | Handshake | The first call is a `ping`; the server refuses a script older than the version it needs and tells the user to run `fl-mcp install`. |
 
 ## The controller script
@@ -41,6 +43,7 @@ The scripting API is the main door. Because it is limited, there are more (the *
 - **Plugins by name and in the plugin's own units.** `param` finds a parameter by name, then solves against the text the plugin itself shows (`plugins.getParamValueString`): 17 samples bracket the wanted value, bisection finishes, the stored value is restored if nothing reaches it, and the answer reports the text FL really shows. Units understood: dB, Hz/kHz, ms/s, %, ratios, steps. Presets: names via `plugins.getName(..., midi.FPN_Preset, ...)`, stepping via `nextPreset`/`prevPreset`.
 - **Interface.** `ui` shows, hides and focuses windows, presses an allowlisted set of keys, and walks FL's browser (`navigateBrowser`, `toggleBrowserNode`, `getFocusedNodeCaption`) with a step limit and loop detection. `probe` reports which optional API functions this FL build has; `diag` returns the script's last errors from a small ring buffer.
 - **Undo.** A `batch` is one undo step (`general.saveUndo`), so a whole production can be undone with one Ctrl+Z.
+- **Journal.** Every request that edits is logged with FL's undo position before and after it, 64 rows at most. `undo` with `mark` adds a checkpoint row and `to` steps `general.undoUp` back to a row. FL's history does not hold names, colours, mutes, arm state, a channel's mixer target or step grids, so `set`, `steps` and `grid` record the value they overwrite and the value they leave: a rollback writes the first back and a redo the second. FL's history holds 100 levels and drops the oldest entry for each new one; the journal counts the entries added (its own undo points and FL's ring index) and moves its positions with them, and it drops rows FL no longer holds.
 - **Measurement.** `peaks` reads `mixer.getTrackPeaks`; the host samples it over time (`mixing.py`).
 
 ## What FL's API cannot do, and what is done instead
