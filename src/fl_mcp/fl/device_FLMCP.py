@@ -644,6 +644,8 @@ def _value_now(item):
     k, i, name, was = item[:4]
     if k == "steps":
         return _read_steps(i, name, was)
+    if k == "eq":
+        return _try(_EQ_READ[name[0]], i, int(name[1]))
     return _try(_GETTERS[k][name], i)
 
 
@@ -654,6 +656,14 @@ def _keep_old(k, i, names):
         was = _try(get, i) if get else None
         if was is not None:
             _journal["old"].append([k, i, name, was])
+
+
+def _keep_eq(i, b, keys):
+    """Remember a band of a mixer track's EQ: FL's undo does not keep it."""
+    for key in keys:
+        was = _try(_EQ_READ[key], i, b)
+        if was is not None:
+            _journal["old"].append(["eq", i, "%s%d" % (key, b), was])
 
 
 def _read_steps(c, pat, steps):
@@ -702,6 +712,11 @@ def _put_value(k, i, name, val):
         return 0
     if k == "steps":
         return _put_steps(i, name, val)
+    if k == "eq":
+        if _try(_EQ_READ[name[0]], i, int(name[1])) == val:
+            return 0
+        _try(_EQ_WRITE[name[0]], i, int(name[1]), val)
+        return 1
     if _try(_GETTERS[k][name], i) == val:
         return 0
     if name == "color":
@@ -1089,6 +1104,18 @@ _GETTERS = {
         "color": lambda i: playlist.getTrackColor(i) & 0xFFFFFF,
         "mute": lambda i: int(playlist.isTrackMuted(i)),
     },
+}
+
+# frequency, gain and width of a band of the mixer's own EQ, as FL stores them (0..1)
+_EQ_READ = {
+    "f": lambda i, b: mixer.getEqFrequency(i, b, 0),
+    "g": lambda i, b: mixer.getEqGain(i, b, 0),
+    "w": lambda i, b: mixer.getEqBandwidth(i, b),
+}
+_EQ_WRITE = {
+    "f": lambda i, b, v: mixer.setEqFrequency(i, b, v),
+    "g": lambda i, b, v: mixer.setEqGain(i, b, v),
+    "w": lambda i, b, v: mixer.setEqBandwidth(i, b, v),
 }
 
 _BOUNDS = {
@@ -2000,6 +2027,11 @@ def _op_eq(r):
     """Built-in mixer EQ: set frequency (Hz) and gain (dB) of one band, verified by read-back."""
     i = _idx(r["i"], 0, mixer.trackCount() - 2, "track")
     b = _idx(r["b"], 0, mixer.getEqBandCount() - 1, "band")
+    keys = [key for key in "fgw" if r.get(key) is not None]
+    if keys:
+        # an undo level of its own, so a rollback knows this move came after the checkpoint
+        _save_undo("FL MCP: eq %d" % i)
+        _keep_eq(i, b, keys)
     out = {"b": b}
     if r.get("f") is not None:
         hz = _num(r["f"], 20, 20000, "frequency")

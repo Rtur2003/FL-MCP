@@ -22,7 +22,7 @@ Someone's unfinished song is open. Every change must be one they can see, check 
 - `fl_transport action=history`: the edits made through these tools, newest last, each with a number.
 - `fl_transport action=rollback`: back to the last checkpoint. `rollback value=<n>`: back to just before entry `n`.
 - `fl_transport action=redo` after a rollback brings the edits back.
-- Rollback restores what FL's own undo does not: names, colours, mutes, solo, record arm, a channel's mixer track and step grids.
+- Rollback restores what FL's own undo does not: names, colours, mutes, solo, record arm, a channel's mixer track, step grids and the mixer's own EQ bands.
 
 Limits to tell the user about: notes written through the piano roll script are undone by FL's undo, not by the journal; a track that never had a colour comes back in FL's default colour, drawn a shade darker; files written to disk (renders, new projects) stay; FL keeps 100 undo steps, and a rollback is refused rather than guessed when edits made by hand have pushed an entry out.
 

@@ -323,6 +323,35 @@ def test_rollback_restores_the_step_grid(fl):
     assert [r[1] for r in back["rows"] if r[4]] == ["steps 0", "grid 1"]
 
 
+def test_rollback_restores_the_mixer_eq(fl):
+    """FL's undo history does not hold a move on a mixer track's own EQ (measured on 25.2.5)."""
+    fl.fake.enable_history()
+    fl.call({"o": "eq", "i": 2, "b": 0, "f": 110, "g": -4.0})  # there before the checkpoint
+    held = dict(fl.fake.eq[(2, 0)])
+    fl.call({"o": "undo", "a": "mark"})
+    fl.call(
+        {
+            "o": "batch",
+            "u": "cuts",
+            "s": [
+                {"o": "eq", "i": 2, "b": 1, "f": 3500, "g": -3.7},
+                {"o": "eq", "i": 2, "b": 0, "g": -6.0},
+                {"o": "eq", "i": 4, "b": 2, "w": 0.8},
+            ],
+        }
+    )
+    cut = {k: dict(v) for k, v in fl.fake.eq.items()}
+    assert cut[(2, 1)]["g"] < 0.5 and cut[(2, 0)]["g"] < held["g"] and cut[(4, 2)]["w"] == 0.8
+
+    back = fl.call({"o": "undo", "a": "to"})
+    assert back["restored"] == 4
+    assert fl.fake.eq[(2, 1)] == {"g": 0.5, "f": 0.5, "w": 0.5}
+    assert fl.fake.eq[(2, 0)] == held and fl.fake.eq[(4, 2)]["w"] == 0.5
+
+    fl.call({"o": "undo", "a": "forward"})
+    assert {k: dict(v) for k, v in fl.fake.eq.items()} == cut
+
+
 def test_undo_and_redo_take_a_step_count(fl):
     fl.fake.enable_history()
     for vol in (0.7, 0.6, 0.5):
