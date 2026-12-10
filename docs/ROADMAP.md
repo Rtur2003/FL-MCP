@@ -89,6 +89,13 @@ reachable by keyboard with a visible focus ring, no decoration that carries no i
       a few seconds, without a render (`fl_mix action=listen`, the `listen` extra).
 - [x] **Tracks heard one at a time**: `fl_mix action=listen targets='1,2,5'` captures each track
       alone and names the bands two tracks crowd, with the one to cut.
+- [x] **Collisions cut and measured**: with `apply=true` the same call cuts the crowded band on
+      the mixer's EQ, hears the track again and reports how many dB the band fell. A band that
+      already holds a move is left alone, and a rollback takes the cut back.
+- [x] **Reference matching that returns moves**: `fl_audio action=compare` lists what to do
+      about each difference in the order to do it, tone first and loudness last.
+- [x] **A fixer that keeps what was set by hand**: `fl_mix action=fix` writes only where nothing
+      was set, lists what it left alone, and reads a peak again after pulling its fader down.
 - [x] **The duck, measured**: `fl_mix action=meter targets='1->5'` plays the bars twice, once
       with the trigger muted, and reads the difference on FL's meter.
 - [x] **Sidechain in one call**: `fl_mix action=sidechain targets='1->5'` keys the Fruity
@@ -101,7 +108,7 @@ reachable by keyboard with a visible focus ring, no decoration that carries no i
 - A masking matrix on rendered stems, at critical-band resolution (0.6.0 compares seven bands
   of live captures).
 - Stem separation and humming to MIDI through ONNX models in the vault.
-- Reference matching that returns the moves to make, not only the differences.
+- Reference matching per section: the moves for the chorus apart from the moves for the verse.
 
 ### 0.8.0: hands
 
