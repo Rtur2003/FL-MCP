@@ -12,7 +12,7 @@ Confidence: **verified** = tested against real FL files or a reference implement
 
 | Area | Route | Confidence | Notes |
 | --- | --- | --- | --- |
-| Transport: play, stop, record, loop, metronome, tempo, position; save, undo | API | tested | `undo` is one step; a produced song is one undo step |
+| Transport: play, stop, record, loop, metronome, tempo, position; save, undo | API | tested | `undo`/`redo` take a step count; a produced song is one undo step; `checkpoint` and `rollback` take back the server's edits, including names, colours, mutes and step grids (live on FL 25.2.5) |
 | Read project state, channels, mixer, patterns, playlist tracks, **every plugin** | API | tested | Paged; default and empty items skipped |
 | Name, color, volume, pan, mute, solo of channels, mixer tracks, patterns, playlist tracks | API | tested | Volume and pan in real units |
 | Mixer routing: insert assignment, sends and send levels | API | tested | |

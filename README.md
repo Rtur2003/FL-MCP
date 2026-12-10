@@ -2,15 +2,19 @@
 
 MCP server for **FL Studio**. Any MCP client that can start a local server (Claude, Codex CLI, Gemini CLI, Cursor, VS Code, local models) can inspect and control the FL Studio running on your computer: drive every plugin by name and in real units, produce a whole song fast, mix and master it by measurement, and do the things FL's scripting API cannot.
 
+![FL-MCP writes a drum pattern, names and colours mixer tracks, plays, then rolls everything back in FL Studio 2025](docs/assets/fl-mcp-rollback-demo.gif)
+
 - **Local.** The server runs on your machine and talks to FL Studio through a virtual MIDI port. No cloud is involved in controlling FL.
 - **14 tools, about 4k tokens** for the whole list (a test holds the line). Flat schemas (no `$ref`/`anyOf`/`title`) and plain JSON results, so small and strict models can use them. An opt-in 15th tool, `fl_desk`, adds screen and keyboard control.
 - **Beyond the API.** Where FL's scripting API stops (load a plugin, write notes, export audio, create channels), a ladder of other routes takes over: FL's own UI driven from inside FL, generated `.flp` projects, FL's command-line render, and the desktop. See `docs/CAPABILITIES.md`.
 - **Guides for every client.** What a model needs to know about producing, mixing and plugins ships as MCP resources and prompts, and as a Claude Code plugin with skills.
 - **Safe link to FL:** a small controller script inside FL answers framed MIDI CC messages. No `exec`/`eval`, no network, no SysEx. Only allowlisted FL API modules are reachable.
+- **Fast.** A MIDI frame orders each request and a file in the script's folder carries anything long, so a read returns in 12 to 16 ms whether the answer is 200 bytes or 6 kB (measured on FL Studio 25.2.5; `docs/FL_STUDIO_NOTES.md`).
+- **Reversible.** Every edit is journaled. `fl_transport action=checkpoint` marks a point and `rollback` returns to it, restoring the names, colours, mutes and step sequencer grids that FL's own undo leaves behind.
 - **Audio, not only notes.** `fl_audio action=chop` slices a loop by transients or grid, re-orders it, and stutters, gates, tape-stops, stretches, pumps and sweeps it, then hands the slices back as notes on sampler channels. A project built that way matches the engine sample for sample in an FL Studio render.
 - Windows and macOS, FL Studio 2024+ (scripting API 33+). Python 3.10-3.12 (`python-rtmidi` has no wheels for 3.13+; `uv` picks a matching Python for you).
 
-> **Status.** Verified live against **FL Studio 2025 (`Producer Edition v25.2.5 [build 5319]`, API 40)** on Windows 11 (`fl-mcp selftest --deep`: 17/17 checks passing), as well as against a stateful fake FL built on the official API stubs, real FL Studio project files (`.flp`), and the ITU-R BS.1770 reference loudness filter. After setup run `fl-mcp selftest`: it checks every layer against your FL, puts back what it touched, and saves a report you can send with an issue.
+> **Status.** Verified live against **FL Studio 2025 (`Producer Edition v25.2.5 [build 5319]`, API 40)** on Windows 11 (`fl-mcp selftest --deep`: 19/19 checks passing), as well as against a stateful fake FL built on the official API stubs, real FL Studio project files (`.flp`), and the ITU-R BS.1770 reference loudness filter. After setup run `fl-mcp selftest`: it checks every layer against your FL, puts back what it touched, and saves a report you can send with an issue.
 
 ## Setup
 
@@ -91,12 +95,12 @@ The plugin starts the server and adds seven skills (**setup**, **produce**, **co
 | `fl_library` | indexes sample packs, `.sf2` & `.fst`; multi-role CSV `find` (`kick,snare,hat`), acoustic closeness `similar`, and genre drum kits |
 | `fl_ui` | drives FL UI without mouse (`TQuickPopupMenuWindow` on Windows / JXA `Add` menu on macOS): focus windows, press keys, walk browser, `load` plugins/samples |
 | `fl_status` | FL version, tempo, state; `include="summary,probe,log,memory"` returns 1-call project summary + 3-layer context/memory + cached API probe + traffic telemetry |
-| `fl_transport` | play, pause, stop, record, loop mode, metronome, tempo, position (bar), save, undo |
+| `fl_transport` | play, pause, stop, record, loop mode, metronome, tempo, position (bar), save, `undo`/`redo` by steps, `history` of the server's edits, `checkpoint` and `rollback` |
 | `fl_set` | name, color, volume, pan, mute, solo, stereo separation (`stereo`), disk record arm (`arm`), routing (`fx`, `send`/`level`), select across channel/mixer/pattern/playlist |
 | `fl_steps` | step sequencer: `on`/`off`/`clear` or velocity `grid` (`z.x.\|o...*4` tiling) with `swing`; warns if pattern length exceeds grid |
 | `fl_notes` | queue/apply piano roll notes, chord progressions (`Am7@0:4` or `bar\|beat` `Dm7@2\|1:n/8`), `transform=` DSL (`humanize`, `swing`, `transpose`, `snap`, `legato`, `ramp`, `ratchet`), `delete`, `clear`, `preview`, `_BAKED` pyscript fallback |
 | `fl_call` | raw FL scripting API, batched (`modules`: transport mixer channels patterns playlist plugins ui general arrangement) |
-| `fl_api` | API reference for `fl_call`: signatures and `midi` constants (`api.json` through v45+); works without FL |
+| `fl_api` | API reference for `fl_call`: signatures and `midi` constants (`api.json` through v45+); works without FL. `module="live"` compares it with the names the running FL build has |
 | `fl_desk` | *opt-in* (`fl-mcp desktop stealth\|polite\|foreground\|on`). Non-intrusive screen capture (`PrintWindow`), background `PostMessage` keys, clicks, and macros that run the piano roll script, export audio, open and save projects |
 
 Try: *"Make a 128 BPM techno track in F# minor, then mix and master it."*
@@ -181,6 +185,7 @@ This repository builds an **unmetered** server: nothing needs a licence. A comme
 | `FL_MCP_FL_PROCESS` | unset | extra process name(s) that count as FL Studio for `fl_desk` |
 | `FL_MCP_DEBUG` | unset | log to stderr |
 | `FL_MCP_TRAFFIC` | `1` | record MIDI TX/RX and MCP traffic to `~/.fl-mcp/traffic.jsonl` (`0` disables) |
+| `FL_MCP_BOX` | auto | `0` keeps every payload on MIDI; a folder path makes the bridge and the FL script exchange long payloads there instead of in the script's folder |
 | `FL_MCP_TEMPLATES` | unset | extra `.flp` template folders for `template="auto"` (path-separated) |
 | `FL_MCP_PROFILE` | `full` | tool profile (`full`, `compact`, `produce`, `mix`, `read-only`) or `--profile` |
 | `FL_MCP_READONLY` | unset | `1` blocks all mutating bridge/project/note operations safely |
@@ -193,7 +198,9 @@ Run `fl-mcp doctor`, then `fl-mcp selftest`. Typical causes of *No answer from F
 
 ## How it works
 
-The server sends each request as JSON framed in 7-bit MIDI CC messages (channel 15 to FL, channel 16 back) with a checksum and automatic retry; the controller script de-duplicates retried requests, so nothing runs twice. The same port carries both directions, so a loopback port is enough. `docs/ARCHITECTURE.md` has the details.
+The server sends each request as JSON framed in 7-bit MIDI CC messages (channel 15 to FL, channel 16 back) with a checksum and automatic retry; the controller script de-duplicates retried requests, so nothing runs twice. The same port carries both directions, so a loopback port is enough. A payload over 96 bytes is written to a file in the script's folder and the frame carries its length and CRC-32; if FL cannot write there, or a file does not match its frame, the payload goes over MIDI. `docs/ARCHITECTURE.md` has the details.
+
+![Bridge latency in FL-MCP 0.5.0: 12 to 16 ms a read with file payloads, 50 to 504 ms over MIDI alone](docs/assets/fl-mcp-bridge-speed.png)
 
 ## Development
 

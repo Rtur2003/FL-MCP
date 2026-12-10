@@ -57,3 +57,35 @@ Each line comes from writing a `.flp`, rendering it with `FL64.exe /R` and measu
 - **A note's length does not stop a Sampler one-shot.** A half-beat note on a two-second sample rendered the full two seconds at full level.
 - **Chopped audio survives the round trip.** `fl_audio action=chop` with `export`, built with `build_from_score` on `Templates/Minimal/Basic` and rendered: 12 sampler channels, 14 notes, zero samples of lag, waveform correlation 1.0000 and a -68 dB residual against the engine's own output.
 - **Open:** projects built on the bundled `FL-MCP_*.flp` templates render one silent bar, with or without event 9. Templates saved by FL Studio (`Templates/Minimal/Basic`) render correctly.
+
+## 6. Measured on the live bridge (v0.5.0)
+
+FL Studio Producer Edition 25.2.5 build 5319, scripting API 40, Windows 11, one loopMIDI port.
+
+- **FL reads its own answer back.** On a loopback port the script's reply returns to FL as input. A request that arrives while FL is still reading that echo is dropped without an error: back to back, a ping was lost every tenth call and a status every fourth, and each loss cost the 2.5 s timeout. A pause after every answer, 0.12 ms per CC with a 3 ms floor and a 60 ms cap, removes it: 400 status calls in a row, none lost.
+- **A controller script has no `__file__`.** `os`, `sys`, `zlib` and `open()` work. The script's folder is the working directory when the script loads and the last entry of `sys.path`.
+- **Files beat CCs for anything long.** A 7-bit CC stream carries about 10 kB a second. With the answer written to a file in the script's folder and a short frame naming its length and CRC-32:
+
+  | Request | Answer | MIDI only | With files |
+  | :--- | ---: | ---: | ---: |
+  | `status` | 247 B | 50 ms | 13 ms |
+  | `list` channels | 323 B | 67 ms | 16 ms |
+  | `list` mixer, 50 rows | 686 B | 108 ms | 16 ms |
+  | `summary` | 848 B | 121 ms | 13 ms |
+  | `api`, every module | 6452 B | 504 ms | 14 ms |
+
+  Medians of 40 calls back to back. A 300-step `batch` sent as a file ran in 23 ms.
+- **Undo history.** `general.getUndoHistoryCount()` minus `getUndoHistoryLast()` is the current position. `undoUp()` steps back one entry and restores the state, `undoDown()` steps forward, and a change made after stepping back drops what was ahead. `saveUndo` adds an entry, and so does a level set through `mixer.setTrackVolume`.
+- **Undo does not cover everything.** Stepping back over `mixer.setTrackName` restores nothing: the level came back to 0.8, the name stayed. The journal keeps the old name, colour, mute, arm and target mixer track and writes them back.
+- **The browser's context menu opens with nothing highlighted.** Return alone closes it without choosing, so a plugin "loaded" that way never arrives. Home then Return picks the first entry. The menu stays on screen until the plugin is ready, 1.3 s for a stock effect.
+- **Step sequencer grids are outside the undo history too**, and so are colours, mutes and a channel's mixer target. Reading a grid must not call `saveUndo`: it adds an entry for nothing.
+- **Colours are `0xRRGGBB`.** `0xFF0000` is red and `0x0000FF` blue on a channel, a mixer track, a pattern and a playlist track. A getter returns the same value with the top byte set (`-14408671` is `0xFF242421`).
+- **A colour cannot be cleared.** An untouched mixer track reads `0x242421`; setting that value back makes it a coloured track, which FL draws with a darker strip. An empty name does clear a name: the track shows its default label again.
+- **Under full CPU load the picture holds.** With every core busy on another job, 200 `status` calls in a row took a median of 20 ms with files (list mixer 28 ms, `api` 20 ms) and none was lost; over MIDI alone `status` took 73 ms and the 6.4 kB `api` answer more than a second.
+- **The pause uses `perf_counter`.** Before Python 3.13 `time.monotonic()` moves in 15.6 ms steps on Windows, longer than most of the pauses it would have to time.
+- **The undo history holds 100 levels** (the default in General settings). Once full, `getUndoHistoryCount` stays at 100 and each new entry drops the oldest, so every earlier position moves down by one. `getUndoHistoryPos` is not a length: it is a ring index that goes up by one per entry and wraps (92, then 3 after ten more entries). A new entry made after stepping back cuts the entries ahead of it, and the first one after a step back can count as two.
+- **Writing a channel's mixer target logs an undo entry of its own**, also when a script does it to restore a value. Names, colours, mutes and step bits do not.
+- **FL answers no window messages while it loads a plugin.** The browser's context menu stays on screen for that time (1.3 s for a stock effect) and `SendMessageTimeout` to it times out 50 ms after Return is taken.
+- **A browser step takes about 60 ms** (`ui.navigateBrowser`): 80 items is 4.8 s, more than the bridge's default timeout.
+- **A plugin load is several undo entries.** Loading Fruity Balance through the browser moved the history by 6; stepping back 3 removed the plugin.
+- **Fruity Limiter exposes 18 parameters and its sidechain input is not one of them.**
