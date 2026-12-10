@@ -937,10 +937,15 @@ def _mk_channels(everything):
 
 def _mk_mixer(everything):
     count = mixer.trackCount() - 1
+    # an insert still at its defaults is in use all the same when a channel plays into it
+    fed = set()
+    if not everything:
+        for c in range(channels.channelCount(True)):
+            fed.add(_try(channels.getTargetFxTrack, c, True))
 
     def make(i):
         row = _mx_row(i, count)
-        return row if everything or _mx_used(i, row) else None
+        return row if everything or i in fed or _mx_used(i, row) else None
 
     return MX_COLS, 0, count - 1, make
 

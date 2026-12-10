@@ -184,6 +184,24 @@ async def test_the_doctor_lists_problems_worst_first(studio):
     assert out["playing"] is True
 
 
+async def test_the_doctor_measures_an_insert_that_is_still_at_its_defaults(studio):
+    """A channel plays into insert 2, which nobody renamed or moved: it is measured, it is
+    asked for a name, and its chain finding calls it by its part."""
+    f = studio.fake
+    part = next(c["name"] for c in f.chans if c["fx"] == 2)
+    assert f.tracks[2]["name"] == "Insert 2"
+    f.peaks = {0: 0.3, 2: 1.2}
+    out = await run({"action": "doctor", "seconds": 1})
+    by_track = [x["what"] for x in out["findings"] if x["track"] == 2]
+    assert "Insert 2 clips (peak 1.6 dB)" in by_track
+    assert "Insert 2 carries signal but has the default name" in by_track
+    assert any(w.startswith(f"{part.lower()} has no") for w in by_track), by_track
+    assert out["tracks"] >= 3
+
+    meter = await run({"action": "meter", "seconds": 1})
+    assert [2, "Insert 2", 1.6, 1.0] in meter["rows"] and meter["clipping"] == [2]
+
+
 async def test_the_doctor_says_when_there_is_nothing_to_hear(studio):
     studio.fake.peaks = {}
     out = await run({"action": "doctor", "seconds": 1})

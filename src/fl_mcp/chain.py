@@ -248,20 +248,22 @@ def doctor(
         if acoustic and rep["role"] != "master":
             # Solo/acoustic/orchestral instruments do not require pop/EDM delay/drive/comp chains.
             missing = [m for m in missing if m not in ("delay", "drive", "comp")]
+        # an insert nobody named is better called by its part
+        label = rep["role"] if rep["name"] in ("", f"Insert {rep['track']}") else rep["name"]
         if missing:
             stock = plugins_kb.kb()["stock"]
             add_names = " and ".join(stock.get(k, k) for k in missing)
             add(
                 "low" if rep["role"] != "master" else "med",
                 rep["track"],
-                f"{rep['name'] or rep['role']} has no {', '.join(missing)} plugin",
+                f"{label} has no {', '.join(missing)} plugin",
                 f"add {add_names} ({rep['why']})",
             )
         elif not rep["order_ok"]:
             add(
                 "low",
                 rep["track"],
-                f"{rep['name'] or rep['role']} has its plugins in an unusual order",
+                f"{label} has its plugins in an unusual order",
                 "usual order: eq, compressor, drive, modulation, delay, reverb, limiter last",
             )
     found.sort(key=lambda f: SEV[f["sev"]])
