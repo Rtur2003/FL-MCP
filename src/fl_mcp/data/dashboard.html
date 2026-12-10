@@ -696,8 +696,59 @@
     }
 
     #panel-audio,
-    #panel-audio .grid-2 {
+    #panel-audio .grid-2,
+    #panel-mixer,
+    #panel-mixer .grid-2 {
       height: auto;
+    }
+
+    .findings {
+      list-style: none;
+      margin: 8px 0 0;
+      padding: 0;
+      font-size: 0.75rem;
+    }
+
+    .findings li {
+      display: grid;
+      grid-template-columns: 4.5rem minmax(0, 1fr);
+      gap: 10px;
+      padding: 7px 0;
+      border-bottom: 1px solid #22252b;
+    }
+
+    .findings li:last-child {
+      border-bottom: 0;
+    }
+
+    .findings .sev {
+      font-family: var(--mono);
+      font-size: 0.66rem;
+      font-weight: 600;
+      color: var(--muted);
+    }
+
+    .findings .sev-high .sev {
+      color: var(--red);
+    }
+
+    .findings .sev-med .sev {
+      color: var(--amber);
+    }
+
+    .findings strong,
+    .findings .how {
+      display: block;
+    }
+
+    .findings .how {
+      margin-top: 2px;
+      color: var(--muted);
+    }
+
+    .findings strong::first-letter,
+    .findings .how::first-letter {
+      text-transform: uppercase;
     }
 
     .apart-wrap {
@@ -1015,6 +1066,20 @@
     .band .blbl {
       font-family: var(--mono);
       font-size: 0.66rem;
+      color: var(--muted);
+    }
+
+    .card h2.sub-head {
+      margin-top: 12px;
+    }
+
+    .card h2[hidden] {
+      display: none;
+    }
+
+    #gatesList .needs {
+      display: block;
+      margin-top: 2px;
       color: var(--muted);
     }
 
@@ -1657,6 +1722,16 @@
           <div class="rack" id="rackList"></div>
         </div>
       </div>
+      <div class="card">
+        <h2>Mix Check <span class="meta-note" id="checkMeta"></span></h2>
+        <div class="card-actions">
+          <button type="button" class="primary" id="mixCheckBtn" aria-describedby="checkNote">Check the mix</button>
+          <button type="button" id="mixFixBtn" data-arm data-mixfix aria-describedby="checkNote">Fix what is safe</button>
+          <button type="button" id="mixHearBtn" hidden>Hear the loudest tracks</button>
+          <span class="meta-note" id="checkNote">Plays the project for 4 seconds and lists what to fix, worst first.</span>
+        </div>
+        <ul class="findings" id="checkList"></ul>
+      </div>
     </section>
 
     <section class="panel-section" id="panel-roll" role="tabpanel" aria-labelledby="tab-roll" hidden>
@@ -1726,6 +1801,8 @@
         <div class="card">
           <h2>Loudness &amp; Dynamics</h2>
           <ul class="checklist" id="audioStats"></ul>
+          <h2 class="sub-head" id="gatesHead" hidden>Release Gates <span class="badge" id="gatesBadge"></span></h2>
+          <ul class="checklist" id="gatesList" aria-labelledby="gatesHead"></ul>
         </div>
       </div>
       <div class="card">
@@ -1972,6 +2049,7 @@
       renderMixer(studio);
       renderRollAndPlan(studio);
       renderAudio(au);
+      renderCheck(studio.doctor);
       renderSetup(doc, data.paths || doc.paths || {}, svc, data.clients || [], data.templates || []);
     }
 
@@ -2286,6 +2364,67 @@
       }
     }
 
+    const SEV_NAME = { high: "High", med: "Medium", low: "Low", info: "Note" };
+
+    function fixForPeople(fix) {
+      // the fixes are written for an AI client and name its tools
+      return String(fix)
+        .replace(/^name it: fl_set kind=mixer name$/, "name it in the mixer")
+        .replace(/ \(fl_[^)]*\)/g, "");
+    }
+
+    function renderCheck(doc) {
+      if (!doc || !Array.isArray(doc.findings)) return;
+      const n = doc.findings.length;
+      $("checkMeta").textContent = `${doc.tracks} ${doc.tracks === 1 ? "track" : "tracks"} measured`;
+      $("checkList").innerHTML = n ? doc.findings.map((f) =>
+        `<li class="sev-${esc(f.sev)}"><span class="sev">${SEV_NAME[f.sev] || "Note"}</span>
+          <div><strong>${esc(f.what)}</strong><span class="how">${esc(fixForPeople(f.fix))}</span></div></li>`
+      ).join("") : '<li class="sev-info"><span class="sev">Clear</span><div>Nothing to fix was found in what played.</div></li>';
+      const loud = doc.loudest || [];
+      $("mixHearBtn").hidden = loud.length < 2;
+      $("mixHearBtn").dataset.tracks = loud.join(",");
+    }
+
+    function fixSummary(r) {
+      const parts = [];
+      const count = (list, one, many) => { if (list?.length) parts.push(`${list.length} ${list.length === 1 ? one : many}`); };
+      count(r.panned, "track panned", "tracks panned");
+      count(r.eq, "track cleaned with the mixer EQ", "tracks cleaned with the mixer EQ");
+      count(r.attenuated, "clipping fader pulled down", "clipping faders pulled down");
+      const made = parts.length ? `${parts.join(", ")}.` : "Nothing needed changing.";
+      const kept = r.kept?.length ? ` ${r.kept.length} ${r.kept.length === 1 ? "setting" : "settings"} made by hand left alone.` : "";
+      const undo = parts.length ? " Roll back on the Session tab to take it back." : "";
+      return made + kept + undo;
+    }
+
+    async function mixCheck(fix = false) {
+      const buttons = [$("mixCheckBtn"), $("mixFixBtn")];
+      buttons.forEach((b) => { b.disabled = true; });
+      $("checkNote").textContent = fix ? "Fixing what is safe to fix" : "Playing the project and measuring every track";
+      try {
+        const out = await runAction({ action: "mix", fix }, fix ? "Fix what is safe" : "Check the mix");
+        if (!out.ok || !out.result) {
+          $("checkNote").textContent = out.error || "The mix was not checked.";
+        } else if (fix) {
+          $("checkNote").textContent = fixSummary(out.result);
+        } else {
+          renderCheck(out.result);
+          const n = out.result.findings.length;
+          $("checkNote").textContent = n ? `${n} ${n === 1 ? "finding" : "findings"}, worst first.` : "Nothing to fix was found.";
+        }
+      } finally {
+        buttons.forEach((b) => { b.disabled = false; });
+      }
+    }
+
+    function hearLoudest() {
+      const want = new Set(($("mixHearBtn").dataset.tracks || "").split(","));
+      $("apartTracks").querySelectorAll("input").forEach((i) => { i.checked = want.has(i.value); });
+      $("tab-audio").click();
+      $("apartBtn").focus();
+    }
+
     async function sidechain(source, measure = false) {
       const target = Number($("scTarget").value);
       if (!target || source === target) {
@@ -2572,6 +2711,36 @@
         ? au.advice.map((tip) => `<li class="advice-tip">${esc(tip)}</li>`).join("")
         : "";
       $("audioStats").innerHTML = items.map(([k, v]) => `<li><span>${k}</span><strong class="mono">${v}</strong></li>`).join("") + adviceHtml;
+      renderGates(au.gates);
+    }
+
+    const GATE_NAME = {
+      loudness: "Loudness", true_peak: "True peak", crest: "Crest factor", mono: "Stereo correlation",
+      mono_loss: "Mono fold-down", low_end: "Low end width", clipping: "Clipping", dc: "DC offset", integrity: "Integrity",
+    };
+
+    const GATE_UNIT = { loudness: "LUFS", true_peak: "dBTP", crest: "dB", mono_loss: "dB", low_end: "dB", clipping: "samples" };
+
+    function renderGates(g) {
+      // a capture of what plays has no gates: its loudness follows the system volume
+      const has = Boolean(g && Array.isArray(g.failed));
+      $("gatesHead").hidden = !has;
+      $("gatesList").hidden = !has;
+      if (!has) return;
+      const n = g.failed.length;
+      $("gatesBadge").className = `badge ${g.ready ? "ok" : "err"}`;
+      $("gatesBadge").textContent = g.ready ? "Ready" : `${n} failed`;
+      const failed = g.failed.map((f) => {
+        const unit = typeof f.is === "number" && GATE_UNIT[f.gate] ? ` ${GATE_UNIT[f.gate]}` : "";
+        return `<li><span>${esc(GATE_NAME[f.gate] || f.gate)}
+          <span class="needs"><strong class="mono">${esc(f.is ?? "No sound")}${unit}</strong>, needs ${esc(f.needs)}</span></span>
+          <span class="badge err">Failed</span></li>`;
+      });
+      const passed = (g.passed || []).map((name) =>
+        `<li><span>${esc(GATE_NAME[name] || name)}</span><span class="badge ok">Passed</span></li>`);
+      const skipped = (g.not_checked || []).map((why) =>
+        `<li><span>${esc(why)}</span><span class="badge dim">Not checked</span></li>`);
+      $("gatesList").innerHTML = [...failed, ...passed, ...skipped].join("");
     }
 
     function kvRow(label, value, copyBtn = true) {
@@ -2739,6 +2908,10 @@
           return;
         }
         disarm(armBtn);
+      }
+      if (ev.target.closest("[data-mixfix]")) {
+        await mixCheck(true);
+        return;
       }
       if (ev.target.closest("[data-rollback]")) {
         const n = ev.target.closest("[data-rollback]").dataset.rollback;
@@ -2923,6 +3096,8 @@
       await listenApart();
     });
     $("apartCutBtn").addEventListener("click", () => listenApart(true));
+    $("mixCheckBtn").addEventListener("click", () => mixCheck(false));
+    $("mixHearBtn").addEventListener("click", hearLoudest);
 
     $("composeForm").addEventListener("submit", async (e) => {
       e.preventDefault();

@@ -272,6 +272,52 @@ def test_the_studio_hears_tracks_one_at_a_time(studio, monkeypatch):
     assert cut["skipped"][0]["track"] in (1, 3) and "sidechain" in cut["skipped"][0]["why"]
 
 
+def test_the_studio_checks_the_mix_and_fixes_what_is_safe(studio, monkeypatch):
+    from fl_mcp import mixing
+
+    monkeypatch.setattr(mixing.time, "sleep", lambda _: None)
+    f = studio.fake
+    f.chans = [f._chan("Kick", 0), f._chan("Hat", 0), f._chan("Clap", 0)]
+    for track, chan in enumerate(f.chans, start=1):
+        chan["fx"] = track
+    f.tracks[3]["pan"] = 0.4  # the clap, placed by hand
+    f.peaks = {0: 0.9, 1: 0.5, 2: 0.4, 3: 0.3}
+
+    out = studio.act(action="mix")
+    assert out["ok"] and out["result"]["loudest"] == [1, 2, 3]
+    assert any(x["what"].startswith("master peaks at") for x in out["result"]["findings"])
+    assert dashboard.build_state()["studio"]["doctor"]["loudest"] == [1, 2, 3]
+
+    fixed = studio.act(action="mix", fix=True)["result"]
+    assert [2, "hat", -0.18] in fixed["panned"]
+    assert fixed["kept"] == [[3, "clap", "already panned +0.40"]]
+    assert f.tracks[2]["pan"] == -0.18 and f.tracks[3]["pan"] == 0.4
+    assert studio.act(action="mix", fix=True)["result"]["applied_ops"] == 0  # nothing left to do
+
+
+def test_the_mixer_tab_has_a_mix_check():
+    html = dashboard.load_html()
+    panel = html[html.index('id="panel-mixer"') : html.index('id="panel-roll"')]
+    for control in ("mixCheckBtn", "mixFixBtn", "mixHearBtn", "checkList", "checkNote"):
+        assert f'id="{control}"' in panel
+    assert 'id="mixFixBtn" data-arm data-mixfix' in panel  # asks twice before it writes
+    assert "renderCheck(studio.doctor)" in html  # a check a model ran shows up too
+    assert "fixForPeople(f.fix)" in html  # tool names are taken out of the advice
+
+
+def test_the_audio_tab_shows_the_release_gates():
+    html = dashboard.load_html()
+    panel = html[html.index('id="panel-audio"') : html.index('id="panel-setup"')]
+    assert (
+        'id="gatesHead" hidden' in panel and 'id="gatesList" aria-labelledby="gatesHead"' in panel
+    )
+    assert "renderGates(au.gates)" in html
+    for gate in ("loudness", "true_peak", "crest", "mono", "mono_loss", "low_end", "clipping"):
+        assert (
+            f"{gate}:" in html[html.index("const GATE_NAME") : html.index("function renderGates")]
+        )
+
+
 def test_the_audio_tab_hears_tracks_one_at_a_time():
     html = dashboard.load_html()
     panel = html[html.index('id="panel-audio"') : html.index('id="panel-setup"')]
