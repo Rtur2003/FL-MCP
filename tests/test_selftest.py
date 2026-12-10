@@ -38,6 +38,44 @@ def test_everything_the_fake_offers_passes_and_the_rest_is_skipped_with_a_reason
     assert "MIDI only" in checks["link"]["detail"]
 
 
+def test_the_session_checks_report_playbooks_draft_mode_and_listening(fl, home, monkeypatch):
+    checks = by_name(selftest.run(fl.call))
+    assert checks["playbooks"]["status"] == "ok" and "playbooks" in checks["playbooks"]["detail"]
+    assert checks["draft mode"] == {**checks["draft mode"], "status": "ok"}
+    assert "off" in checks["draft mode"]["detail"]
+    # the fake sends no change report for a write, as an FL Studio without the callbacks would
+    assert checks["change feed"]["status"] == "skip", checks["change feed"]
+
+    monkeypatch.setattr(selftest.listen, "missing", lambda: "listening needs the soundcard package")
+    assert by_name(selftest.run(fl.call))["live listening"]["status"] == "skip"
+    monkeypatch.setattr(selftest.listen, "missing", lambda: None)
+    monkeypatch.setattr(selftest.listen, "capture", lambda s: ([0.0] * 14400, 48000, "Speakers"))
+    heard = by_name(selftest.run(fl.call))["live listening"]
+    assert heard["status"] == "ok" and "0.3 s recorded from 'Speakers'" in heard["detail"]
+
+
+def test_change_feed_check_knows_its_own_edit_from_one_made_by_hand(fl, home, monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(fl.script, "_clock", lambda: now[0])
+    monkeypatch.setattr(selftest.time, "sleep", lambda s: None)
+    real = fl.script.mixer.setTrackVolume
+    late = [0.05]
+
+    def echoing(index, *args):  # FL reports every write back a moment later
+        real(index, *args)
+        now[0] += late[0]
+        fl.script.OnDirtyMixerTrack(index)
+
+    monkeypatch.setattr(fl.script.mixer, "setTrackVolume", echoing)
+    check = by_name(selftest.run(fl.call))["change feed"]
+    assert check["status"] == "ok", check
+    assert "this server's own edits" in check["detail"] and "50 ms" in check["detail"]
+
+    late[0] = 5.0  # an echo this late would be taken for the user's hand
+    check = by_name(selftest.run(fl.call))["change feed"]
+    assert check["status"] == "fail" and "edit made by hand" in check["detail"]
+
+
 def test_rollback_check_changes_a_track_and_brings_it_back(fl, home):
     fl.fake.enable_history()
     check = by_name(selftest.run(fl.call))["rollback"]
