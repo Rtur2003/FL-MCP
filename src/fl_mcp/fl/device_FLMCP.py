@@ -385,6 +385,8 @@ _feed = {"e": 0, "own": 0.0, "last": 0.0, "at": {}, "tempo": None, "seen": 0, "n
 _feed["lag"] = 0.0  # the longest FL took to report one of the script's own writes
 _feed["op"] = ""  # the last request that wrote
 _feed["late"] = []  # reports taken for hand edits: [what, ms after the last write, that write]
+_feed["hold"] = 0.0  # until when the host says it is driving FL's own windows itself
+_feed["told"] = False  # a reader has the current epoch: the next hand edit opens a new one
 _READS = ("ping", "status", "summary", "list", "peaks", "probe", "diag", "api", "again", "changes")
 
 
@@ -398,7 +400,18 @@ def _is_read(req):
         return not (req.get("on") or req.get("off") or req.get("clear") or req.get("p"))
     if op == "ui":
         return a == "form" or (a == "win" and req.get("v") == "?")
+    if op == "call":  # the same rule as the server: getters, is* and *Count change nothing
+        return all(_getter(str(c[0])) for c in req.get("c") or [[""]])
     return op == "param" and a in ("list", "info", "presets", "io", "enum")
+
+
+def _getter(name):
+    fn = name.partition(".")[2]
+    return (
+        (fn[:3] == "get" and fn[3:4].isupper())
+        or (fn[:2] == "is" and fn[2:3].isupper())
+        or fn.endswith("Count")
+    )
 
 
 def _feed_own(req=None):
@@ -412,19 +425,21 @@ def _feed_own(req=None):
     _feed["tempo"] = _tempo()
 
 
-def _feed_mark(area, index=None):
+def _feed_mark(area, index=None, hand=False):
     if _clock is None:
         return
     now = _clock()
     _feed["n"] += 1
     wrote = _feed.get("wrote")
-    if now < _feed["own"]:
+    if not hand and now < max(_feed["own"], _feed["hold"]):
         _feed["mine"] += 1
         if wrote is not None:
             _feed["lag"] = max(_feed["lag"], now - wrote)
         return
-    if now - _feed["last"] > _BURST_S or not _feed["e"]:
+    # one drag is one epoch, unless a reader already has it: the rest would never reach them
+    if _feed["told"] or now - _feed["last"] > _BURST_S or not _feed["e"]:
         _feed["e"] += 1
+        _feed["told"] = False
     _feed["last"] = now
     key = area if index is None or index < 0 else "%s:%d" % (area, index)
     _feed["at"][key] = _feed["e"]
@@ -443,10 +458,17 @@ def _feed_tempo():
     """FL has no event for the tempo: compare it with the one the script last saw or set."""
     now, was = _tempo(), _feed["tempo"]
     _feed["tempo"] = now
-    if was is not None and now is not None and abs(now - was) > 0.0005:
-        own, _feed["own"] = _feed["own"], 0.0
-        _feed_mark("tempo")
-        _feed["own"] = own
+    if was is None or now is None or abs(now - was) <= 0.0005:
+        return
+    if _try(transport.isPlaying):  # tempo automation moves it while the song plays
+        return
+    _feed_mark("tempo", hand=True)
+
+
+def _feed_epoch():
+    """The epoch a reader is told. What is edited by hand after this must not join it."""
+    _feed["told"] = True
+    return _feed["e"]
 
 
 def _project_loaded():
@@ -472,8 +494,9 @@ def _feed_settle():
 def _op_changes(r):
     """What was changed by hand in FL after epoch `since`: indexes where FL gave them."""
     if r.get("hold") is not None and _clock is not None:
-        # the host is about to drive FL's own UI, or has finished: what FL reports is its doing
-        _feed["own"] = _clock() + min(max(float(r["hold"]), 0.0), 30.0)
+        # the host is about to drive FL's own UI, or has finished: what FL reports is its doing.
+        # Kept apart from the script's own window, so ending a hold never cuts that one short.
+        _feed["hold"] = _clock() + min(max(float(r["hold"]), 0.0), 30.0)
         _feed["wrote"] = _clock()
         _feed["op"] = "host"
     _feed_tempo()
@@ -488,7 +511,7 @@ def _op_changes(r):
             idx[kind].append(int(i))
         else:
             areas.append(kind)
-    out = {"e": _feed["e"]}
+    out = {"e": _feed_epoch()}
     for kind in ("mixer", "channels"):
         if idx[kind]:
             out[kind] = sorted(idx[kind])
@@ -587,6 +610,7 @@ def _journaled(req):
     """Run a request and note it when it changed the project, so it can be taken back."""
     if _is_read(req):
         return _run(req)
+    _feed_tempo()  # a tempo set by hand before this request is still a hand edit
     _feed_own(req)
     try:
         if req.get("o") in _QUIET or req.get("a") in ("undo", "redo"):
@@ -1147,7 +1171,7 @@ def _op_status(r):
     d = _brief()
     d.update(
         {
-            "ce": _feed["e"],
+            "ce": _feed_epoch(),
             "fl": _try(ui.getVersion),
             "api": _try(general.getVersion),
             "ver": VERSION,
