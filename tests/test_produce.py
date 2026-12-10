@@ -213,6 +213,34 @@ def test_meter_reads_peaks_and_restores_transport(studio):
     assert f.playing and f.ticks == 2 * 384  # was playing: left playing, jumped to bar 3
 
 
+def test_the_meter_reads_dbfs_from_fls_meter_scale(studio, monkeypatch):
+    """FL's track meter is a display scale (fakefl gives it as FL 25.2.5 does): a peak of 0.5
+    comes back as 0.821, which read as an amplitude would be -1.7 dB and not -6."""
+    f = studio.fake
+    f.peaks = {0: 0.25, 1: 0.5, 2: 0.95, 3: 1.05, 4: 0.01}
+    raw = studio.call({"o": "peaks", "t": [0, 1, 2]})
+    assert raw["p"][1] == 0.8209 and raw["m"] == 0.25
+    out = mixing.meter(studio.call, [0, 1, 2, 3, 4], seconds=0.05, sleep=lambda _: None, interval=0)
+    assert [out[t]["peak_db"] for t in (0, 1, 2, 3, 4)] == [-12.0, -6.0, -0.4, 0.4, -40.0]
+    assert [bool(out[t]["clips"]) for t in (1, 2, 3)] == [False, False, True]
+    for pull in (6.0, 12.0, 18.0):  # a fader move shows as the same move, to a tenth of a dB
+        f.peaks[1] = 0.5 * 10 ** (-pull / 20)
+        got = mixing.meter(studio.call, [1], seconds=0.05, sleep=lambda _: None, interval=0)
+        assert got[1]["peak_db"] == pytest.approx(-6.0 - pull, abs=0.1)
+
+    # the master is read from FL's linear peak; a script without it falls back to the meter
+    f.peaks = {0: 0.7}
+    fl_mixer = studio.script.mixer
+    monkeypatch.setattr(
+        fl_mixer, "getTrackPeaks", lambda index, mode: 0.5
+    )  # a short hit, shown low
+    assert mixing.meter(studio.call, [0], seconds=0.05, sleep=lambda _: None)[0]["peak_db"] == -3.1
+    monkeypatch.delattr(fl_mixer, "getLastPeakVol")
+    assert "m" not in studio.call({"o": "peaks", "t": [0]})
+    low = mixing.meter(studio.call, [0], seconds=0.05, sleep=lambda _: None)[0]["peak_db"]
+    assert low == mixing.to_db(mixing.amplitude(0.5)) == -17.5
+
+
 def test_balance_moves_faders_to_targets(studio):
     f = studio.fake
     base = {1: 0.9, 3: 0.28, 4: 0.12, 5: 0.0, 6: 0.01}

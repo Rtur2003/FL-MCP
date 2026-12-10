@@ -879,10 +879,19 @@ class FakeFL:
         self.undo_points.append((undoName, flags))
         self._hist_push()
 
-    def mixer_getTrackPeaks(self, index, mode):
-        assert mode == 2
+    def _peak(self, index):
+        """The linear peak a test gave this track (peaks, or peak_fn)."""
         fn = getattr(self, "peak_fn", None)
-        return fn(index) if fn else self.peaks.get(index, 0.0)
+        return float(fn(index) if fn else self.peaks.get(index, 0.0))
+
+    def mixer_getTrackPeaks(self, index, mode):
+        # FL answers on its meter scale, as measured on 25.2.5: 1.0 is 0 dBFS, K is 3.74
+        assert mode == 2
+        return math.log1p(math.expm1(3.74) * max(self._peak(index), 0.0)) / 3.74
+
+    def mixer_getLastPeakVol(self, section):
+        assert section in (0, 1)
+        return self._peak(0)
 
     def mixer_getEqBandCount(self):
         return 3
