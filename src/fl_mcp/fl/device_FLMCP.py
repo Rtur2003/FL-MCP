@@ -84,6 +84,14 @@ def OnMidiMsg(event):
         print("FL MCP error: " + _err(exc))
 
 
+def OnIdle():
+    if _mutes:
+        try:
+            _mutes_settle()
+        except Exception:
+            _mutes.clear()
+
+
 def OnRefresh(flags):
     try:
         _feed_flags(int(flags))
@@ -729,28 +737,84 @@ def _put_value(k, i, name, val):
     return 1
 
 
+_mutes = {}  # mixer track -> [the mute written, when, times written again]
+_MUTE_SHOWS_S = 0.15  # FL shows a mixer mute 20 to 70 ms after the write (measured on 25.2.5)
+
+
+def _mute_track(i, v):
+    """Mute or unmute a mixer track, and remember it until FL shows it.
+
+    Inside the time FL takes to show the change it reads back the old state, and a second
+    write is judged against that state and lost. Channel mutes, playlist mutes and solo do
+    not behave like this."""
+    v = 1 if v else 0
+    mixer.muteTrack(i, v)
+    if _clock is not None:
+        _mutes[i] = [v, _clock(), 0]
+
+
+def _muted(i):
+    held = _mutes.get(i)
+    if held and _clock() - held[1] < 2 * _MUTE_SHOWS_S:
+        return held[0]  # FL has not caught up with the script's own write yet
+    return int(mixer.isTrackMuted(i))
+
+
+def _mutes_settle():
+    """Forget a mute FL has taken; write one it lost again, up to three times."""
+    now = _clock()
+    for i in list(_mutes):
+        want, at, tries = _mutes[i]
+        if now - at < _MUTE_SHOWS_S:
+            continue
+        if int(mixer.isTrackMuted(i)) == want or tries >= 3:
+            del _mutes[i]
+        else:
+            _feed_own()  # FL reports this write too: it is the script's, not the user's
+            mixer.muteTrack(i, want)
+            _mutes[i] = [want, now, tries + 1]
+
+
+def _put_once(items):
+    """Write each recorded value once, the last one listed for it winning.
+
+    FL answers a read in the same tick with what it held before the tick, and takes a mute
+    write as one pending flip against that. Writing the steps in between therefore left a mute
+    that was changed twice on the wrong side (measured on FL Studio 25.2.5)."""
+    last = {}
+    for k, i, name, val in items:
+        key = (k, i, name)
+        if k == "steps" and key in last:
+            merged = dict(last[key])
+            merged.update(val)
+            val = merged
+        last[key] = val
+    n = 0
+    for key in last:
+        n += _put_value(key[0], key[1], key[2], last[key])
+    return n
+
+
 def _put_back(pos):
     """Restore the values FL's undo left in place for every entry at or after this position."""
-    n = 0
+    items = []
     for row in reversed(_journal["rows"]):
         if row[2] < pos or row[5]:
             continue
-        for item in reversed(row[4]):
-            n += _put_value(item[0], item[1], item[2], item[3])
+        items.extend([item[0], item[1], item[2], item[3]] for item in reversed(row[4]))
         if row[4] or row[3] > pos:
             row[5] = 1
-    return n
+    return _put_once(items)  # newest first, so the oldest entry's value is the one kept
 
 
 def _put_again(pos):
     """After a redo: write what the entries up to this position had set, and clear their mark."""
-    n = 0
+    items = []
     for row in _journal["rows"]:
         if row[5] and row[3] <= pos:
-            for item in row[4]:
-                n += _put_value(item[0], item[1], item[2], item[4])
+            items.extend([item[0], item[1], item[2], item[4]] for item in row[4])
             row[5] = 0
-    return n
+    return _put_once(items)
 
 
 def _undo_walk(steps, back):
@@ -898,7 +962,7 @@ def _mx_row(i, n=None, slots=None):
         mixer.getTrackName(i),
         _r(mixer.getTrackVolume(i)),
         _r(mixer.getTrackPan(i)),
-        int(mixer.isTrackMuted(i)),
+        _muted(i),
         int(mixer.isTrackSolo(i)),
         ",".join(fx),
         to,
@@ -1060,7 +1124,7 @@ _SETTERS = {
         "color": lambda i, v: mixer.setTrackColor(i, _col(v)),
         "volume": lambda i, v: mixer.setTrackVolume(i, _num(v, 0, 1, "volume")),
         "pan": lambda i, v: mixer.setTrackPan(i, _num(v, -1, 1, "pan")),
-        "mute": lambda i, v: mixer.muteTrack(i, 1 if v else 0),
+        "mute": lambda i, v: _mute_track(i, v),
         "solo": lambda i, v: _flip(mixer.isTrackSolo(i), v, lambda: mixer.soloTrack(i)),
         "select": lambda i, v: (
             mixer.setTrackNumber(i, midi.curfxScrollToMakeVisible) if v else None
@@ -1097,7 +1161,7 @@ _GETTERS = {
     "mixer": {
         "name": lambda i: mixer.getTrackName(i),
         "color": lambda i: mixer.getTrackColor(i) & 0xFFFFFF,
-        "mute": lambda i: int(mixer.isTrackMuted(i)),
+        "mute": lambda i: _muted(i),
         "arm": lambda i: int(mixer.isTrackArmed(i)),
     },
     "pattern": {
