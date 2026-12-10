@@ -8,6 +8,18 @@ from typing import Any
 Call = Callable[[dict[str, Any]], Any]
 
 
+# mixer.getTrackPeaks answers on FL's meter scale, not as an amplitude: a fader pulled down
+# 12 dB lowers 20*log10 of it by 4.9. Measured on FL Studio 25.2.5 against mixer.getLastPeakVol,
+# which is linear and follows the fader as the sound does: 1.0 is 0 dBFS on both, and below it
+# amplitude = (e^(K*value) - 1) / (e^K - 1), within 0.1 dB from -36 to +5 dB on the fader.
+METER_K = 3.74
+
+
+def amplitude(meter_value: float) -> float:
+    """The linear peak (1.0 is 0 dBFS) behind a value FL's track meter reports."""
+    return max(0.0, math.expm1(METER_K * float(meter_value)) / math.expm1(METER_K))
+
+
 def to_db(x: float) -> float:
     return round(20 * math.log10(max(x, 1e-6)), 1)
 
@@ -21,7 +33,11 @@ def meter(
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
 ) -> dict[int, dict[str, float]]:
-    """Play (from `bar` if given), sample peaks of `tracks`, stop again if we started playback."""
+    """Play (from `bar` if given), sample peaks of `tracks`, stop again if we started playback.
+
+    Peaks are dBFS. The track meter reads a sustained sound to a tenth of a dB and a short hit
+    (snare, clap, hat) 1 to 3 dB low; the master is read from FL's own linear peak instead
+    where the script reports it."""
     was_playing = call({"o": "status"})["play"]
     if bar is not None:
         call({"o": "tr", "a": "position", "v": bar})
@@ -36,7 +52,11 @@ def meter(
         while clock() < end:
             for offset in range(0, len(tracks), 64):
                 chunk = tracks[offset : offset + 64]
-                for t, v in zip(chunk, call({"o": "peaks", "t": chunk})["p"], strict=True):
+                got = call({"o": "peaks", "t": chunk})
+                for t, raw in zip(chunk, got["p"], strict=True):
+                    v = amplitude(raw)
+                    if t == 0 and isinstance(got.get("m"), (int, float)):
+                        v = max(v, float(got["m"]))  # what leaves the master, linear
                     peak[t] = max(peak[t], v)
                     active[t] += v > 0.001
                     clips[t] += v > 1.0

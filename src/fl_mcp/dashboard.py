@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from fl_mcp import __version__, desk, draft, guides, paths, produce, telemetry
+from fl_mcp import __version__, desk, draft, guides, mixing, paths, produce, telemetry
 from fl_mcp.bridge import DEFAULT_PORT, Bridge, FLError, match_port
 from fl_mcp.install import targets
 
@@ -188,7 +188,9 @@ def poll_fl_once(bridge_factory: Any = Bridge, *, bridge: Any | None = None) -> 
         peaks_rows = []
         names = {int(r[0]): r[1] for r in mixer.get("rows", [])}
         for idx, t in enumerate(tracks):
-            val = float(vals[idx]) if idx < len(vals) else 0.0
+            val = mixing.amplitude(vals[idx]) if idx < len(vals) else 0.0
+            if t == 0 and isinstance(raw_peaks, dict) and raw_peaks.get("m") is not None:
+                val = max(val, float(raw_peaks["m"]))
             db = round(20 * math.log10(val), 1) if val > 1e-6 else -99.0
             peaks_rows.append([t, names.get(t, f"Insert {t}"), db, int(val > 1e-4)])
         peaks = {

@@ -20,6 +20,7 @@ from typing import Any
 
 from fl_mcp import flp, paths, units
 from fl_mcp.bridge import FLError
+from fl_mcp.mixing import amplitude
 from fl_mcp.produce import send
 
 Call = Callable[[dict[str, Any]], Any]
@@ -337,7 +338,7 @@ def depth(
         rows, end = [], clock() + span
         while clock() < end:
             src, level, pos = call(probe)
-            rows.append((int(pos), float(src), float(level)))
+            rows.append((int(pos), amplitude(src), amplitude(level)))
             sleep(0.02)
         return rows
 
