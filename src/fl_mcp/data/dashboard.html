@@ -653,6 +653,10 @@
       gap: 3px;
     }
 
+    .inline-form > .meta-note {
+      flex-basis: 100%;
+    }
+
     .field-inline label {
       font-family: var(--mono);
       font-size: 0.62rem;
@@ -1532,6 +1536,26 @@
       <div class="grid-2">
         <div class="card">
           <h2>Mixer Inserts <span class="meta-note" id="mixMeta"></span></h2>
+          <form id="sidechainForm" class="inline-form" aria-label="Sidechain">
+            <div class="field-inline">
+              <label for="scSource">Trigger track</label>
+              <select id="scSource" name="source"></select>
+            </div>
+            <div class="field-inline">
+              <label for="scTarget">Ducked track</label>
+              <select id="scTarget" name="target"></select>
+            </div>
+            <div class="field-inline">
+              <label for="scMode">Limiter settings</label>
+              <select id="scMode" name="mode">
+                <option value="keep">Keep as they are</option>
+                <option value="start">Start at -24 dB, 4:1</option>
+              </select>
+            </div>
+            <button type="submit" class="primary" id="scKeyBtn" aria-describedby="scNote">Sidechain</button>
+            <button type="button" id="scOffBtn" aria-describedby="scNote">Remove</button>
+            <span class="meta-note" id="scNote">Keys the ducked track's Fruity Limiter from the trigger track.</span>
+          </form>
           <div class="mixer" id="mixerGrid"></div>
         </div>
         <div class="card">
@@ -2025,8 +2049,62 @@
       return clamp(((Number(db) + 60) / 60) * 100, 3, 100);
     }
 
+    function insertTracks(studio) {
+      // inserts FL lists as in use, and the ones a channel plays into; an insert nobody named
+      // is shown by the channel it carries
+      const names = new Map();
+      for (const c of studio.channels?.rows || []) {
+        const track = Number(c[7]);
+        if (track > 0 && !names.has(track)) names.set(track, c[1]);
+      }
+      for (const r of studio.mixer?.rows || []) {
+        if (r[0] > 0 && !(names.has(r[0]) && /^Insert \d+$/.test(r[1]))) names.set(r[0], r[1]);
+      }
+      return [...names].sort((a, b) => a[0] - b[0]);
+    }
+
+    function fillTracks(sel, rows, pick) {
+      const sig = rows.map((r) => `${r[0]}:${r[1]}`).join("|");
+      if (sel.dataset.sig === sig) return;
+      const keep = sel.value;
+      sel.innerHTML = rows.map((r) => `<option value="${r[0]}">${r[0]} ${esc(r[1])}</option>`).join("");
+      sel.dataset.sig = sig;
+      if (rows.some((r) => String(r[0]) === keep)) sel.value = keep;
+      else if (rows[pick]) sel.value = String(rows[pick][0]);
+    }
+
+    async function sidechain(source) {
+      const target = Number($("scTarget").value);
+      if (!target || source === target) {
+        announce("Pick two different mixer tracks.");
+        $("scNote").textContent = "Pick two different mixer tracks.";
+        return;
+      }
+      const buttons = [$("scKeyBtn"), $("scOffBtn")];
+      buttons.forEach((b) => { b.disabled = true; });
+      $("scNote").textContent = source ? "Setting the sidechain input" : "Removing the sidechain input";
+      try {
+        const apply = $("scMode").value === "start";
+        const out = await runAction({ action: "sidechain", source, target, apply }, source ? "Sidechain" : "Remove sidechain");
+        const r = out.result;
+        if (!out.ok || !r) {
+          $("scNote").textContent = out.error || "The sidechain was not set.";
+        } else if (source) {
+          const comp = [r.comp?.threshold, r.comp?.ratio].filter(Boolean).join(", ");
+          $("scNote").textContent = `Track ${target} ducks when track ${source} plays (input ${r.sidechain.input}${comp ? `, ${comp}` : ""}).`;
+        } else {
+          $("scNote").textContent = `Track ${target} follows its own signal again.`;
+        }
+      } finally {
+        buttons.forEach((b) => { b.disabled = false; });
+      }
+    }
+
     function renderMixer(studio) {
       const mix = studio.mixer?.rows || [];
+      const tracks = insertTracks(studio);
+      fillTracks($("scSource"), tracks, 0);
+      fillTracks($("scTarget"), tracks, 1);
       const pks = new Map((studio.peaks?.rows || []).map((r) => [r[0], r]));
       const clips = new Set(studio.peaks?.clipping || []);
       $("mixMeta").textContent = mix.length ? `${mix.length} active` : "";
@@ -2613,6 +2691,12 @@
       const chords = $("chordInput").value.trim();
       await runAction({ action: "notes", chords }, "Queued chords");
     });
+
+    $("sidechainForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      await sidechain(Number($("scSource").value));
+    });
+    $("scOffBtn").addEventListener("click", () => sidechain(0));
 
     $("composeForm").addEventListener("submit", async (e) => {
       e.preventDefault();

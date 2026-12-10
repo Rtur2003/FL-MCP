@@ -9,7 +9,8 @@ import urllib.request
 import anyio
 import pytest
 
-from fl_mcp import dashboard, draft, guides
+from fl_mcp import dashboard, draft, guides, sidechain
+from tests.test_sidechain import add_limiter
 
 
 @pytest.fixture
@@ -217,3 +218,25 @@ def test_the_audio_tab_has_a_listen_button():
     panel = html[html.index('id="panel-audio"') : html.index('id="panel-setup"')]
     assert 'id="listenBtn"' in panel and 'aria-describedby="listenNote"' in panel
     assert 'action: "listen"' in html and "au.live" in html
+
+
+def test_the_studio_sets_and_removes_a_sidechain(studio, tmp_path, monkeypatch):
+    monkeypatch.setattr(sidechain, "folder", lambda: tmp_path / "Fruity Limiter")
+    monkeypatch.setattr(sidechain.time, "sleep", lambda s: None)
+    key = add_limiter(studio.fake)
+    out = studio.act(action="sidechain", source=1, target=5, apply=True)
+    assert out["ok"] and out["result"]["sidechain"]["input"] == 1
+    assert out["result"]["comp"]["ratio"] == "4.0:1" and studio.fake.keyed[key] == 1
+    off = studio.act(action="sidechain", source=0, target=5)
+    assert off["ok"] and studio.fake.keyed[key] == 0
+    same = studio.act(action="sidechain", source=5, target=5)
+    assert same["ok"] is False and "two different insert tracks" in same["error"]
+
+
+def test_the_mixer_tab_has_a_sidechain_form():
+    html = dashboard.load_html()
+    panel = html[html.index('id="panel-mixer"') : html.index('id="panel-roll"')]
+    for control in ("sidechainForm", "scSource", "scTarget", "scMode", "scKeyBtn", "scOffBtn"):
+        assert f'id="{control}"' in panel
+    assert '<label for="scSource">' in panel and '<label for="scTarget">' in panel
+    assert 'action: "sidechain"' in html and "insertTracks(studio)" in html

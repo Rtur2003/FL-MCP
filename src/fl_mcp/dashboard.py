@@ -571,6 +571,22 @@ def _act_listen(body: dict[str, Any], get_bridge: Any) -> dict[str, Any]:
     return {"ok": True, "action": "listen", "result": heard}
 
 
+def _act_sidechain(body: dict[str, Any], get_bridge: Any, bridge_factory: Any) -> dict[str, Any]:
+    """Key the ducked track's Fruity Limiter from the trigger track; source 0 takes it away."""
+    from fl_mcp import sidechain, uiload
+
+    b = get_bridge()
+    res = sidechain.key(
+        b.call,
+        int(body.get("source") or 0),
+        int(body.get("target") or 0),
+        duck=bool(body.get("apply")),
+        load=lambda track: uiload.load(b.call, sidechain.LIMITER, track),
+    )
+    poll_fl_once(bridge_factory, bridge=b)
+    return {"ok": True, "action": "sidechain", "result": res}
+
+
 _HOST_ACTIONS = {
     "draft_mode": _act_draft,
     "draft_discard": _act_draft,
@@ -621,6 +637,8 @@ def dispatch_action(
             return _act_session(action, body, get_bridge, bridge_factory)
         if action == "listen":
             return _act_listen(body, get_bridge)
+        if action == "sidechain":
+            return _act_sidechain(body, get_bridge, bridge_factory)
         return {"ok": False, "action": action, "error": f"unknown action: {action}"}
     except (Exception, SystemExit) as exc:
         return {"ok": False, "action": action, "error": str(exc)}
