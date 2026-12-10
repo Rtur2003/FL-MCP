@@ -5,9 +5,25 @@ All notable changes to FL-MCP are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-10
+
 ### Added
+- **File transfer on the bridge (controller script `v8`)**: a MIDI frame still orders every request, and anything longer than 96 bytes travels as a file in the script's folder with its length and CRC-32 in the frame. Measured on FL Studio 25.2.5: a 6.4 kB answer takes 14 ms instead of 504 ms, every read returns in 12 to 16 ms, and requests are no longer capped at 16 kB (a 1500-call request is one round trip). The bridge uses a folder only if it holds the FL script, asks again over MIDI when a file answer does not match its frame, and stays on MIDI where FL cannot write (`FL_MCP_BOX=0` switches files off). `fl_status(log=true)` shows the state as `files`.
+- **Checkpoints and rollback (`fl_transport(action="history"|"checkpoint"|"rollback"|"redo")`)**: the script journals every edit made through the server with FL's undo position before and after. `checkpoint` marks a point, `rollback` steps FL's undo history back to the last checkpoint or to before entry `value`, and `undo` / `redo` take a step count. FL's undo leaves names, colours, mutes, arm state, a channel's mixer target and step sequencer grids as they were, so the journal records what each `fl_set` and `fl_steps` overwrote and writes it back, counting only the values it had to change. Measured on FL Studio 25.2.5: a drum pattern on four channels and five renamed, recoloured and levelled mixer tracks came back in one call, 10 undo steps and 29 values in 156 ms. `redo` writes the recorded values forward again, so a rollback can itself be taken back. A request that fails half way is journaled with the edits it did make. FL keeps 100 undo levels by default and drops the oldest entry for each new one once full; the journal follows that shift (checked live across the limit), drops entries FL no longer holds, and drops itself when edits made by hand in a full history make positions unknowable, so a rollback is refused there and never walks to the wrong place. Piano roll notes applied by the piano roll script are outside the journal; FL's own undo covers them. Restoring a channel's mixer target is logged by FL as a new undo entry, which ends the redo branch; the answer says so. A track that never had a colour gets FL's default colour back as a set colour, which FL draws a shade darker, because the API has no way to clear a colour.
+- **`fl-mcp selftest`** has a `rollback` check (a level and a name change, then back), reports whether long payloads travel as files, and `--deep` takes its plugin load back through the journal.
+- **Demo media**: `docs/assets/fl-mcp-rollback-demo.gif` (recorded from FL Studio with `fl-mcp capture`) and `docs/assets/fl-mcp-bridge-speed.png`.
+- **`fl_api(module="live")`**: asks the running FL Studio for the names in each API module and reports what the build has beyond the bundled reference and what it lacks.
 - **Listings**: a README section with the MCP Registry name and the Glama page, and `glama.json`, which names the maintainer so the Glama listing can be claimed.
 - **MCP Registry listing**: `.github/workflows/mcp-registry.yml` lists a release's `.mcpb` in the official MCP Registry as `io.github.Rtur2003/fl-mcp`. It runs after a tagged release, or by hand for an existing tag, and authenticates with GitHub OIDC, so the repository stores no token.
+
+### Fixed
+- **Calls in a row stalled for 2.5 seconds**: FL Studio reads its own answer back on a loopback port and drops a request that arrives meanwhile. A ping was lost every tenth call and a status every fourth; the mean status call took 524 ms. The bridge now pauses after every answer in proportion to its length (3 to 60 ms): 400 calls in a row lose none and average 12 ms.
+- **`fl_ui(action="load")` added nothing on FL Studio 25.2.5**: the browser's context menu opens with no entry highlighted and Return alone closes it. The menu now gets Home then Return, and the wait covers the time FL keeps it open while the plugin loads.
+- **Colours came out with red and blue swapped**: the script sent `#RRGGBB` as `0xBBGGRR`, and FL Studio takes `0xRRGGBB` for channels, mixer tracks, patterns and playlist tracks (`0xFF0000` is red on all four). `fl_set(color="#E04A4A")` now gives red, not blue.
+- **Reading a channel's steps added an undo entry**: `fl_steps` without `on`, `off` or `clear` saved an undo point in FL. Only edits do now.
+- **`fl_ui(action="load")` timed out on a long browser tree**: FL takes about 60 ms a browser item, so a walk of 80 items outlasted the bridge's 2.5 s timeout. The tree is now walked 30 items at a time.
+- **A plugin that loads slowly could be added twice**: FL keeps the browser menu open and answers no window messages while it loads the plugin, and after 4 s the fallback clicked the menu a second time. The fallback now runs only when FL is answering and the menu is still there.
+- **`fl-mcp selftest --deep` could not undo its plugin load**: one undo step is not enough, a load is several entries in FL's history. It now marks the place and rolls back to it.
 
 ## [0.4.0] - 2026-12-08
 
