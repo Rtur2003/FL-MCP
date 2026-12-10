@@ -1449,8 +1449,10 @@ async def fl_mix(
             each = [int(t) for t in targets.split(",")]
         except ValueError:
             raise ToolError("listen takes mixer tracks to hear one by one: '1,2,5'") from None
+        if apply:
+            _require_writable("cut the colliding bands")
         _require_writable("mute the other tracks while listening", stage=False)
-        return _out(await _thread(listen.apart, bridge.call, each, seconds, bar))
+        return _out(await _thread(listen.apart, bridge.call, each, seconds, bar, cut=apply))
     if action == "listen":
         heard = await _thread(listen.hear, bridge.call, seconds, bar)
         if not heard.get("silent"):

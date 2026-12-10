@@ -20,7 +20,7 @@ from typing import Any
 
 from fl_mcp import audio
 from fl_mcp.paths import data_dir
-from fl_mcp.produce import rows
+from fl_mcp.produce import rows, send
 
 RATE = 48000
 SILENT_DB = -70.0
@@ -205,6 +205,83 @@ def collisions(levels: dict[int, dict[str, float]], top: int = 8) -> list[dict[s
     return found[:top]
 
 
+# where the mixer's own three-band EQ answers a collision: band, then Hz. 0 is the low shelf,
+# 1 the peak, 2 the high shelf
+EQ_MOVES = {
+    "sub": (0, 80),
+    "bass": (0, 200),
+    "low_mid": (1, 350),
+    "mid": (1, 1000),
+    "high_mid": (1, 3500),
+    "high": (2, 8000),
+    "air": (2, 12000),
+}
+EQ_KIND = ("low shelf", "peak", "high shelf")
+
+
+def plan_cuts(
+    hits: list[dict[str, Any]], levels: dict[int, dict[str, float]]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """One EQ move per track, for its worst collision: 2 to 4 dB by how close the two are.
+
+    A track is not cut in the low end when that is its strongest band: a kick and a bass that
+    both live there want a sidechain, not an EQ."""
+    cuts: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    for hit in hits:
+        track, band = hit["cut"], hit["band"]
+        if track in seen:
+            continue
+        seen.add(track)
+        other = next(t for t in hit["tracks"] if t != track)
+        own = max(levels[track].values()) - levels[track][band] < 0.5
+        if own and band in ("sub", "bass"):
+            skipped.append(
+                {
+                    "track": track,
+                    "band": band,
+                    "why": f"its strongest band: duck it under track {other} with fl_mix "
+                    f"action=sidechain targets='{other}->{track}'",
+                }
+            )
+            continue
+        eq_band, hz = EQ_MOVES[band]
+        cuts.append(
+            {
+                "track": track,
+                "band": band,
+                "eq_band": eq_band,
+                "eq": f"{EQ_KIND[eq_band]} {hz} Hz",
+                "gain_db": round(-(2 + 2 * hit["score"]), 1),
+            }
+        )
+    return cuts, skipped
+
+
+def _free(call: Call, cuts: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict]]:
+    """Leave an EQ band alone that already holds a move: someone set it for a reason."""
+    if not cuts:
+        return [], []
+    gains = call(
+        {"o": "call", "c": [["mixer.getEqGain", c["track"], c["eq_band"], 1] for c in cuts]}
+    )
+    free, held = [], []
+    for c, gain in zip(cuts, gains, strict=True):
+        if isinstance(gain, (int, float)) and abs(gain) > 0.25:
+            held.append(
+                {
+                    "track": c["track"],
+                    "band": c["band"],
+                    "why": f"its {EQ_KIND[c['eq_band']]} already holds {round(gain, 1)} dB: "
+                    "change it with an EQ plugin and fl_param",
+                }
+            )
+        else:
+            free.append(c)
+    return free, held
+
+
 def _flow(call: Call, routes: list[tuple[int, int]]) -> dict[int, set[int]]:
     """Which insert plays into which, through a route that carries audio."""
     if not routes:
@@ -240,6 +317,7 @@ def apart(
     seconds: float = 6.0,
     bar: float | None = None,
     *,
+    cut: bool = False,
     record: Callable[[float], tuple[Any, int, str]] = capture,
     sleep: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
@@ -247,7 +325,10 @@ def apart(
 
     FL's own solo is not used: taking a solo off unmutes every track, and a solo keeps the
     target of a level 0 route audible. Every other used insert is muted for the capture and all
-    mutes are put back as they were. `seconds` is per track."""
+    mutes are put back as they were. `seconds` is per track.
+
+    With `cut`, each collision's track is cut in that band on the mixer's own EQ and heard
+    again, so the result says what the cut measured, not what it was meant to do."""
     why = missing()
     if why:
         raise ListenError(why)
@@ -270,7 +351,7 @@ def apart(
     used = sorted(names)
     before = dict.fromkeys(used, 0)
     before.update({int(r[0]): int(bool(r[4])) for r in mixer if int(r[0]) > 0})
-    span = max(1.0, min(seconds, APART_BUDGET_S / len(wanted)))
+    span = max(1.0, min(seconds, APART_BUDGET_S / (len(wanted) * (2 if cut else 1))))
     flow = _flow(call, [(int(r[0]), int(d)) for r in mixer if int(r[0]) > 0 for d in r[7] if d])
     status = call({"o": "status"})
     now = dict(before)
@@ -289,8 +370,10 @@ def apart(
     heard: dict[int, dict[str, Any]] = {}
     levels: dict[int, dict[str, float]] = {}
     device = ""
-    try:
-        for track in wanted:
+
+    def hear_each(which: list[int], into: dict[int, dict[str, float]]) -> None:
+        nonlocal device
+        for track in which:
             keep = _with(track, flow)
             mute({t: int(t not in keep) for t in used})
             call({"o": "call", "c": [["transport.setSongPos", start, 2]]})
@@ -303,8 +386,41 @@ def apart(
                 if not status["play"]:
                     call({"o": "tr", "a": "stop"})
             heard[track] = measure(x, fs)
+            into.pop(track, None)
             if not heard[track].get("silent"):
-                levels[track] = _band_levels(x, fs)
+                into[track] = _band_levels(x, fs)
+
+    cuts: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    left: list[dict[str, Any]] | None = None
+    try:
+        hear_each(wanted, levels)
+        hits = collisions(levels)
+        if cut and hits:
+            cuts, skipped = plan_cuts(hits, levels)
+            cuts, held = _free(call, cuts)
+            skipped += held
+        if cuts:
+            ops = [
+                {
+                    "o": "eq",
+                    "i": c["track"],
+                    "b": c["eq_band"],
+                    "f": EQ_MOVES[c["band"]][1],
+                    "g": c["gain_db"],
+                }
+                for c in cuts
+            ]
+            lost = send(call, ops, "cut colliding bands")
+            after = dict(levels)
+            hear_each([c["track"] for c in cuts], after)
+            for c in cuts:
+                c.pop("eq_band")
+                if c["track"] in after:
+                    c["measured_db"] = round(
+                        after[c["track"]][c["band"]] - levels[c["track"]][c["band"]], 1
+                    )
+            left = collisions(after)
     finally:
         try:
             mute(before)
@@ -332,17 +448,36 @@ def apart(
         "per_track_s": round(span, 1),
         "cols": ["track", "name", "lufs", "peak_db", *bands],
         "rows": table,
-        "collisions": collisions(levels),
+        "collisions": hits,
     }
+    if cuts:
+        out["cuts"] = cuts
+        out["left"] = left
+        if lost:
+            out["not_kept"] = lost
+    if skipped:
+        out["skipped"] = skipped
     silent = [t for t in wanted if heard[t].get("silent")]
     if silent:
         out["silent"] = silent
     out["note"] = (
         "each track alone with what plays into it and what it plays into; band columns are "
         "shares of that track's energy in dB. Levels follow the system's volume for FL Studio, "
-        "so compare tracks with each other, not with a target. For each collision, cut the "
-        "'cut' track in that band, or below 250 Hz duck it with fl_mix action=sidechain"
+        "so compare tracks with each other, not with a target. "
     )
+    if cuts:
+        out["note"] += (
+            "rows are the tracks after the cuts; measured_db is how far each cut moved its band "
+            "(a cut of 3 dB in the middle of a band moves the whole band by less). The cuts are "
+            "on the mixer's own EQ: fl_transport action=rollback takes them back"
+        )
+    elif cut:
+        out["note"] += "Nothing was cut" + (": see skipped" if skipped else "")
+    else:
+        out["note"] += (
+            "For each collision, cut the 'cut' track in that band (apply=true does it and "
+            "measures again), or below 250 Hz duck it with fl_mix action=sidechain"
+        )
     straight = [c[1] for c in chans if int(c[7]) == 0 and c[2] != "automation"]
     if straight:
         out["note"] += (
