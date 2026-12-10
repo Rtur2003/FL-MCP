@@ -115,6 +115,8 @@ class FakeFL:
             i: {"name": f"Track {i}", "mute": 0, "solo": 0, "color": 0} for i in range(1, 501)
         }
         self.peaks, self.markers, self.auditioned, self.undo_points = {}, [], [], []
+        self.late_master = True  # as on FL Studio: the master's fader reads back a tick late
+        self.master_fader_shown = None
         self.eq = {}
         self.step_limit = 1024
         self.params = {
@@ -628,11 +630,20 @@ class FakeFL:
     def mixer_getTrackColor(self, index):
         return self.tracks[index]["color"]
 
+    def fader_gain(self, index):
+        """The linear gain of a mixer fader by FL's law: 0.8 is unity, 1.0 is +5.59 dB."""
+        return (11 ** (self.tracks[index]["vol"] / 0.8) - 1) / 10
+
     def mixer_getTrackVolume(self, index, mode):
         v = self.tracks[index]["vol"]
-        return (20 * math.log10(v / 0.8) if v > 0 else -120.0) if mode == 1 else v
+        if index == 0 and self.master_fader_shown is not None:
+            v = self.master_fader_shown  # FL reads the master's fader back a tick late
+            return (20 * math.log10((11 ** (v / 0.8) - 1) / 10) if v > 0 else -120.0) if mode else v
+        return (20 * math.log10(self.fader_gain(index)) if v > 0 else -120.0) if mode == 1 else v
 
     def mixer_setTrackVolume(self, index, volume, pickupMode):
+        if index == 0 and self.late_master and self.master_fader_shown is None:
+            self.master_fader_shown = self.tracks[0]["vol"]
         self.tracks[index]["vol"] = volume
         self._hist_push()
 
@@ -1018,6 +1029,7 @@ class FakeFL:
         """FL names a stepped preset, and applies its state, after the call that stepped to it."""
         if self.playing and self.tick_step:
             self.ticks = (self.ticks + self.tick_step) % self.loop_ticks
+        self.master_fader_shown = None
         self.preset_shown.clear()
         due, self.preset_due = self.preset_due, []
         for key in due:

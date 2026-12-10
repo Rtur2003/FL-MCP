@@ -21,6 +21,10 @@ try:
 except Exception:  # an FL build without os: MIDI alone still works
     os = None
 try:
+    import math
+except Exception:  # faders are then set by search alone
+    math = None
+try:
     from zlib import crc32 as _crc32
 except Exception:
     _crc32 = None
@@ -1228,6 +1232,10 @@ def _op_set(r):
     if k == "mixer":
         out["stereo"] = _r(_try(mixer.getTrackStereoSep, i))
         out["arm"] = bool(_try(mixer.isTrackArmed, i))
+        if i == 0:  # the master reads these back a tick late: answer what was written
+            for name, col in (("volume", "vol"), ("pan", "pan"), ("stereo", "stereo")):
+                if props.get(name) is not None:
+                    out[col] = _r(float(props[name]))
     return out
 
 
@@ -2068,12 +2076,50 @@ def _solve(setter, getter, target, tol, lo=0.0, hi=1.0):
     return mid, val
 
 
+def _fader_for(db):
+    """Where a mixer fader stands for a level in dB.
+
+    FL's law, exact on FL Studio 25.2.5 for the inserts and the master:
+    gain = (11^(v / 0.8) - 1) / 10, so 0.8 is 0 dB and 1.0 is +5.59 dB."""
+    v = 0.8 * math.log(1.0 + 10.0 * 10.0 ** (db / 20.0)) / math.log(11.0)
+    return max(0.0, min(1.0, v))
+
+
+def _fader_db(v):
+    gain = (11.0 ** (v / 0.8) - 1.0) / 10.0
+    return 20.0 * math.log10(gain) if gain > 1e-6 else -120.0
+
+
+def _gain_track(i, r):
+    """A mixer fader by FL's law, checked against FL where FL reads the write back.
+
+    The master's fader reads back a tick late: a search by read-back saw the old level at
+    every step and ended at silence or at the top."""
+    setter, getter = lambda x: mixer.setTrackVolume(i, x), lambda: mixer.getTrackVolume(i, 1)
+    was = mixer.getTrackVolume(i)
+    if r.get("db") is not None:
+        db = _num(r["db"], -90, 12, "db")
+    else:
+        db = max(-90.0, min(12.0, max(-120.0, getter()) + _num(r["d"], -60, 60, "d")))
+    if math is None:
+        return _solve(setter, getter, db, 0.05) + (db,)
+    v = _fader_for(db)
+    setter(v)
+    if abs(v - was) < 1e-4 or abs(mixer.getTrackVolume(i) - v) > 1e-4:
+        return v, _fader_db(v), db  # nothing to read back yet: the law stands
+    got = getter()
+    if abs(got - db) > 0.05 and 0.0 < v < 1.0:  # another law on this FL: search for it
+        v, got = _solve(setter, getter, db, 0.05)
+    return v, got, db
+
+
 def _op_gain(r):
     """Set a fader to a level in dB; the exact curve is found by reading the dB value back."""
     k = r.get("t")
     if k == "mixer":
         i = _idx(r["i"], 0, mixer.trackCount() - 2, "track")
-        setter, getter = lambda x: mixer.setTrackVolume(i, x), lambda: mixer.getTrackVolume(i, 1)
+        mid, got, db = _gain_track(i, r)
+        return {"v": _r(mid), "db": _db(got), "clamped": abs(got - db) > 0.25}
     elif k == "channel":
         i = _idx(r["i"], 0, channels.channelCount(True) - 1, "channel")
         setter, getter = (

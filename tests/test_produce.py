@@ -199,7 +199,7 @@ def test_midi_export(folder):
 
 
 def amplitude(fake, base):
-    return lambda i: base.get(i, 0.0) * fake.tracks[i]["vol"] / 0.8
+    return lambda i: base.get(i, 0.0) * fake.fader_gain(i)
 
 
 def test_meter_reads_peaks_and_restores_transport(studio):
@@ -271,7 +271,7 @@ def test_balance_keeps_headroom_on_the_master(studio):
 
 def test_balance_leaves_a_good_mix_alone(studio):
     f = studio.fake
-    f.peak_fn = lambda i: {1: 0.4, 0: 0.5}.get(i, 0.0) * f.tracks[i]["vol"] / 0.8
+    f.peak_fn = lambda i: {1: 0.4, 0: 0.5}.get(i, 0.0) * f.fader_gain(i)
     report = mixing.balance(studio.call, {1: -8.0}, seconds=0.01, sleep=lambda _: None)
     assert report["moved_db"] == {} and report["clipping"] == []
 

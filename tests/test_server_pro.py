@@ -137,9 +137,9 @@ async def test_mix_meter_and_balance(studio, monkeypatch):
     assert row[1] == "Kick" and row[2] == -0.9
     base = {1: 0.9, 3: 0.28}
     f.peak_fn = lambda i: (
-        0.3 * sum(base[t] * f.tracks[t]["vol"] / 0.8 for t in base)
+        0.3 * sum(base[t] * f.fader_gain(t) for t in base)
         if i == 0
-        else base.get(i, 0.0) * f.tracks[i]["vol"] / 0.8
+        else base.get(i, 0.0) * f.fader_gain(i)
     )
     out = await run("fl_mix", {"action": "balance", "seconds": 1, "targets": "1=-8,3=-9"})
     assert out["names"]["1"] == "Kick" and abs(out["peaks_db"]["1"] + 8) <= 1.6
@@ -152,9 +152,9 @@ async def test_mix_balance_uses_the_plan_targets(studio, monkeypatch):
     await run("fl_produce", {"genre": "house", "seed": 1, "length": "sketch"})
     base = {1: 0.9, 3: 0.28, 4: 0.12, 2: 0.2}
     f.peak_fn = lambda i: (
-        0.2 * sum(base[t] * f.tracks[t]["vol"] / 0.8 for t in base)
+        0.2 * sum(base[t] * f.fader_gain(t) for t in base)
         if i == 0
-        else base.get(i, 0.0) * f.tracks[i]["vol"] / 0.8
+        else base.get(i, 0.0) * f.fader_gain(i)
     )
     out = await run("fl_mix", {"action": "balance", "seconds": 1})
     assert abs(out["peaks_db"]["1"] + 8) <= 1.6  # kick target
@@ -167,9 +167,9 @@ async def test_mix_balance_without_a_plan_reads_the_channel_names(studio, monkey
     monkeypatch.setattr(mixing.time, "sleep", lambda _: None)
     base = {1: 0.9, 2: 0.6, 3: 0.5, 4: 0.5}  # every track is above its target
     f.peak_fn = lambda i: (
-        0.2 * sum(base[t] * f.tracks[t]["vol"] / 0.8 for t in base)
+        0.2 * sum(base[t] * f.fader_gain(t) for t in base)
         if i == 0
-        else base.get(i, 0.0) * f.tracks[i]["vol"] / 0.8
+        else base.get(i, 0.0) * f.fader_gain(i)
     )
     out = await run("fl_mix", {"action": "balance", "seconds": 1})
     assert out["from"] == "the channel names"
