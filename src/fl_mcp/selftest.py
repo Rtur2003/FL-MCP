@@ -175,35 +175,46 @@ class Run:
         return f"tempo {before} -> {probe} -> {before}"
 
     def rollback(self) -> str:
-        """A checkpoint, then a level and a name change, then back: both must return."""
+        """A checkpoint, then a level, a name and an EQ change, then back: all must return.
+
+        FL's own undo takes back the level alone; the name and the EQ band are the journal's."""
         index = next((r[0] for r in self.ctx.get("mixer", {}).get("rows", []) if r[0] >= 1), 1)
-        read = {"o": "call", "c": [["mixer.getTrackName", index], ["mixer.getTrackVolume", index]]}
+        read = {
+            "o": "call",
+            "c": [
+                ["mixer.getTrackName", index],
+                ["mixer.getTrackVolume", index],
+                ["mixer.getEqGain", index, 1, 1],
+            ],
+        }
         try:
             self.call({"o": "undo", "a": "mark"})
         except Exception as exc:
             if "undo history" in str(exc):
                 raise Skip("this FL Studio does not report its undo history") from None
             raise
-        name, vol = self.call(read)
+        name, vol, eq = self.call(read)
         probe = 0.5 if abs(vol - 0.5) > 0.05 else 0.6
         change = {"volume": probe, "name": "FL MCP test"}
         self.call({"o": "set", "k": "mixer", "i": index, "p": change})
+        self.call({"o": "eq", "i": index, "b": 1, "g": -3.0 if eq > -2.0 else 0.0})
         back = self.call({"o": "undo", "a": "to"})
         now = self.call(read)
         for _ in range(6):  # FL commits a mixer edit on its next tick
-            if now[0] == name and _near(now[1], vol, 0.02):
+            if now[0] == name and _near(now[1], vol, 0.02) and _near(now[2], eq, 0.1):
                 break
             time.sleep(0.05)
             now = self.call(read)
         else:
             self.call({"o": "set", "k": "mixer", "i": index, "p": {"volume": vol, "name": name}})
+            self.call({"o": "eq", "i": index, "b": 1, "g": eq})
             raise RuntimeError(
-                f"rollback left track {index} at {now[1]:.2f} '{now[0]}' (was {vol:.2f} "
-                f"'{name}'); set back by hand"
+                f"rollback left track {index} at {now[1]:.2f} '{now[0]}' with its EQ at "
+                f"{now[2]:.1f} dB (was {vol:.2f} '{name}', {eq:.1f} dB); set back by hand"
             )
         return (
-            f"track {index} level and name changed, then {back['moved']} undo steps and "
-            f"{back['restored']} restored values brought both back"
+            f"track {index} level, name and EQ changed, then {back['moved']} undo steps and "
+            f"{back['restored']} restored values brought all three back"
         )
 
     def feed_mark(self) -> None:
