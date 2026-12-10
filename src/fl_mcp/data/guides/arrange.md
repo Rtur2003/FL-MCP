@@ -1,0 +1,43 @@
+# Turn a loop into a song
+
+A loop is one level of energy. A song is a curve: it withholds, builds, delivers and lets go. Plan the curve first, then decide which layers play in each section.
+
+## The curve
+
+| Section | Bars | Energy | What plays |
+| --- | --- | --- | --- |
+| Intro | 4-8 | 25-40 % | the motif or a filtered pad; no sub, so the drop has contrast |
+| Verse | 8-16 | 55-70 % | kick, snare, bass; few upper-mid layers so a vocal has room |
+| Build | 4-8 | 70-85 % | low end thinned in the last two bars, snare roll, riser |
+| Drop or chorus | 8-16 | 95-100 % | full sub, wide chords, open hats, the hook |
+| Break | 4-8 | 35-50 % | drums out, chords re-voiced, space |
+| Outro | 4-8 | 20-30 % | a layer leaves every two bars; a clean tail |
+
+## Which tool builds it
+
+FL's scripting API cannot place playlist clips in the open project. The arrangement is written into a new project file; the user's file is never touched.
+
+- **A loop saved as a project**: `fl_produce action=arrange template=<loop.flp> length=short` (or `full`) keeps every pattern and melody as it is and lays them out as sections, leaving drums and bass out of the intro, break and outro. A zipped loop package works too.
+- **From a genre**: `fl_produce action=make genre=<g> mood=<m> length=<sketch|short|full> template=auto sounds=auto` plans the sections, writes the patterns and the playlist, and picks a kit.
+- **A plan first**: `fl_produce action=plan genre=<g>` then `action=show plan=<id>` lists sections and patterns; `action=show plan=<id> pattern=<name>` shows the notes. Change what you want, then `action=flp plan=<id> template=<project>`.
+- **Every note under control**: the compose guide and `fl_produce action=score`.
+
+Open the result with `fl_desk macro=open path=<new.flp>` when desktop control is on, or tell the user the path. Before opening, `fl_produce action=inspect template=<new.flp>` shows what the file holds and `action=diff template=<loop.flp> plan=<new.flp>` shows what changed against the loop.
+
+## Transitions
+
+The sample guide covers them: a reversed tail into a section, a tape stop out of one, a stutter on the last beat, a sweep through a build (`fl_audio action=chop`). One transition per boundary is enough.
+
+## Check the curve with numbers
+
+Render, then measure each section:
+
+`fl_audio action=render` and `fl_audio action=arc reference="0:Intro,15:Verse,45:Build,60:Drop,90:Outro"`. The times are seconds: a bar of 4/4 lasts `240 / BPM` seconds, so eight bars at 128 BPM are 15 s.
+
+- The drop should be the loudest section, about 3-6 LU above the intro.
+- `dynamic_span_lu` under 2 means every section sits at one level: take layers out of the quiet sections rather than turning the loud ones up.
+- A verse as loud as the drop leaves the drop nowhere to go.
+
+## Checks before you say it is done
+
+The section list with bar numbers, the path of the new project, the per-section loudness, and what is left for the user (opening the file, automation by ear, the ending).

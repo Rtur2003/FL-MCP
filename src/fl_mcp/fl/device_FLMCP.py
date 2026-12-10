@@ -24,6 +24,10 @@ try:
     from zlib import crc32 as _crc32
 except Exception:
     _crc32 = None
+try:
+    from time import time as _clock
+except Exception:  # without a clock the script cannot tell its own edits from the user's
+    _clock = None
 
 import arrangement
 import channels
@@ -37,7 +41,7 @@ import plugins
 import transport
 import ui
 
-VERSION = 8
+VERSION = 9
 PROTO = 1
 
 _REC_PLUG_MUTE = getattr(midi, "REC_Plug_Mute", 536878848)
@@ -77,6 +81,36 @@ def OnMidiMsg(event):
     except Exception as exc:
         _rx["fid"] = -1
         print("FL MCP error: " + _err(exc))
+
+
+def OnRefresh(flags):
+    try:
+        _feed_flags(int(flags))
+    except Exception:
+        pass
+
+
+def OnDirtyMixerTrack(index):
+    try:
+        _feed_mark("mixer", int(index))
+    except Exception:
+        pass
+
+
+def OnDirtyChannel(index, flag):
+    try:
+        if int(flag) != _CE_SELECT:
+            _feed_mark("channels", int(index))
+    except Exception:
+        pass
+
+
+def OnProjectLoad(status):
+    try:
+        if int(status) == _PL_OK:
+            _project_loaded()
+    except Exception:
+        pass
 
 
 def _on_midi(event):
@@ -319,6 +353,127 @@ def _save_undo(label):
         _journal["saves"] += 1
 
 
+# ---------------------------------------------------------------- change feed
+
+# FL tells a script what was touched (OnRefresh, OnDirtyMixerTrack, OnDirtyChannel). What arrives
+# while the script is not writing was done by hand in FL: a reader asks for it by epoch, so it
+# re-reads only that and never puts back a value the user just changed.
+_OWN_S = 0.6  # FL reports the script's own writes a moment after they are made
+_BURST_S = 0.25  # reports closer together than this are one edit
+_CE_SELECT = getattr(midi, "CE_Select", 4)
+_PL_OK = getattr(midi, "PL_LoadOk", 100)
+_FEED_AREAS = (
+    (
+        getattr(midi, "HW_Dirty_Mixer_Display", 2) | getattr(midi, "HW_Dirty_Mixer_Controls", 4),
+        "mixer",
+    ),
+    (getattr(midi, "HW_Dirty_Patterns", 1024), "patterns"),
+    (getattr(midi, "HW_Dirty_Tracks", 2048), "playlist"),
+    (getattr(midi, "HW_Dirty_Colors", 8192), "colors"),
+    (getattr(midi, "HW_Dirty_Names", 16384), "names"),
+    (
+        getattr(midi, "HW_Dirty_ChannelRackGroup", 32768)
+        | getattr(midi, "HW_ChannelEvent", 65536)
+        | getattr(midi, "HW_Dirty_ChannelRack", 262144),
+        "channels",
+    ),
+)
+_feed = {"e": 0, "own": 0.0, "last": 0.0, "at": {}, "tempo": None, "seen": 0, "n": 0, "mine": 0}
+_feed["lag"] = 0.0  # the longest FL took to report one of the script's own writes
+_READS = ("ping", "status", "summary", "list", "peaks", "probe", "diag", "api", "again", "changes")
+
+
+def _is_read(req):
+    op, a = req.get("o"), req.get("a")
+    if op in _READS:
+        return True
+    if op == "undo":
+        return a in (None, "list", "mark")
+    return op == "param" and a in ("list", "info", "presets", "io", "enum")
+
+
+def _feed_own():
+    """The script is about to write, or just did: what FL reports next is its own doing."""
+    if _clock is not None:
+        _feed["own"] = _clock() + _OWN_S
+    _feed["tempo"] = _tempo()
+
+
+def _feed_mark(area, index=None):
+    if _clock is None:
+        return
+    now = _clock()
+    _feed["n"] += 1
+    if now < _feed["own"]:
+        _feed["mine"] += 1
+        _feed["lag"] = max(_feed["lag"], now - (_feed["own"] - _OWN_S))
+        return
+    if now - _feed["last"] > _BURST_S or not _feed["e"]:
+        _feed["e"] += 1
+    _feed["last"] = now
+    key = area if index is None or index < 0 else "%s:%d" % (area, index)
+    _feed["at"][key] = _feed["e"]
+
+
+def _feed_flags(flags):
+    _feed["seen"] |= flags
+    for mask, area in _FEED_AREAS:
+        if flags & mask:
+            _feed_mark(area)
+
+
+def _feed_tempo():
+    """FL has no event for the tempo: compare it with the one the script last saw or set."""
+    now, was = _tempo(), _feed["tempo"]
+    _feed["tempo"] = now
+    if was is not None and now is not None and abs(now - was) > 0.0005:
+        own, _feed["own"] = _feed["own"], 0.0
+        _feed_mark("tempo")
+        _feed["own"] = own
+
+
+def _project_loaded():
+    """Another project is open: nothing recorded about the last one applies to it."""
+    _journal["rows"] = []
+    _journal["seen"] = None
+    _feed["own"] = 0.0
+    _feed["e"] += 1
+    _feed["at"] = {"project": _feed["e"]}
+    _feed["tempo"] = _tempo()
+    if _clock is not None:
+        _feed["last"] = _clock()
+
+
+def _op_changes(r):
+    """What was changed by hand in FL after epoch `since`: indexes where FL gave them."""
+    _feed_tempo()
+    since = int(r.get("since") or 0)
+    idx = {"mixer": [], "channels": []}
+    areas = []
+    for key, e in _feed["at"].items():
+        if e <= since:
+            continue
+        kind, _, i = key.partition(":")
+        if i:
+            idx[kind].append(int(i))
+        else:
+            areas.append(kind)
+    out = {"e": _feed["e"]}
+    for kind in ("mixer", "channels"):
+        if idx[kind]:
+            out[kind] = sorted(idx[kind])
+        elif kind in areas:
+            out[kind] = "some"
+    rest = sorted(a for a in areas if a not in idx)
+    if rest:
+        out["areas"] = rest
+    if r.get("raw"):  # for the self-test: what FL sent, and how late its echo of a write came
+        out["flags"] = _feed["seen"]
+        out["clock"] = _clock is not None
+        out["reports"] = [_feed["n"], _feed["mine"], round(_feed["lag"] * 1000)]
+    return out
+
+
 # ---------------------------------------------------------------- undo journal
 
 _QUIET = ("ping", "status", "summary", "list", "peaks", "probe", "diag", "api", "undo", "again")
@@ -399,16 +554,22 @@ def _journal_add(label, before, after, old=()):
 
 def _journaled(req):
     """Run a request and note it when it changed the project, so it can be taken back."""
-    if req.get("o") in _QUIET or req.get("a") in ("undo", "redo"):
+    if _is_read(req):
         return _run(req)
-    _journal_sync()  # what was done in FL itself since the last request
-    start = _journal["seen"]
-    _journal["old"] = []
-    _journal["saves"] = 0
+    _feed_own()
     try:
-        return _run(req)
-    finally:  # a request that failed half way still has its first edits to take back
-        _try(_journal_close, req, start)
+        if req.get("o") in _QUIET or req.get("a") in ("undo", "redo"):
+            return _run(req)
+        _journal_sync()  # what was done in FL itself since the last request
+        start = _journal["seen"]
+        _journal["old"] = []
+        _journal["saves"] = 0
+        try:
+            return _run(req)
+        finally:  # a request that failed half way still has its first edits to take back
+            _try(_journal_close, req, start)
+    finally:
+        _feed_own()
 
 
 def _journal_close(req, start):
@@ -951,9 +1112,11 @@ def _op_ping(r):
 
 
 def _op_status(r):
+    _feed_tempo()
     d = _brief()
     d.update(
         {
+            "ce": _feed["e"],
             "fl": _try(ui.getVersion),
             "api": _try(general.getVersion),
             "ver": VERSION,
@@ -2315,4 +2478,5 @@ _OPS = {
     "diag": _op_diag,
     "undo": _op_undo,
     "api": _op_api,
+    "changes": _op_changes,
 }

@@ -1,0 +1,47 @@
+# Edit a real project safely
+
+Someone's unfinished song is open. Every change must be one they can see, check and take back.
+
+## The routine
+
+1. **Read first.** `fl_status include="summary"`, then `fl_list` for what you are about to touch. Never write to an index you have not read in this session.
+2. **Mark the point.** `fl_transport action=checkpoint`.
+3. **Change one thing.** One fader group, one pattern, one plugin.
+4. **Read it back.** The answer of a write holds the values after it; for anything larger, list it again.
+5. **Measure when sound is involved.** `fl_mix action=meter` or a render with `fl_audio`.
+6. **Keep it or take it back.** `fl_transport action=rollback` returns to the checkpoint.
+
+## Taking things back
+
+- `fl_transport action=history`: the edits made through these tools, newest last, each with a number.
+- `fl_transport action=rollback`: back to the last checkpoint. `rollback value=<n>`: back to just before entry `n`.
+- `fl_transport action=redo` after a rollback brings the edits back.
+- Rollback restores what FL's own undo does not: names, colours, mutes, solo, record arm, a channel's mixer track and step grids.
+
+Limits to tell the user about: notes written through the piano roll script are undone by FL's undo, not by the journal; a track that never had a colour comes back in FL's default colour, drawn a shade darker; files written to disk (renders, new projects) stay; FL keeps 100 undo steps, and a rollback is refused rather than guessed when edits made by hand have pushed an entry out.
+
+## Draft mode: nothing changes until it is approved
+
+`fl_transport action=draft value=1` turns it on. From then on every tool call that would change the open project is queued instead, and its answer says `staged`. Reads still work.
+
+- `fl_transport action=draft` with no value lists what is waiting, in order.
+- `fl_transport action=apply` runs the queue under one checkpoint and returns each result.
+- `fl_transport action=discard` drops it.
+- `fl_transport action=draft value=0` turns draft mode off.
+
+The Studio window shows the same queue with Apply and Discard. Use draft mode when the user asks to see changes first, or on a project you were told is finished. Starting the server with `FL_MCP_DRAFT=1` begins in draft mode.
+
+## The user is working too
+
+`fl_status` returns `changed` when something was edited by hand in FL since your last look: mixer tracks and channels by index, and areas such as `tempo`, `patterns` or `playlist`. Read those again before writing to them, and never put back a value the user just changed.
+
+## Things that need the user's say-so
+
+- `fl_transport action=save` and `action=savenew`: they write the user's file.
+- Any dialog that discards, overwrites or deletes. Show the screenshot and ask.
+- `fl_ui action=key` and `fl_call`: they can delete or change things the journal does not see. Say what the call does before making it.
+- Changing the tempo of a project that holds audio clips.
+
+## When something goes wrong
+
+Stop, `fl_transport action=rollback`, read the state again, and tell the user what happened. "No answer from FL Studio": the setup guide. A write that timed out may still have run: read before repeating it.

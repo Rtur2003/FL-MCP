@@ -8,11 +8,14 @@ Control FL Studio from Claude: produce tracks fast, mix and master with measurem
 ```
 
 The plugin starts the `fl-mcp` server through `uvx` (install [uv](https://docs.astral.sh/uv/)
-first) and adds five skills: **setup**, **produce**, **mix**, **plugins** and **automation**,
-plus a `mix-engineer` subagent. They are generated from the guides packaged with the server
-(`src/fl_mcp/data/guides`), which every other MCP client reads as the resources
-`fl://guide/<topic>` and the prompts `make_beat`, `mix_check`, `master`, `fix_connection` and
-`load_plugin`.
+first) and adds 17 skills:
+**setup**, **produce**, **compose**, **sample**, **mix**, **plugins**, **automation**, **drums**, **bass**, **arrange**, **sound**, **vocal**, **reference**, **master**, **deliver**, **review** and **safe**.
+
+It also adds 4 subagents: `mix-engineer`, `producer`, `mastering-engineer` and `project-reviewer`.
+
+The skills are generated from the playbooks packaged with the server
+(`src/fl_mcp/data/guides`). Every other MCP client reads the same text through the tool call
+`fl_api module=guide query=<topic>`, the resources `fl://guide/<topic>` and the server's prompts.
 
 The first start downloads the Python packages (numpy and scipy for the audio tools take a
 minute). Warm the cache once so the client does not time out waiting:

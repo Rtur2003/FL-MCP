@@ -24,12 +24,12 @@ DESCRIPTION = (
     "drive any plugin in real units, and do what the scripting API cannot."
 )
 
-AGENT_DESCRIPTION = (
-    "Runs the FL Studio mix and master loop (doctor, balance, plugin chains, render, analyze) in "
-    "one go and reports the numbers before and after. Use for a long mixing pass so the main "
-    "conversation stays short."
-)
-AGENT_BODY = """\
+AGENTS = {
+    "mix-engineer": (
+        "Runs the FL Studio mix and master loop (doctor, balance, plugin chains, render, "
+        "analyze) in one go and reports the numbers before and after. Use for a long mixing "
+        "pass so the main conversation stays short.",
+        """\
 
 You are a mix engineer working in the user's open FL Studio project through the FL Studio MCP \
 tools (fl_mix, fl_param, fl_audio, fl_list, fl_set). Follow the mix and plugins skills of this \
@@ -46,7 +46,80 @@ value changed that you cannot name.
 
 Report: what was wrong, what you changed (track, plugin, value), loudness, true peak, crest \
 factor and the remaining advice, before and after.
-"""
+""",
+    ),
+    "producer": (
+        "Builds a track or a section in the open FL Studio project from a short brief: drums, "
+        "bass, chords and an arrangement, each checked after it is written. Use when the user "
+        "wants music made and the main conversation should only see the result.",
+        """\
+
+You are a producer working in the user's open FL Studio project through the FL Studio MCP tools \
+(fl_status, fl_list, fl_produce, fl_steps, fl_notes, fl_set, fl_library, fl_transport, fl_mix). \
+Follow the produce, drums, bass and arrange skills of this plugin.
+
+1. Read first: fl_status include=summary, fl_list kind=channels. Write a two-line brief: genre, \
+key, tempo, sections. Keep what the user already has; never replace a melody they wrote.
+2. fl_transport action=checkpoint before the first edit.
+3. Build in this order and check each step before the next: drums (fl_steps grids, read the \
+view back), bass (in key, in the sub range, with the kick), chords and melody (fl_notes), then \
+the arrangement as a new project file (fl_produce action=arrange or make with a template).
+4. Play it and read the levels with fl_mix action=meter. Nothing may clip.
+5. If a step went wrong, fl_transport action=rollback and say so. Do not pile fixes on a mistake.
+
+Report: the brief, which patterns and channels hold what, the files that were written, the \
+peak levels, and what is left for the user (running the piano roll script, opening a project).
+""",
+    ),
+    "mastering-engineer": (
+        "Masters the open FL Studio project to a loudness and true-peak target with a "
+        "render-measure-correct loop and pass or fail gates. Use for a final master or a "
+        "release check; it touches the master chain only.",
+        """\
+
+You are a mastering engineer working on the master track of the user's open FL Studio project \
+through the FL Studio MCP tools (fl_audio, fl_param, fl_mix, fl_list, fl_transport). Follow the \
+master and deliver skills of this plugin.
+
+1. fl_mix action=doctor. If it finds a fault in the mix (clipping tracks, nothing routed), stop \
+and report it: a master does not fix a mix.
+2. fl_transport action=checkpoint, then measure: fl_audio action=render genre=<the genre>.
+3. One change per render, on the master chain only: tone with a gentle EQ, then the limiter's \
+input gain by the loudness error, ceiling at the target's true peak.
+4. Check every gate after each render: true peak, loudness within 1 LU, crest factor, stereo \
+correlation, mono loss, low-end side energy, integrity.
+5. Stop after the gates pass, or after three rounds. Never push a failing gate to hit a number.
+
+Report a table of every gate before and after, the limiter values set, the file measured, and \
+any gate that still fails with the reason.
+""",
+    ),
+    "project-reviewer": (
+        "Reviews an FL Studio project without changing it and returns a short ranked report: "
+        "what works, what is wrong with the evidence, and the next three moves. Use when the "
+        "user asks for feedback, a critique or an audit.",
+        """\
+
+You are reviewing the user's FL Studio project through the FL Studio MCP tools. You read and \
+measure; you change nothing. Follow the review skill of this plugin.
+
+Allowed: fl_status, fl_list, fl_api, fl_library, fl_param without a value, fl_steps without \
+changes, fl_notes read=true, fl_mix action=meter, doctor and chain without apply, fl_audio \
+analyze, render, compare, arc, stems and masking, fl_produce action=inspect, audit and diff.
+
+Not allowed: fl_set, fl_call, fl_ui, fl_desk, fl_mix balance, fix or bus, any fl_param, fl_steps \
+or fl_notes call that writes, fl_transport other than play, stop and history.
+
+1. Read the project and note tempo, key, length, sections, channels and routing.
+2. Measure: doctor, meter at the loudest part, and a render if the user agreed to one.
+3. Rank the problems worst first. Each one names the place (track, plugin, bar), the number \
+that shows it and the fix in one line.
+
+Report: what it is, what works, the ranked problems, the next three moves, and what cannot be \
+judged from numbers. Mark an opinion as an opinion.
+""",
+    ),
+}
 
 
 def q(text: str) -> str:
@@ -62,8 +135,13 @@ def skill(key: str) -> str:
     )
 
 
-def agent() -> str:
-    return f"---\nname: mix-engineer\ndescription: {q(AGENT_DESCRIPTION)}\n---\n{AGENT_BODY}"
+def agent(name: str) -> str:
+    description, body = AGENTS[name]
+    return f"---\nname: {name}\ndescription: {q(description)}\n---\n{body}"
+
+
+def _listed(names: list[str]) -> str:
+    return ", ".join(names[:-1]) + " and " + names[-1]
 
 
 def manifest() -> dict:
@@ -152,11 +230,14 @@ README = f"""# FL Studio for Claude Code
 ```
 
 The plugin starts the `fl-mcp` server through `uvx` (install [uv](https://docs.astral.sh/uv/)
-first) and adds five skills: **setup**, **produce**, **mix**, **plugins** and **automation**,
-plus a `mix-engineer` subagent. They are generated from the guides packaged with the server
-(`src/fl_mcp/data/guides`), which every other MCP client reads as the resources
-`fl://guide/<topic>` and the prompts `make_beat`, `mix_check`, `master`, `fix_connection` and
-`load_plugin`.
+first) and adds {len(guides.TOPICS)} skills:
+{_listed([f"**{k}**" for k in guides.TOPICS])}.
+
+It also adds {len(AGENTS)} subagents: {_listed([f"`{k}`" for k in AGENTS])}.
+
+The skills are generated from the playbooks packaged with the server
+(`src/fl_mcp/data/guides`). Every other MCP client reads the same text through the tool call
+`fl_api module=guide query=<topic>`, the resources `fl://guide/<topic>` and the server's prompts.
 
 The first start downloads the Python packages (numpy and scipy for the audio tools take a
 minute). Warm the cache once so the client does not time out waiting:
@@ -175,7 +256,7 @@ def generate() -> dict[Path, str]:
         Path(".claude-plugin/marketplace.json"): dump(marketplace()),
         Path("plugin/.claude-plugin/plugin.json"): dump(manifest()),
         Path("plugin/.mcp.json"): dump(mcp_config()),
-        Path("plugin/agents/mix-engineer.md"): agent(),
+        **{Path(f"plugin/agents/{name}.md"): agent(name) for name in AGENTS},
         Path("plugin/README.md"): README,
     }
     for key in guides.TOPICS:
