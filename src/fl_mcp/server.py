@@ -943,7 +943,7 @@ async def fl_audio(
         def measure() -> dict[str, Any]:
             target_file = data_dir() / "exports" / f"master-{time.time_ns()}.wav"
             made_file = desk.get().export(target_file, "wav")
-            return audio.report(made_file["audio"], goal, ceiling)
+            return audio.report(made_file["audio"], aim, ceiling)
 
         aim = goal if goal is not None else audio.STREAMING_LUFS
         return _out(await _thread(mastering.run, bridge.call, measure, aim, ceiling))

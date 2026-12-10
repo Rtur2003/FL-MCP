@@ -324,6 +324,7 @@ def test_cuts_that_cannot_be_heard_again_are_still_named(band, monkeypatch):
     (cut,) = out["cuts"]
     assert cut["track"] == 5 and "measured_db" not in cut and "left" not in out
     assert out["not_measured"] == "the output device went away"
+    assert "rows are the tracks before the cuts" in out["note"]
     assert out["note"].endswith("fl_transport action=rollback takes them back")
     assert band.fake.mixer_getEqGain(5, 1, 1) == pytest.approx(cut["gain_db"], abs=0.06)
     assert not any(band.fake.tracks[t]["mute"] for t in (1, 2, 3, 5, 10))
@@ -342,6 +343,60 @@ def test_cuts_that_cannot_be_heard_again_are_still_named(band, monkeypatch):
     assert str(err.value).endswith(
         "EQ cuts were made on tracks 5: fl_transport action=rollback takes them back"
     )
+
+
+def test_a_second_pass_that_stops_half_way_leaves_rows_of_one_moment(band, monkeypatch):
+    """Two cuts, the second track cannot be heard again: no row may show a track after its cut."""
+    plain = listen.apart(band.call, [2, 5, 3], record=band.defaults["record"], sleep=lambda s: None)
+    takes = []
+
+    def record(seconds, device=None):
+        takes.append(seconds)
+        if len(takes) == 5:  # three tracks heard, one heard again, then the device goes
+            raise RuntimeError("the output device went away")
+        return band.defaults["record"](seconds)
+
+    monkeypatch.setattr(
+        listen,
+        "plan_cuts",
+        lambda hits, levels, held=None: (
+            [
+                {"track": t, "band": "mid", "eq": "peak 1000 Hz", "gain_db": -3.0, "eq_band": 1}
+                for t in (2, 5)
+            ],
+            [],
+        ),
+    )
+    hit = {
+        "tracks": [2, 5],
+        "band": "mid",
+        "hz": [500, 2000],
+        "gap_db": 0.0,
+        "score": 1.0,
+        "cut": 2,
+    }
+    monkeypatch.setattr(listen, "collisions", lambda levels, top=8, together=None: [hit])
+    out = listen.apart(band.call, [2, 5, 3], cut=True, record=record, sleep=lambda s: None)
+    assert [c["track"] for c in out["cuts"]] == [2, 5] and "not_measured" in out
+    assert out["rows"] == plain["rows"]
+
+
+def test_cuts_are_named_when_fl_does_not_confirm_them(band, monkeypatch):
+    monkeypatch.setitem(HZ, 5, 1200.0)
+    band.level[5] = 0.1
+
+    def send(call, ops, label):
+        raise RuntimeError("no answer from FL")
+
+    monkeypatch.setattr(listen, "send", send)
+    with pytest.raises(listen.ListenError) as failed:
+        listen.apart(
+            band.call, [2, 5], cut=True, record=band.defaults["record"], sleep=lambda s: None
+        )
+    text = str(failed.value)
+    assert "tracks 5 were sent but FL did not confirm them (no answer from FL)" in text
+    assert "fl_transport action=rollback" in text
+    assert not any(band.fake.tracks[t]["mute"] for t in (1, 2, 3, 5, 10))
 
 
 def test_a_track_that_cannot_be_cut_in_one_band_is_cut_in_its_next():
