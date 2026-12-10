@@ -111,6 +111,66 @@ async def test_apply_stops_at_the_first_failure_and_keeps_the_rest(wired):
     assert [e["n"] for e in draft.pending()] == [2, 3]
 
 
+async def test_a_second_apply_is_refused_while_one_runs(wired):
+    """Two clients share the queue: the same staged call must not reach FL twice."""
+    draft.set_on(True)
+    await run("fl_transport", {"action": "tempo", "value": 150})
+    draft.claim()  # another client is in the middle of applying
+    text = await run("fl_transport", {"action": "apply"}, expect_error=True)
+    assert "another client started applying" in text and wired.fake.bpm != 150.0
+    assert len(draft.pending()) == 1
+    draft.release([])
+    assert (await run("fl_transport", {"action": "apply"}))["applied"] == 1
+    assert wired.fake.bpm == 150.0 and draft.pending() == []
+
+
+async def test_a_claim_left_by_a_crash_ends_on_discard_or_with_time(wired, monkeypatch):
+    draft.set_on(True)
+    await run("fl_transport", {"action": "tempo", "value": 150})
+    draft.claim()
+    with pytest.raises(draft.Busy):
+        draft.claim()
+    real = draft.time.time
+    monkeypatch.setattr(draft.time, "time", lambda: real() + draft.CLAIM_S + 1)
+    assert len(draft.claim()) == 1  # the old claim is too old to be alive
+    monkeypatch.setattr(draft.time, "time", real)
+    assert await run("fl_transport", {"action": "discard"}) == {"discarded": 1, "draft": True}
+    assert draft.claim() == []
+
+
+async def test_apply_reports_a_call_that_fails_in_an_unexpected_way(wired, monkeypatch):
+    draft.set_on(True)
+    await run("fl_set", {"kind": "mixer", "index": 3, "name": "Bus"})
+    await run("fl_transport", {"action": "tempo", "value": 150})
+
+    async def broken(**_):
+        raise OSError("disk went away")
+
+    monkeypatch.setitem(server.__dict__, "fl_set", broken)
+    done = await run("fl_transport", {"action": "apply"})
+    assert done["applied"] == 0 and done["failed"]["error"] == "disk went away"
+    assert [e["n"] for e in draft.pending()] == [1, 2]
+    assert len(draft.claim()) == 2  # the failed apply gave its claim back
+
+
+def test_processes_that_stage_at_once_lose_nothing(tmp_path):
+    """The queue is one file for every server process and the Studio window."""
+    import os
+    import subprocess
+    import sys
+
+    code = (
+        "from fl_mcp import draft\n"
+        "for k in range(25):\n"
+        "    draft.add('fl_set', {'kind': 'mixer', 'index': k}, 'edit')\n"
+    )
+    env = {**os.environ, "FL_MCP_DIR": str(tmp_path)}
+    procs = [subprocess.Popen([sys.executable, "-c", code], env=env) for _ in range(4)]
+    assert [p.wait(timeout=60) for p in procs] == [0, 0, 0, 0]
+    queue = json.loads((tmp_path / "draft.json").read_text(encoding="utf-8"))["queue"]
+    assert sorted(e["n"] for e in queue) == list(range(1, 101))
+
+
 async def test_discard_drops_the_queue_and_history_shows_it(wired):
     draft.set_on(True)
     await run("fl_set", {"kind": "mixer", "index": 3, "name": "Bus"})

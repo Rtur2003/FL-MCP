@@ -1665,10 +1665,13 @@ def _brief_result(res: Any) -> Any:
 async def _apply_staged() -> dict[str, Any]:
     """Run the staged tool calls in order under one checkpoint. Stops at the first failure and
     leaves that call and the ones after it staged."""
-    queue = draft.pending()
-    if not queue:
+    if not draft.pending():
         raise ToolError("nothing is staged")
     _require_writable("apply staged edits", stage=False)
+    try:
+        queue = draft.claim()
+    except draft.Busy as exc:
+        raise ToolError(str(exc)) from None
     done: list[dict[str, Any]] = []
     failed: dict[str, Any] | None = None
     token = _APPLYING.set(True)
@@ -1686,14 +1689,13 @@ async def _apply_staged() -> dict[str, Any]:
                 if name not in _STAGEABLE:
                     raise ToolError(f"'{name}' cannot be staged")
                 res = await globals()[name](**(entry.get("args") or {}))
-            except (ToolError, TypeError) as exc:
-                failed = {"n": entry.get("n"), "call": call, "error": str(exc)}
+            except Exception as exc:  # whatever stops a call, the rest must stay staged
+                failed = {"n": entry.get("n"), "call": call, "error": str(exc) or repr(exc)}
                 break
             done.append({"n": entry.get("n"), "call": call, "result": _brief_result(res)})
     finally:
         _APPLYING.reset(token)
-        if done:
-            draft.drop([d["n"] for d in done])
+        draft.release([d["n"] for d in done])
     out: dict[str, Any] = {
         "applied": len(done),
         "results": done,
