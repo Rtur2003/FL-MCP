@@ -338,15 +338,85 @@ def advise(
     return tips
 
 
+# what to do about a band: when the mix has more of it than the reference, when it has less
+_TONE_MOVES = {
+    "sub": (
+        "turn the 808 or the kick's tail down, or high-pass what is not bass",
+        "raise the bass or the kick, or lengthen the 808",
+    ),
+    "bass": (
+        "cut 80 to 200 Hz on the bass, or high-pass pads and keys higher",
+        "raise the bass, or lift 100 Hz on it",
+    ),
+    "low_mid": (
+        "cut 250 to 500 Hz on pads, keys and guitars",
+        "take back a mud cut, or lift 300 Hz on the keys",
+    ),
+    "mid": (
+        "cut 500 Hz to 2 kHz on what sits behind the lead",
+        "raise the lead, or lift 1 kHz on it",
+    ),
+    "high_mid": (
+        "cut 2 to 5 kHz on what is harsh, or de-ess the vocal",
+        "lift 2 to 5 kHz on the lead, or cut what masks it there",
+    ),
+    "high": (
+        "close the hats, or shelf down above 6 kHz on the drum bus",
+        "open the hats, or shelf up above 6 kHz on the drum bus",
+    ),
+    "air": (
+        "shelf down above 10 kHz on the drum bus or the master",
+        "shelf up above 10 kHz on the drum bus",
+    ),
+}
+
+
+def _moves(
+    tonal: list[dict[str, Any]], loud: float | None, width: float | None, crest: float
+) -> list[dict[str, Any]]:
+    """The differences as things to do, in the order to do them: tone, width, dynamics and
+    loudness last, because a louder mix sounds brighter and fuller whatever its tone."""
+    out: list[dict[str, Any]] = []
+    for m in sorted(tonal, key=lambda m: -abs(m["delta_db"]))[:3]:
+        more, less = _TONE_MOVES[m["band"]]
+        out.append(
+            {"about": m["band"], "diff": m["delta_db"], "do": more if m["delta_db"] > 0 else less}
+        )
+    if width is not None and abs(width) >= 2.0:
+        do = (
+            "bring kick, snare, bass and lead back to the centre"
+            if width > 0
+            else "widen pads and effects above 200 Hz, never the low end"
+        )
+        out.append({"about": "width", "diff": width, "do": do})
+    if abs(crest) >= 2.0:
+        do = (
+            "glue it: 1.5 to 2.5 dB of bus compression, or more limiter input"
+            if crest > 0
+            else "less limiting or compression on the master chain"
+        )
+        out.append({"about": "crest", "diff": crest, "do": do})
+    if loud is not None and abs(loud) >= 1.0:
+        way = "lower" if loud > 0 else "raise"
+        out.append(
+            {
+                "about": "loudness",
+                "diff": loud,
+                "do": f"{way} the master limiter's input by about {abs(loud)} dB, last of all",
+            }
+        )
+    return out
+
+
 def compare(path: str | Path, reference: str | Path) -> dict[str, Any]:
     """The mix against a reference track: loudness, dynamics, width and tonal balance."""
     a, b = report(path), report(reference)
-    moves = []
+    tonal = []
     for band, _, _ in BANDS:
         delta = round(a["bands_db"][band] - b["bands_db"][band], 1)
         if abs(delta) >= 1.5:
             more = "more" if delta > 0 else "less"
-            moves.append(
+            tonal.append(
                 {
                     "band": band,
                     "delta_db": delta,
@@ -354,16 +424,23 @@ def compare(path: str | Path, reference: str | Path) -> dict[str, Any]:
                     f"{'cut' if delta > 0 else 'lift'} it by about {min(abs(delta), 4.0):.1f} dB",
                 }
             )
+    loud = (
+        None if a["lufs_i"] is None or b["lufs_i"] is None else round(a["lufs_i"] - b["lufs_i"], 1)
+    )
+    width = (
+        None
+        if not a["stereo"] or not b["stereo"]
+        else round(a["stereo"]["side_db"] - b["stereo"]["side_db"], 1)
+    )
+    crest = round(a["crest_db"] - b["crest_db"], 1)
     return {
         "mix": {k: a[k] for k in ("lufs_i", "true_peak_db", "crest_db")},
         "reference": {k: b[k] for k in ("lufs_i", "true_peak_db", "crest_db")},
-        "loudness_diff_lu": None
-        if a["lufs_i"] is None or b["lufs_i"] is None
-        else round(a["lufs_i"] - b["lufs_i"], 1),
-        "width_diff_db": None
-        if not a["stereo"] or not b["stereo"]
-        else round(a["stereo"]["side_db"] - b["stereo"]["side_db"], 1),
-        "tonal": moves,
+        "loudness_diff_lu": loud,
+        "width_diff_db": width,
+        "crest_diff_db": crest,
+        "tonal": tonal,
+        "moves": _moves(tonal, loud, width, crest),
     }
 
 

@@ -172,6 +172,38 @@ def test_comparing_with_a_reference_points_at_the_bands_that_differ(tmp_path):
     assert any("lift it" in m["advice"] for m in out["tonal"])
     assert any("cut it" in m["advice"] for m in out["tonal"])
     assert out["loudness_diff_lu"] is not None and abs(out["width_diff_db"]) < 1
+    # the differences come back as things to do, the largest tonal ones first
+    moves = {m["about"]: m for m in out["moves"]}
+    assert len([m for m in out["moves"] if m["about"] in bands]) == 3
+    assert out["moves"][0]["diff"] == max(bands.values(), key=abs)
+    assert moves["air"]["do"] == "shelf up above 10 kHz on the drum bus"
+    assert "width" not in moves and out["crest_diff_db"] == pytest.approx(0, abs=2)
+
+
+def test_a_reference_that_is_louder_wider_and_more_squashed_gives_three_more_moves(tmp_path):
+    rng = np.random.default_rng(8)
+    n = FS * 10
+    mid, side = rng.standard_normal(n), rng.standard_normal(n)
+    beat = 1.0 + 6.0 * (np.arange(n) % (FS // 2) < FS // 40)  # a hit every half second
+    mix = np.stack([mid * beat, mid * beat], axis=1) * 0.01  # mono, dynamic and quiet
+    ref = np.stack([mid + 0.6 * side, mid - 0.6 * side], axis=1) * 0.1  # wide, even and loud
+    out = audio.compare(
+        wav(tmp_path, mix.astype("float32"), "mix.wav"),
+        wav(tmp_path, ref.astype("float32"), "ref.wav"),
+    )
+    about = [m["about"] for m in out["moves"]]
+    assert about[-3:] == ["width", "crest", "loudness"]  # loudness last
+    moves = {m["about"]: m for m in out["moves"]}
+    assert moves["width"]["diff"] < -2 and "widen pads" in moves["width"]["do"]
+    assert moves["crest"]["diff"] > 2 and "bus compression" in moves["crest"]["do"]
+    quieter = abs(out["loudness_diff_lu"])
+    assert moves["loudness"]["do"] == (
+        f"raise the master limiter's input by about {quieter} dB, last of all"
+    )
+    assert out["tonal"] == [] or all(m["about"] != "loudness" for m in out["moves"][:-1])
+
+    same = audio.compare(tmp_path / "ref.wav", tmp_path / "ref.wav")
+    assert same["moves"] == [] and same["tonal"] == [] and same["loudness_diff_lu"] == 0
 
 
 def test_unreadable_audio_is_explained(tmp_path):
