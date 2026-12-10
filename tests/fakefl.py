@@ -147,6 +147,7 @@ class FakeFL:
         self.selection_range = None
         self.clipboard_range = None
         self.pastes = []
+        self.hist = None  # undo history is off until a test calls enable_history()
 
     @staticmethod
     def _chan(name, kind, plugin=""):
@@ -182,6 +183,59 @@ class FakeFL:
             "slots": {},
             "slots_enabled": True,
         }
+
+    # ---- undo history, as FL keeps it: levels come back, names and colours do not
+
+    def enable_history(self, cap=100):
+        # top is FL's ring index (getUndoHistoryPos): 1..cap-1, one step for every entry added
+        self.hist = {"snaps": [self._levels()], "back": 0, "cap": cap, "top": 0}
+
+    def _levels(self):
+        return [(t["vol"], t["pan"]) for t in self.tracks]
+
+    def _hist(self):
+        if self.hist is None:
+            raise RuntimeError("this fake has no undo history")
+        return self.hist
+
+    def _hist_pos(self):
+        h = self._hist()
+        return len(h["snaps"]) - 1 - h["back"]
+
+    def _hist_push(self):
+        if self.hist is not None:
+            h = self.hist
+            ring = max(1, h["cap"] - 1)
+            h["top"] = (h["top"] - h["back"]) % ring + 1
+            del h["snaps"][self._hist_pos() + 1 :]
+            h["snaps"].append(self._levels())
+            if len(h["snaps"]) - 1 > h["cap"]:  # a full history drops its oldest entry
+                del h["snaps"][0]
+            h["back"] = 0
+
+    def _hist_step(self, by):
+        h = self._hist()
+        if not 0 <= h["back"] + by <= len(h["snaps"]) - 1:
+            return 0
+        h["back"] += by
+        for t, (vol, pan) in zip(self.tracks, h["snaps"][self._hist_pos()], strict=True):
+            t["vol"], t["pan"] = vol, pan
+        return 1
+
+    def general_getUndoHistoryCount(self):
+        return len(self._hist()["snaps"]) - 1
+
+    def general_getUndoHistoryLast(self):
+        return self._hist()["back"]
+
+    def general_getUndoHistoryPos(self):
+        return self._hist()["top"]
+
+    def general_undoUp(self):
+        return self._hist_step(1)
+
+    def general_undoDown(self):
+        return self._hist_step(-1)
 
     def add_master_limiter(self, gain=0.5, ceiling=0.9, name="Fruity Limiter"):
         """A limiter in master slot 9 whose Gain and Ceiling show dB (-60..0)."""
@@ -556,7 +610,7 @@ class FakeFL:
         self.cur_track = trackNumber
 
     def mixer_getTrackName(self, index):
-        return self.tracks[index]["name"]
+        return self.tracks[index]["name"] or f"Insert {index}"  # FL labels an unnamed track
 
     def mixer_setTrackName(self, index, name):
         self.tracks[index]["name"] = name
@@ -564,18 +618,23 @@ class FakeFL:
     def mixer_setTrackColor(self, index, color):
         self.tracks[index]["color"] = color
 
+    def mixer_getTrackColor(self, index):
+        return self.tracks[index]["color"]
+
     def mixer_getTrackVolume(self, index, mode):
         v = self.tracks[index]["vol"]
         return (20 * math.log10(v / 0.8) if v > 0 else -120.0) if mode == 1 else v
 
     def mixer_setTrackVolume(self, index, volume, pickupMode):
         self.tracks[index]["vol"] = volume
+        self._hist_push()
 
     def mixer_getTrackPan(self, index):
         return self.tracks[index]["pan"]
 
     def mixer_setTrackPan(self, index, pan, pickupMode):
         self.tracks[index]["pan"] = pan
+        self._hist_push()
 
     def mixer_getTrackStereoSep(self, index):
         return self.tracks[index]["sep"]
@@ -811,6 +870,7 @@ class FakeFL:
 
     def general_saveUndo(self, undoName, flags, update):
         self.undo_points.append((undoName, flags))
+        self._hist_push()
 
     def mixer_getTrackPeaks(self, index, mode):
         assert mode == 2
@@ -946,6 +1006,8 @@ def event(cc, value, channel=REQ_CH):
 
 class LoopbackBridge(Bridge):
     """Real Bridge logic, with the MIDI hop replaced by direct calls into the FL script."""
+
+    echo_gap = False
 
     def __init__(self, script, fake, timeout=0.3):
         super().__init__(port="loop", timeout=timeout)

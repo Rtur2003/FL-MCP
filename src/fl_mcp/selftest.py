@@ -59,9 +59,14 @@ class Run:
         rows = self.ctx.get("mixer", {}).get("rows", [])
         track = next((r[0] for r in rows if r[0] >= 1), 1)
         before = len(uiload.inventory(self.call))
+        try:  # a load is several undo entries: mark the place to come back to
+            self.call({"o": "undo", "a": "mark"})
+            marked = True
+        except Exception:
+            marked = False
         got = uiload.load(self.call, name, track)
         where = got["loaded"][0]
-        self.call({"o": "tr", "a": "undo"})
+        self.call({"o": "undo", "a": "to"} if marked else {"o": "tr", "a": "undo"})
         if len(uiload.inventory(self.call)) > before:
             try:
                 self.call({"o": "call", "c": [["general.undoUp"]]})
@@ -82,7 +87,8 @@ class Run:
                 f"the script in FL is v{info.get('ver')} but this server needs v{SCRIPT_VERSION}: "
                 "run `fl-mcp install`, then restart FL Studio"
             )
-        return f"FL {info.get('fl')} (API {info.get('api')}), script v{info['ver']}"
+        how = "long payloads as files" if info.get("box") else "MIDI only"
+        return f"FL {info.get('fl')} (API {info.get('api')}), script v{info['ver']}, {how}"
 
     def status(self) -> str:
         s = self.call({"o": "status"})
@@ -153,6 +159,38 @@ class Run:
         finally:
             self.call({"o": "tr", "a": "tempo", "v": before})
         return f"tempo {before} -> {probe} -> {before}"
+
+    def rollback(self) -> str:
+        """A checkpoint, then a level and a name change, then back: both must return."""
+        index = next((r[0] for r in self.ctx.get("mixer", {}).get("rows", []) if r[0] >= 1), 1)
+        read = {"o": "call", "c": [["mixer.getTrackName", index], ["mixer.getTrackVolume", index]]}
+        try:
+            self.call({"o": "undo", "a": "mark"})
+        except Exception as exc:
+            if "undo history" in str(exc):
+                raise Skip("this FL Studio does not report its undo history") from None
+            raise
+        name, vol = self.call(read)
+        probe = 0.5 if abs(vol - 0.5) > 0.05 else 0.6
+        change = {"volume": probe, "name": "FL MCP test"}
+        self.call({"o": "set", "k": "mixer", "i": index, "p": change})
+        back = self.call({"o": "undo", "a": "to"})
+        now = self.call(read)
+        for _ in range(6):  # FL commits a mixer edit on its next tick
+            if now[0] == name and _near(now[1], vol, 0.02):
+                break
+            time.sleep(0.05)
+            now = self.call(read)
+        else:
+            self.call({"o": "set", "k": "mixer", "i": index, "p": {"volume": vol, "name": name}})
+            raise RuntimeError(
+                f"rollback left track {index} at {now[1]:.2f} '{now[0]}' (was {vol:.2f} "
+                f"'{name}'); set back by hand"
+            )
+        return (
+            f"track {index} level and name changed, then {back['moved']} undo steps and "
+            f"{back['restored']} restored values brought both back"
+        )
 
     def plugin_params(self) -> str:
         out = self.ctx["plugins"]
@@ -271,7 +309,15 @@ def run(call: Call, deep: str | None = None) -> dict[str, Any]:
     the project for a moment, so it is opt-in)."""
     t = Run(call)
     if not t.check("link", t.link):
-        for name in ("status", "features", "lists", "mixer write", "tempo write", "plugin params"):
+        for name in (
+            "status",
+            "features",
+            "lists",
+            "mixer write",
+            "tempo write",
+            "rollback",
+            "plugin params",
+        ):
             t.results.append({"check": name, "status": SKIP, "detail": "no link to FL", "ms": 0})
     else:
         t.check("status", t.status)
@@ -279,6 +325,7 @@ def run(call: Call, deep: str | None = None) -> dict[str, Any]:
         t.check("lists", t.lists)
         t.check("mixer write", t.mixer_write if "mixer" in t.ctx else _skip("lists failed"))
         t.check("tempo write", t.tempo_write)
+        t.check("rollback", t.rollback)
         t.check("plugin params", t.plugin_params if "plugins" in t.ctx else _skip("lists failed"))
         t.check("plugin real units", t.plugin_units)
         t.check("plugin presets", t.presets)

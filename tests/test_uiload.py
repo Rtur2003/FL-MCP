@@ -145,7 +145,7 @@ def test_a_menu_that_loads_nothing_is_closed_and_reported(fl):
     assert not fl.fake.in_popup and closed
 
 
-def test_menu_keys_go_to_the_menu_window_and_only_return_or_escape(monkeypatch):
+def test_menu_keys_go_to_the_menu_window_and_only_home_return_or_escape(monkeypatch):
     from fl_mcp import popupkeys
 
     posted = []
@@ -153,16 +153,22 @@ def test_menu_keys_go_to_the_menu_window_and_only_return_or_escape(monkeypatch):
     class User32:
         def FindWindowW(self, cls, title):  # noqa: N802
             assert cls == popupkeys.CLASS
-            return 0 if len(posted) >= 2 else 77
+            return 0 if len(posted) >= 4 else 77
 
         def PostMessageW(self, hwnd, msg, wparam, lparam):  # noqa: N802
             posted.append((hwnd, msg, wparam))
 
     monkeypatch.setattr(popupkeys, "_user32", lambda: User32())
-    monkeypatch.setattr(popupkeys, "window", lambda: 0 if len(posted) >= 2 else 77)
+    monkeypatch.setattr(popupkeys, "window", lambda: 0 if len(posted) >= 4 else 77)
     assert popupkeys.confirm() is True
-    assert posted == [(77, popupkeys.WM_KEYDOWN, 0x0D), (77, popupkeys.WM_KEYUP, 0x0D)]
-    assert {w for _, _, w in posted} == {popupkeys.VK_RETURN}  # no arrow key, ever
+    # Home first: FL 2025 opens the menu with nothing highlighted and Return alone picks nothing
+    assert [(m, w) for _, m, w in posted] == [
+        (popupkeys.WM_KEYDOWN, popupkeys.VK_HOME),
+        (popupkeys.WM_KEYUP, popupkeys.VK_HOME),
+        (popupkeys.WM_KEYDOWN, popupkeys.VK_RETURN),
+        (popupkeys.WM_KEYUP, popupkeys.VK_RETURN),
+    ]
+    assert {h for h, _, _ in posted} == {77}  # no arrow key, ever: it could leave Item 1
 
 
 def test_without_a_menu_window_nothing_is_sent(monkeypatch):
@@ -202,6 +208,7 @@ def test_popup_confirm_and_dismiss_avoid_cursor_stealing_by_default(monkeypatch)
     monkeypatch.setattr(popupkeys, "_user32", lambda: User32())
     monkeypatch.setattr(popupkeys, "window", lambda: 88 if open_menu[0] else 0)
     monkeypatch.setattr(popupkeys.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(popupkeys, "LOAD_WAIT", 0.02)
     assert popupkeys.confirm() is True
     assert any(m == popupkeys.WM_LBUTTONDOWN for _, m, _, _ in posted)
     assert any(m == popupkeys.WM_LBUTTONUP for _, m, _, _ in posted)
@@ -218,6 +225,38 @@ def test_popup_confirm_and_dismiss_avoid_cursor_stealing_by_default(monkeypatch)
     monkeypatch.setattr(popupkeys, "_user32", lambda: DismissU32())
     assert popupkeys.dismiss() is True
     assert (88, popupkeys.WM_CANCELMODE, 0, 0) in posted
+
+
+def test_a_menu_fl_is_still_loading_from_is_not_clicked_a_second_time(monkeypatch):
+    from fl_mcp import popupkeys
+
+    posted, polls, looks = [], [0], [0]
+
+    class User32:
+        def PostMessageW(self, hwnd, msg, wparam, lparam):  # noqa: N802
+            posted.append(msg)
+
+        def SendMessageTimeoutW(self, hwnd, msg, wparam, lparam, flags, ms, out):  # noqa: N802
+            polls[0] += 1
+            return 0  # FL does not answer: it took Return and is loading the plugin
+
+    def window():  # the menu stays long past LOAD_WAIT, then goes when the plugin is ready
+        looks[0] += 1
+        return 0 if looks[0] > 400 else 88
+
+    monkeypatch.setattr(popupkeys, "_user32", lambda: User32())
+    clock = [0.0]
+
+    def monotonic():
+        clock[0] += 0.05
+        return clock[0]
+
+    monkeypatch.setattr(popupkeys, "window", window)
+    monkeypatch.setattr(popupkeys.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(popupkeys.time, "monotonic", monotonic)
+    assert popupkeys.confirm() is True
+    assert clock[0] > popupkeys.LOAD_WAIT * 2  # it waited well past the usual time
+    assert polls[0] >= 1 and popupkeys.WM_LBUTTONDOWN not in posted
 
 
 def test_popup_cursor_fallback_restores_original_cursor(monkeypatch):

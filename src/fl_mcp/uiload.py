@@ -119,7 +119,9 @@ def _call_popup(fn: Callable[..., bool], allow_cursor: bool) -> bool:
 
 
 ATTEMPTS = 6  # several browser items can share a name (the plugin, its preset folder...)
-CHUNKS = 10  # the browser is walked in pieces of `steps` items, this many at most
+# The browser is walked in pieces of `steps` items, this many at most. FL takes about 60 ms an
+# item (measured on FL Studio 25.2.5), so a piece has to stay well inside the bridge's timeout.
+CHUNKS = 27
 
 
 def inventory(call: Call) -> list[list[Any]]:
@@ -199,7 +201,7 @@ def load(
     call: Call,
     name: str,
     track: int | None = None,
-    steps: int = 80,
+    steps: int = 30,
     confirm: Callable[[], bool] | None = None,
     dismiss: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:

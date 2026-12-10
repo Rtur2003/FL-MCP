@@ -4,6 +4,8 @@ from types import SimpleNamespace
 import pytest
 
 os.environ.setdefault("FL_MCP_DESKTOP", "0")
+# the FL script would otherwise exchange files in the source tree it is loaded from
+os.environ.setdefault("FL_MCP_BOX", "0")
 
 from tests.fakefl import FakeFL, LoopbackBridge, load_script  # noqa: E402
 

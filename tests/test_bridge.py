@@ -86,7 +86,7 @@ def test_fl_side_errors_become_flerrors(fl):
 def test_oversized_request_is_rejected_locally(fl):
     with pytest.raises(FLError, match="request too large"):
         fl.call({"o": "call", "c": [["mixer.getTrackName", 1]] * 1000})
-    assert fl.bridge.sent == 0
+    assert fl.bridge.sent == 1  # the handshake, which says whether files can carry it instead
 
 
 def test_concurrent_callers_are_serialised(fl):
@@ -265,23 +265,23 @@ def test_invalid_timeout_does_not_crash_startup(monkeypatch):
     assert Bridge().timeout == 2.5
 
 
-def test_rx_frames_match_cc_stream_and_large_rx_triggers_cooldown(fl, tmp_path, monkeypatch):
+def test_every_answer_starts_an_echo_pause_that_grows_with_its_length(fl, tmp_path, monkeypatch):
     from fl_mcp import telemetry
 
     monkeypatch.setenv("FL_MCP_DIR", str(tmp_path))
-    fl.call({"o": "status"})
+    fl.bridge.echo_gap = True
+    slept: list[float] = []
+    monkeypatch.setattr(b.time, "sleep", slept.append)
+    fl.call({"o": "ping"})  # the handshake's answer already makes this call wait
+    assert fl.bridge._cooldown_until > 0  # FL hears its own answer again: the next call waits
     events = telemetry.read_traffic(limit=10)["events"]
     assert events[-1]["rx_frames"] == events[-1]["rx_bytes"] + 3
-    assert fl.bridge._cooldown_until == 0.0
 
     fl.fake.pats = {
         i: {"name": f"Pattern_{i:02d}_LongName", "color": 0, "len": 16} for i in range(1, 30)
     }
     fl.call({"o": "list", "k": "patterns", "s": 1, "n": 50, "a": 1})
-    assert fl.bridge._cooldown_until > 0
-
-    slept: list[float] = []
-    monkeypatch.setattr(b.time, "sleep", slept.append)
     assert fl.call({"o": "status"})["bpm"] == 140.0
-    assert len(slept) == 1 and 0 < slept[0] <= 0.06
-    assert fl.bridge._cooldown_until == 0.0
+    assert (
+        len(slept) >= 2 and 0 < slept[0] < slept[-1] <= b.ECHO_GAP_MAX
+    )  # the long list waits longest

@@ -54,7 +54,9 @@ INSTRUCTIONS = (
     "exports a MIDI file with everything (and a ready .flp when given a template project). fl_mix "
     "measures and balances levels while the project plays. Melodies and chords reach the piano "
     "roll through fl_notes (the user runs Tools > Scripting > FL MCP once). Inspect with "
-    "fl_status/fl_list, change with fl_set; use fl_api + fl_call only for anything else."
+    "fl_status/fl_list, change with fl_set; use fl_api + fl_call only for anything else. Before "
+    "a set of edits call fl_transport action=checkpoint: action=rollback takes the project back "
+    "to it."
 )
 DESK_NOTE = (
     " fl_desk is on: in stealth/polite mode screenshots use PrintWindow and shortcuts use "
@@ -89,7 +91,8 @@ def _require_writable(action: str) -> None:
 async def _fl(req: dict[str, Any]) -> Any:
     op = req.get("o")
     ro_op = (
-        op in ("ping", "status", "probe", "diag", "summary", "list", "peaks", "roll")
+        op in ("ping", "status", "probe", "diag", "summary", "list", "peaks", "roll", "api")
+        or (op == "undo" and req.get("a") in (None, "list"))
         or (op == "param" and req.get("a") in ("list", "info", "presets", "io", "enum"))
         or (op == "steps" and not req.get("on") and not req.get("off") and not req.get("clear"))
         or (
@@ -166,8 +169,8 @@ async def fl_list(
     count: Annotated[int, Field(ge=1, le=200)] = 50,
     include_unused: Annotated[bool, Field(description="also list default/empty items")] = False,
 ) -> str:
-    """List channels, mixer tracks, patterns, playlist tracks or plugins in the project. Returns
-    {cols,rows,next,max}; default and empty items are skipped unless include_unused=true."""
+    """List project items. Returns {cols,rows,next,max}; default and empty items are skipped
+    unless include_unused=true."""
     req = {"o": "list", "k": kind, "s": start, "n": count, "a": int(include_unused)}
     data = await _fl(req)
     if start == 0:
@@ -188,18 +191,29 @@ async def fl_transport(
         "save",
         "savenew",
         "undo",
+        "redo",
+        "history",
+        "checkpoint",
+        "rollback",
     ],
     value: Annotated[
         float | None,
         Field(
             description="tempo: BPM; position: bar (1 = start); loop: 1 song, 0 pattern; "
-            "record/metronome: 1 on, 0 off, omit toggles"
+            "record/metronome: 1 on, 0 off, omit toggles; undo/redo: steps; rollback: entry n"
         ),
     ] = None,
 ) -> str:
-    """Playback and project control. Returns tempo, play/record state, loop mode and position."""
+    """Playback and project control. history lists edits made here; rollback undoes to the
+    last checkpoint or to before entry n."""
     if action in ("tempo", "position", "loop") and value is None:
         raise ToolError(f"{action} needs a value")
+    if action in ("history", "checkpoint", "rollback"):
+        act = {"history": "list", "checkpoint": "mark", "rollback": "to"}[action]
+        req: dict[str, Any] = {"o": "undo", "a": act}
+        if action == "rollback" and value is not None:
+            req["n"] = int(value)
+        return _out(await _fl(req))
     try:
         return _out(await _fl({"o": "tr", "a": action, "v": value}))
     except ToolError as exc:
@@ -950,9 +964,9 @@ async def fl_ui(
     expand: Annotated[bool, Field(description="open folders while stepping")] = False,
     index: Annotated[int | None, Field(ge=0, description="load: mixer track of an effect")] = None,
 ) -> str:
-    """Drive FL Studio's UI without mouse: window (show/hide/focus mixer, channels, playlist,
-    roll, browser), key (press navigation/editing keys), browser (step/scan/goto/select/preview),
-    load (find query and add effect on mixer index or generator channel), form."""
+    """Drive FL Studio's UI without mouse: window (show/hide/focus), key (navigation/editing
+    keys), browser (step/scan/goto/select/preview), load (find query, add effect on mixer index
+    or generator channel), form."""
     if action == "load":
         _require_writable("load plugin")
         return _out(await _thread(uiload.load, bridge.call, query or "", index))
@@ -1024,7 +1038,7 @@ async def fl_desk(
     full: Annotated[bool, Field(description="shot: the whole screen, not only FL")] = False,
     look: Annotated[bool, Field(description="return a screenshot after acting")] = True,
 ) -> list[Any]:
-    """See and drive FL Studio's screen, like a person: for what the scripting API cannot do. shot
+    """See and drive FL Studio's screen for what the scripting API cannot do. shot
     returns a picture; click, double, right, drag and scroll take positions from the last shot;
     type enters text, key presses combos (blocked: closing and system keys). Input only goes to FL
     and stops if the mouse is in the top-left corner. macro: script applies queued piano roll
@@ -1408,12 +1422,53 @@ def _api() -> dict[str, list[str]]:
     return json.loads(resources.files("fl_mcp").joinpath("api.json").read_text(encoding="utf-8"))
 
 
+def _api_names(lines: list[str]) -> set[str]:
+    return {m.group(0) for line in lines if (m := re.match(r"[A-Za-z_]\w*", line.strip()))}
+
+
+async def _live_names() -> dict[str, Any]:
+    try:
+        return await _fl({"o": "api"})
+    except ToolError as exc:
+        if "too large" not in str(exc):
+            raise
+    # MIDI alone cannot carry every module in one answer: ask for them one by one
+    out: dict[str, Any] = {"mods": {}}
+    for name in (*_api_modules(), "device"):
+        part = await _fl({"o": "api", "m": name})
+        out.update({k: v for k, v in part.items() if k != "mods"})
+        out["mods"].update(part["mods"])
+    return out
+
+
+def _api_modules() -> list[str]:
+    return [m for m in _api() if m != "midi"]
+
+
+def _api_live(api: dict[str, list[str]], live: dict[str, Any], query: str = "") -> dict[str, Any]:
+    """Compare the bundled reference with the names a running FL Studio reports."""
+    q = query.lower()
+    out: dict[str, Any] = {"api": live.get("api"), "fl": live.get("fl"), "modules": {}}
+    for name, names in sorted(live.get("mods", {}).items()):
+        known = _api_names(api.get(name, []))
+        have = {n for n in names if q in n.lower()}
+        row: dict[str, Any] = {"live": len(have)}
+        extra = sorted(have - known)
+        missing = sorted(n for n in known - set(names) if q in n.lower())
+        if extra:
+            row["not_in_reference"] = extra
+        if missing:
+            row["missing_in_this_fl"] = missing
+        out["modules"][name] = row
+    return out
+
+
 async def fl_api(
     module: Annotated[
         str,
         Field(
-            description="transport mixer channels patterns playlist "
-            "plugins ui general arrangement midi; empty lists modules"
+            description="transport mixer channels patterns playlist plugins ui general "
+            "arrangement midi; empty lists modules; live = running FL"
         ),
     ] = "",
     query: Annotated[str, Field(description="case-insensitive substring filter")] = "",
@@ -1423,6 +1478,8 @@ async def fl_api(
     api = _api()
     if not module:
         return "modules: " + ", ".join(f"{m}({len(v)})" for m, v in api.items())
+    if module == "live":
+        return _out(_api_live(api, await _live_names(), query))
     if module not in api:
         raise ToolError(f"unknown module '{module}'; use one of: {', '.join(api)}")
     q = query.lower()
