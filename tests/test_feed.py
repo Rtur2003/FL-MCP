@@ -170,3 +170,14 @@ async def test_status_ignores_its_own_edits_and_a_restarted_script(wired):
 @pytest.fixture
 def anyio_backend():
     return "asyncio"
+
+
+def test_reading_the_open_pattern_is_a_read_and_reading_another_is_not(feed):
+    feed.call({"o": "steps", "c": 0, "p": 0, "n": 16, "clear": 0, "on": [], "off": []})
+    feed.call({"o": "ui", "a": "win", "w": "mixer", "v": "?"})
+    feed.script.OnDirtyMixerTrack(2)
+    assert feed.changes() == {"e": 1, "mixer": [2]}
+    feed.now[0] += 5
+    feed.call({"o": "steps", "c": 0, "p": 2, "n": 16})  # FL jumps to pattern 2 for this
+    feed.script.OnRefresh(PATTERNS)
+    assert feed.changes(1) == {"e": 1}

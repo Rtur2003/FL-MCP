@@ -208,6 +208,9 @@ def test_background_service_asgi_endpoints_and_mcp_http(tmp_path, monkeypatch):
                 (tmp_path / "svcdata").resolve()
             )
 
+        with urllib.request.urlopen(f"{base}/api/guide?key=safe", timeout=3) as r:
+            assert json.loads(r.read().decode("utf-8"))["body"].startswith("# ")
+
         with urllib.request.urlopen(f"{base}/api/clients", timeout=3) as r:
             cli_data = json.loads(r.read().decode("utf-8"))
             assert any(c["id"] == "antigravity" for c in cli_data["clients"])

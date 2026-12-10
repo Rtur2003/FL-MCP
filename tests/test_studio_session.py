@@ -1,0 +1,179 @@
+"""The Studio window's Session tab: the journal, staged edits, hand edits and playbooks."""
+
+import json
+import re
+import threading
+import urllib.error
+import urllib.request
+
+import anyio
+import pytest
+
+from fl_mcp import dashboard, draft, guides
+
+
+@pytest.fixture
+def studio(fl, tmp_path, monkeypatch):
+    monkeypatch.setenv("FL_MCP_DIR", str(tmp_path / "data"))
+    fl.fake.enable_history()
+    now = [1000.0]
+    monkeypatch.setattr(fl.script, "_clock", lambda: now[0])
+    fl.now = now
+    fl.act = lambda **body: dashboard.dispatch_action(
+        body, bridge_factory=lambda: fl.bridge, bridge=fl.bridge
+    )
+    fl.poll = lambda: dashboard.poll_fl_once(bridge=fl.bridge)
+    return fl
+
+
+def test_a_poll_keeps_the_journal_and_what_was_edited_by_hand(studio):
+    studio.call({"o": "set", "k": "mixer", "i": 3, "p": {"volume": 0.5}})
+    assert studio.poll()["ok"]
+    state = dashboard.build_state()
+    journal = state["studio"]["journal"]
+    assert journal["cols"] == ["n", "what", "before", "after", "undone"]
+    assert [r[1] for r in journal["rows"]] == ["set mixer 3"]
+    assert state["studio"]["hand_edits"] == []  # the bridge's own write is not one
+
+    studio.now[0] += 5
+    studio.script.OnDirtyMixerTrack(7)
+    studio.poll()
+    studio.poll()  # the same edit is not logged twice
+    edits = dashboard.build_state()["studio"]["hand_edits"]
+    assert [e["mixer"] for e in edits] == [[7]]
+    assert edits[0]["ts"] > 0 and "e" not in edits[0]
+
+
+def test_the_hand_edit_log_is_bounded_and_survives_a_restarted_script(studio):
+    studio.poll()
+    for i in range(dashboard.HAND_EDITS_KEPT + 5):
+        studio.now[0] += 5
+        studio.script.OnDirtyMixerTrack(i % 9)
+        studio.poll()
+    assert len(dashboard.build_state()["studio"]["hand_edits"]) == dashboard.HAND_EDITS_KEPT
+    studio.script._feed["e"] = 0  # FL was restarted: its count starts again
+    studio.script._feed["at"] = {}
+    assert studio.poll()["ok"]
+    studio.now[0] += 5
+    studio.script.OnDirtyMixerTrack(4)
+    studio.poll()
+    assert dashboard.build_state()["studio"]["hand_edits"][-1]["mixer"] == [4]
+
+
+def test_a_poll_works_where_fl_reports_no_undo_history(fl, tmp_path, monkeypatch):
+    monkeypatch.setenv("FL_MCP_DIR", str(tmp_path / "data"))
+    assert dashboard.poll_fl_once(bridge=fl.bridge)["ok"]
+    assert dashboard.build_state()["studio"]["journal"] is None
+
+
+def test_the_state_lists_draft_mode_its_queue_and_the_playbooks(studio):
+    session = dashboard.build_state()["session"]
+    assert session["draft"] is False and session["pending"] == []
+    assert [p["key"] for p in session["playbooks"]] == list(guides.TOPICS)
+    assert all(p["title"] and p["when"] for p in session["playbooks"])
+
+    assert studio.act(action="draft_mode", on=True)["draft"] is True
+    draft.add("fl_set", {"kind": "mixer", "index": 3, "volume": 0.6}, "set")
+    session = dashboard.build_state()["session"]
+    assert session["draft"] is True
+    assert session["pending"] == [{"n": 1, "call": "fl_set kind=mixer index=3 volume=0.6"}]
+
+
+def test_staged_edits_are_applied_dropped_and_discarded_from_the_studio(studio):
+    draft.set_on(True)
+    draft.add("fl_set", {"kind": "mixer", "index": 3, "volume": 0.6}, "set")
+    draft.add("fl_set", {"kind": "mixer", "index": 4, "volume": 0.4}, "set")
+    draft.add("fl_transport", {"action": "tempo", "value": 128.0}, "tempo")
+
+    dropped = studio.act(action="draft_discard", n=2)
+    assert dropped["ok"] and dropped["dropped"] == 1
+    assert [e["n"] for e in dropped["pending"]] == [1, 3]
+
+    done = studio.act(action="draft_apply")
+    assert done["ok"], done
+    assert done["result"]["applied"] == 2 and done["result"]["pending"] == 0
+    assert studio.fake.tracks[3]["vol"] == pytest.approx(0.6)
+    assert studio.fake.tracks[4]["vol"] != pytest.approx(0.4)  # the dropped one never ran
+    assert draft.on()  # applying leaves the mode as it was
+    labels = [r[1] for r in dashboard.build_state()["studio"]["journal"]["rows"]]
+    assert labels[0] == "mark" and "set mixer 3" in labels
+
+    draft.add("fl_set", {"kind": "mixer", "index": 5, "volume": 0.3}, "set")
+    gone = studio.act(action="draft_discard")
+    assert gone["dropped"] == 1 and gone["pending"] == []
+    assert studio.act(action="draft_apply") == {
+        "ok": False,
+        "action": "draft_apply",
+        "error": "nothing is staged",
+    }
+
+
+def test_a_failed_staged_edit_is_reported_and_stays_in_the_queue(studio):
+    draft.add("fl_set", {"kind": "mixer", "index": 3, "volume": 0.6}, "set")
+    draft.add("fl_set", {"kind": "mixer", "index": 9999, "volume": 0.5}, "set")
+    done = studio.act(action="draft_apply")
+    assert done["ok"] is False
+    assert done["error"].startswith("fl_set kind=mixer index=9999")
+    assert done["result"]["applied"] == 1
+    assert [e["n"] for e in draft.pending()] == [2]
+
+
+def test_staged_edits_apply_from_a_worker_thread_of_a_running_loop(studio):
+    """The service runs Studio actions in a worker thread while its own event loop is busy."""
+    draft.add("fl_set", {"kind": "mixer", "index": 2, "volume": 0.25}, "set")
+
+    async def main():
+        return await anyio.to_thread.run_sync(lambda: studio.act(action="draft_apply"))
+
+    assert anyio.run(main)["ok"]
+    assert studio.fake.tracks[2]["vol"] == pytest.approx(0.25)
+
+
+def test_a_checkpoint_and_a_rollback_from_the_studio(studio):
+    assert studio.act(action="checkpoint")["result"]["mark"] == 1
+    studio.call({"o": "set", "k": "mixer", "i": 3, "p": {"volume": 0.5}})
+    studio.call({"o": "set", "k": "mixer", "i": 4, "p": {"volume": 0.4}})
+    one = studio.act(action="rollback", n=3)  # the second edit only
+    assert one["ok"] and one["result"]["to"] == 3
+    assert studio.fake.tracks[3]["vol"] == pytest.approx(0.5)
+    assert studio.fake.tracks[4]["vol"] != pytest.approx(0.4)
+    back = studio.act(action="rollback")  # to the checkpoint
+    assert back["ok"] and back["result"]["to"] == 1
+    assert studio.fake.tracks[3]["vol"] != pytest.approx(0.5)
+    rows = dashboard.build_state()["studio"]["journal"]["rows"]
+    assert [r[4] for r in rows] == [0, 1, 1]
+    missing = studio.act(action="rollback", n=77)
+    assert missing["ok"] is False and "no such journal entry" in missing["error"]
+
+
+def test_a_playbook_is_served_as_the_ai_reads_it(studio):
+    srv = dashboard.start_server("127.0.0.1", 0, bridge_factory=lambda: studio.bridge)
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{srv.server_port}"
+        with urllib.request.urlopen(f"{base}/api/guide?key=drums", timeout=5) as r:
+            got = json.loads(r.read().decode("utf-8"))
+        assert got["key"] == "drums" and got["body"] == guides.body("drums")
+        with pytest.raises(urllib.error.HTTPError) as err:
+            urllib.request.urlopen(f"{base}/api/guide?key=nope", timeout=5)
+        assert err.value.code == 404
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_the_page_has_a_session_tab_wired_like_the_others():
+    html = dashboard.load_html()
+    tabs = re.findall(r'role="tab" id="(tab-[a-z]+)" aria-selected="(true|false)"\s+'
+                      r'aria-controls="(panel-[a-z]+)"\s+tabindex="(-?\d)"', html)  # fmt: skip
+    assert [t[0] for t in tabs][:2] == ["tab-session", "tab-traffic"] and len(tabs) == 6
+    assert [(t[1], t[3]) for t in tabs] == [("true", "0")] + [("false", "-1")] * 5
+    for tab, _, panel, _ in tabs:
+        section = re.search(rf'<section class="panel-section" id="{panel}"[^>]*>', html)
+        assert section and f'aria-labelledby="{tab}"' in section.group(0)
+        assert ("hidden" in section.group(0)) == (tab != "tab-session")
+    for wanted in ("journalBox", "draftList", "draftApplyBtn", "handBox", "pbList"):
+        assert f'id="{wanted}"' in html
+    for action in ("draft_mode", "draft_apply", "draft_discard", "checkpoint", "rollback"):
+        assert f'action: "{action}"' in html

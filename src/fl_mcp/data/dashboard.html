@@ -75,8 +75,8 @@
       --border-strong: #383c45;
       --spec: rgba(255, 255, 255, 0.05);
       --text: #e8ecf2;
-      --muted: #8e949f;
-      --dim: #5e6470;
+      --muted: #9ca3b0;
+      --dim: #8790a0;
       --accent: #ff7a2f;
       --accent-soft: #ff9e5e;
       --green: #65c466;
@@ -1090,6 +1090,238 @@
       padding: 12px 0;
     }
 
+    /* 7b. Session: journal, staged edits, hand edits, playbooks */
+    #panel-session,
+    #panel-session .grid-2 {
+      height: auto;
+    }
+
+    #panel-session .grid-2 {
+      align-items: start;
+    }
+
+    @media (max-width: 960px) {
+
+      /* one column: what is waiting and what changed come before the long playbook list */
+      #panel-session .stack {
+        display: contents;
+      }
+
+      #panel-session .card {
+        margin-top: 0;
+      }
+
+      #panel-session .card-playbooks {
+        order: 1;
+      }
+    }
+
+    .stack {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+
+    .hint {
+      margin: 0 0 8px;
+      max-width: 68ch;
+      color: var(--muted);
+      font-size: 0.74rem;
+    }
+
+    .card-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      margin-top: 8px;
+    }
+
+    button:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    button[data-armed] {
+      border-color: var(--amber);
+      color: var(--amber);
+      background: var(--panel-hi);
+    }
+
+    .journal-wrap {
+      max-height: 320px;
+    }
+
+    .journal td.num,
+    .row-list .n {
+      font-family: var(--mono);
+      font-variant-numeric: tabular-nums;
+      color: var(--muted);
+    }
+
+    .journal tr.undone td.wrap {
+      color: var(--muted);
+      text-decoration: line-through;
+    }
+
+    .journal td:last-child {
+      text-align: right;
+    }
+
+    .journal tr.now-row td {
+      padding: 0;
+    }
+
+    .now-mark {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 3px 9px;
+      font-family: var(--mono);
+      font-size: 0.65rem;
+      font-variant-numeric: tabular-nums;
+      color: var(--accent-soft);
+    }
+
+    .now-mark::before,
+    .now-mark::after {
+      content: "";
+      block-size: 1px;
+      background: rgba(255, 122, 47, 0.45);
+    }
+
+    .now-mark::before {
+      flex: 0 0 14px;
+    }
+
+    .now-mark::after {
+      flex: 1;
+    }
+
+    .row-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      max-height: 264px;
+      overflow: auto;
+      background: var(--well);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+    }
+
+    .row-list > li {
+      display: flex;
+      align-items: baseline;
+      gap: 10px;
+      padding: 6px 9px;
+      border-bottom: 1px solid #1c1e23;
+      font-size: 0.75rem;
+    }
+
+    .row-list > li:last-child {
+      border-bottom: 0;
+    }
+
+    .row-list .n {
+      flex: none;
+      min-width: 3ch;
+      text-align: right;
+      font-size: 0.72rem;
+    }
+
+    .row-list .call {
+      flex: 1;
+      min-width: 0;
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      font-variant-ligatures: none;
+      overflow-wrap: anywhere;
+    }
+
+    .row-list button {
+      flex: none;
+      align-self: center;
+    }
+
+    .pb-list {
+      max-height: none;
+    }
+
+    .pb-list > li {
+      display: block;
+      padding: 0;
+    }
+
+    .pb-toggle {
+      display: grid;
+      grid-template-columns: 1.5ch 10ch minmax(0, 1fr);
+      column-gap: 10px;
+      align-items: baseline;
+      width: 100%;
+      min-block-size: 32px;
+      padding: 7px 9px;
+      border: 0;
+      border-radius: 0;
+      background: transparent;
+      box-shadow: none;
+      text-align: left;
+      font-weight: 500;
+    }
+
+    .pb-toggle::before {
+      content: "+";
+      font-family: var(--mono);
+      color: var(--muted);
+    }
+
+    .pb-toggle[aria-expanded="true"] {
+      background: var(--panel);
+    }
+
+    .pb-toggle[aria-expanded="true"]::before {
+      content: "\2212";
+      color: var(--accent);
+    }
+
+    .pb-key {
+      font-family: var(--mono);
+      font-size: 0.7rem;
+      color: var(--accent-soft);
+    }
+
+    .pb-title {
+      font-weight: 600;
+    }
+
+    .pb-body {
+      padding: 8px 9px 10px;
+      border-top: 1px solid var(--border);
+      background: var(--bg);
+    }
+
+    .pb-body .card-actions {
+      margin: 0 0 8px;
+    }
+
+    .pb-body pre {
+      margin: 0;
+      max-width: 92ch;
+      max-height: 340px;
+      overflow: auto;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      font-family: var(--mono);
+      font-size: 0.71rem;
+      font-variant-ligatures: none;
+      line-height: 1.55;
+      color: var(--text);
+    }
+
+    .pb-body pre:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
     /* 8. Bottom Status Bar */
     .status-bar {
       background: var(--bg-bar);
@@ -1137,8 +1369,10 @@
         <h1>FL-MCP</h1>
       </div>
       <div class="tabs" role="tablist" aria-label="Workspace views">
-        <button type="button" class="tab" role="tab" id="tab-traffic" aria-selected="true"
-          aria-controls="panel-traffic" tabindex="0">Traffic &amp; Bridge</button>
+        <button type="button" class="tab" role="tab" id="tab-session" aria-selected="true"
+          aria-controls="panel-session" tabindex="0">Session</button>
+        <button type="button" class="tab" role="tab" id="tab-traffic" aria-selected="false"
+          aria-controls="panel-traffic" tabindex="-1">Traffic &amp; Bridge</button>
         <button type="button" class="tab" role="tab" id="tab-mixer" aria-selected="false" aria-controls="panel-mixer"
           tabindex="-1">Mixer &amp; Rack</button>
         <button type="button" class="tab" role="tab" id="tab-roll" aria-selected="false" aria-controls="panel-roll"
@@ -1216,7 +1450,47 @@
   </section>
 
   <main id="main-content" tabindex="-1" class="workspace">
-    <section class="panel-section" id="panel-traffic" role="tabpanel" aria-labelledby="tab-traffic">
+    <section class="panel-section" id="panel-session" role="tabpanel" aria-labelledby="tab-session">
+      <div class="grid-2">
+        <div class="stack">
+          <div class="card">
+            <h2>Edit Journal <span class="meta-note" id="journalMeta"></span></h2>
+            <div id="journalBox"></div>
+            <div class="card-actions">
+              <button type="button" id="checkpointBtn">Set checkpoint</button>
+              <button type="button" id="rollbackMarkBtn" data-arm data-rollback=""
+                aria-label="Roll back to the last checkpoint">Roll back to checkpoint</button>
+            </div>
+          </div>
+          <div class="card card-playbooks">
+            <h2>Playbooks <span class="meta-note" id="pbMeta"></span></h2>
+            <p class="hint">What an AI client reads before a task. Open one to read it as the AI does.</p>
+            <ul class="row-list pb-list" id="pbList"></ul>
+          </div>
+        </div>
+        <div class="stack">
+          <div class="card">
+            <h2>
+              <span>Staged Edits</span>
+              <button type="button" class="compact" id="draftToggleBtn" aria-pressed="false">Draft mode: Off</button>
+            </h2>
+            <p class="hint" id="draftHint"></p>
+            <ol class="row-list" id="draftList" aria-label="Edits waiting to be applied"></ol>
+            <div class="card-actions">
+              <button type="button" class="primary" id="draftApplyBtn" disabled>Apply staged edits</button>
+              <button type="button" class="danger" id="draftDiscardBtn" data-arm disabled
+                aria-label="Discard all staged edits">Discard all</button>
+            </div>
+          </div>
+          <div class="card">
+            <h2>Edited by Hand <span class="meta-note" id="handMeta"></span></h2>
+            <div id="handBox"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel-section" id="panel-traffic" role="tabpanel" aria-labelledby="tab-traffic" hidden>
       <div class="card" style="height:100%">
         <h2>
           <span>MIDI &amp; MCP Event Log</span>
@@ -1414,7 +1688,7 @@
 
   <footer class="status-bar">
     <span id="subLine">FL-MCP Studio</span>
-    <span>HTTP MCP: 127.0.0.1:8765/mcp · Alt+1..5 Switch Views</span>
+    <span>HTTP MCP: 127.0.0.1:8765/mcp · Alt+1..6 Switch Views</span>
   </footer>
 
   <script>
@@ -1551,11 +1825,154 @@
         $("kPeak").textContent = "-- dBTP";
       }
 
+      renderSession(data);
       renderTraffic(data.traffic?.events || []);
       renderMixer(studio);
       renderRollAndPlan(studio);
       renderAudio(au);
       renderSetup(doc, data.paths || doc.paths || {}, svc, data.clients || [], data.templates || []);
+    }
+
+    const sessionSig = { journal: "", draft: "", hand: "", pb: "" };
+    const guideCache = new Map();
+    const AREA_LABEL = {
+      names: "names", colors: "colours", patterns: "patterns", playlist: "playlist",
+      tempo: "tempo", project: "another project was opened",
+    };
+
+    function touched(label, v) {
+      if (Array.isArray(v)) {
+        return `${label} ${v.map((i) => (label === "Mixer" && i === 0 ? "Master" : i)).join(", ")}`;
+      }
+      return v ? label : "";
+    }
+
+    function renderSession(data) {
+      const studio = data.studio || {};
+      const ses = data.session || {};
+      const connected = Boolean(studio.status);
+
+      const j = studio.journal;
+      const jSig = JSON.stringify([connected, j?.pos, j?.rows]);
+      if (jSig !== sessionSig.journal) {
+        sessionSig.journal = jSig;
+        const rows = (j?.rows || []).slice().reverse();
+        $("journalMeta").textContent = j ? `${rows.length} listed, FL at undo step ${j.pos}` : "";
+        $("checkpointBtn").disabled = !j;
+        $("rollbackMarkBtn").disabled = !rows.some((r) => r[1] === "mark" && !r[4]);
+        if (!j) {
+          $("journalBox").innerHTML = `<p class="empty">${connected
+            ? "This FL Studio does not report its undo history, so edits cannot be rolled back from here."
+            : "FL Studio is not connected. Poll FL to read the journal."}</p>`;
+        } else if (!rows.length) {
+          $("journalBox").innerHTML = '<p class="empty">No edits yet. Each change made through FL-MCP is listed here and can be rolled back.</p>';
+        } else {
+          let marked = false;
+          const here = `<tr class="now-row"><td colspan="5"><div class="now-mark">FL Studio is here, undo step ${j.pos}</div></td></tr>`;
+          const html = rows.map((r) => {
+            const [n, what, before, after, undone] = r;
+            const isMark = what === "mark";
+            const lead = !undone && !marked ? here : "";
+            if (!undone) marked = true;
+            const state = undone
+              ? '<span class="badge dim">Rolled back</span>'
+              : isMark ? '<span class="badge tx">Checkpoint</span>' : '<span class="badge ok">In project</span>';
+            const act = undone ? "" : `<button type="button" class="compact" data-arm data-rollback="${n}" aria-label="Roll back entry ${n} and every edit after it">Roll back</button>`;
+            return `${lead}<tr class="${undone ? "undone" : ""}">
+              <td class="num">${n}</td>
+              <td class="wrap">${isMark ? "Checkpoint" : esc(what)}</td>
+              <td class="num">${before === after ? before : `${before} to ${after}`}</td>
+              <td>${state}</td>
+              <td>${act}</td>
+            </tr>`;
+          }).join("");
+          $("journalBox").innerHTML = `<div class="table-wrap journal-wrap"><table class="journal">
+            <caption class="visually-hidden">Edits made through FL-MCP, newest first</caption>
+            <thead><tr><th scope="col">No.</th><th scope="col">Edit</th><th scope="col">Undo steps</th><th scope="col">State</th><th scope="col"><span class="visually-hidden">Roll back</span></th></tr></thead>
+            <tbody>${html}${marked ? "" : here}</tbody></table></div>`;
+        }
+      }
+
+      const queue = ses.pending || [];
+      const dSig = JSON.stringify([ses.draft, queue]);
+      if (dSig !== sessionSig.draft) {
+        sessionSig.draft = dSig;
+        const on = Boolean(ses.draft);
+        $("draftToggleBtn").textContent = `Draft mode: ${on ? "On" : "Off"}`;
+        $("draftToggleBtn").setAttribute("aria-pressed", on ? "true" : "false");
+        $("draftHint").textContent = on
+          ? "Draft mode is on. Edits from AI clients wait here until you apply them; reading and playback still work."
+          : "Draft mode is off: edits reach FL Studio at once. Turn it on to hold them here until you apply them.";
+        $("draftList").hidden = !queue.length;
+        $("draftList").innerHTML = queue.map((e) => `<li>
+          <span class="n">${e.n}</span><span class="call">${esc(e.call)}</span>
+          <button type="button" class="compact" data-draft-drop="${e.n}" aria-label="Drop staged edit ${e.n}">Drop</button>
+        </li>`).join("");
+        $("draftApplyBtn").textContent = queue.length ? `Apply ${queue.length} staged edit${queue.length === 1 ? "" : "s"}` : "Apply staged edits";
+        $("draftApplyBtn").disabled = !queue.length;
+        $("draftDiscardBtn").disabled = !queue.length;
+      }
+
+      const edits = (studio.hand_edits || []).slice().reverse();
+      const hSig = JSON.stringify(edits);
+      if (hSig !== sessionSig.hand) {
+        sessionSig.hand = hSig;
+        $("handMeta").textContent = edits.length ? `${edits.length} seen` : "";
+        $("handBox").innerHTML = edits.length
+          ? `<ul class="row-list">${edits.map((e) => {
+            const parts = [touched("Mixer", e.mixer), touched("Channel", e.channels), ...(e.areas || []).map((a) => AREA_LABEL[a] || a)].filter(Boolean);
+            return `<li><span class="n">${fmtTime(e.ts)}</span><span class="call">${esc(parts.join("; ") || "something changed")}</span></li>`;
+          }).join("")}</ul>`
+          : '<p class="empty">Nothing edited by hand yet. What you change in FL Studio shows up here, and the AI is told to read it again.</p>';
+      }
+
+      const pbs = ses.playbooks || [];
+      const pSig = pbs.map((p) => p.key).join(",");
+      if (pSig !== sessionSig.pb) {
+        sessionSig.pb = pSig;
+        $("pbMeta").textContent = pbs.length ? `${pbs.length} topics` : "";
+        $("pbList").innerHTML = pbs.map((p) => `<li>
+          <button type="button" class="pb-toggle" aria-expanded="false" aria-controls="pb-${esc(p.key)}" data-guide="${esc(p.key)}">
+            <span class="pb-key">${esc(p.key)}</span><span class="pb-title">${esc(p.title)}</span>
+          </button>
+          <div class="pb-body" id="pb-${esc(p.key)}" hidden></div>
+        </li>`).join("");
+      }
+    }
+
+    async function toggleGuide(btn) {
+      const key = btn.dataset.guide;
+      const open = btn.getAttribute("aria-expanded") !== "true";
+      for (const other of document.querySelectorAll(".pb-toggle[aria-expanded='true']")) {
+        other.setAttribute("aria-expanded", "false");
+        $(other.getAttribute("aria-controls")).hidden = true;
+      }
+      if (!open) return;
+      const body = $(`pb-${key}`);
+      btn.setAttribute("aria-expanded", "true");
+      body.hidden = false;
+      if (!guideCache.has(key)) {
+        body.innerHTML = '<p class="empty">Loading the playbook.</p>';
+        try {
+          const res = await fetch(`/api/guide?key=${encodeURIComponent(key)}`, { cache: "no-store" });
+          if (!res.ok) throw new Error(String(res.status));
+          guideCache.set(key, (await res.json()).body || "");
+        } catch {
+          body.innerHTML = '<p class="empty">The playbook could not be loaded. Check that the Studio server is running.</p>';
+          return;
+        }
+      }
+      const call = `fl_api module=guide query=${key}`;
+      const when = (latest?.session?.playbooks || []).find((p) => p.key === key)?.when || "";
+      body.innerHTML = `<p class="hint">Read when ${esc(when)}</p><div class="card-actions"><code class="mono">${esc(call)}</code>
+        <button type="button" class="compact copy-btn" data-copy="${esc(call)}" data-label="Playbook call">Copy</button></div>
+        <pre tabindex="0" aria-label="${esc(key)} playbook">${esc(guideCache.get(key))}</pre>`;
+    }
+
+    function disarm(btn) {
+      clearTimeout(btn._armTid);
+      if (btn.dataset.armed) btn.textContent = btn.dataset.armText || btn.textContent;
+      delete btn.dataset.armed;
     }
 
     function renderTraffic(events) {
@@ -2007,6 +2424,49 @@
     }
 
     document.addEventListener("click", async (ev) => {
+      const armBtn = ev.target.closest("[data-arm]");
+      if (armBtn) {
+        if (!armBtn.dataset.armed) {
+          armBtn.dataset.armText = armBtn.textContent;
+          armBtn.dataset.armed = "1";
+          armBtn.textContent = "Confirm";
+          armBtn._armTid = setTimeout(() => disarm(armBtn), 3500);
+          announce(`${armBtn.getAttribute("aria-label") || armBtn.dataset.armText}: press again to confirm.`);
+          return;
+        }
+        disarm(armBtn);
+      }
+      if (ev.target.closest("[data-rollback]")) {
+        const n = ev.target.closest("[data-rollback]").dataset.rollback;
+        await runAction(n ? { action: "rollback", n: Number(n) } : { action: "rollback" }, n ? `Rolled back entry ${n}` : "Rolled back to checkpoint");
+        return;
+      }
+      if (ev.target.closest("#checkpointBtn")) {
+        await runAction({ action: "checkpoint" }, "Checkpoint set");
+        return;
+      }
+      if (ev.target.closest("#draftToggleBtn")) {
+        const on = !(latest?.session?.draft);
+        await runAction({ action: "draft_mode", on }, on ? "Draft mode on" : "Draft mode off");
+        return;
+      }
+      if (ev.target.closest("[data-draft-drop]")) {
+        const n = Number(ev.target.closest("[data-draft-drop]").dataset.draftDrop);
+        await runAction({ action: "draft_discard", n }, `Dropped staged edit ${n}`);
+        return;
+      }
+      if (ev.target.closest("#draftApplyBtn")) {
+        await runAction({ action: "draft_apply" }, "Applied staged edits");
+        return;
+      }
+      if (ev.target.closest("#draftDiscardBtn")) {
+        await runAction({ action: "draft_discard" }, "Discarded staged edits");
+        return;
+      }
+      if (ev.target.closest("[data-guide]")) {
+        await toggleGuide(ev.target.closest("[data-guide]"));
+        return;
+      }
       if (ev.target.closest(".copy-btn")) {
         const copyBtn = ev.target.closest(".copy-btn");
         const ok = await copyTextReturn(copyBtn.dataset.copy || "", copyBtn.dataset.label || "value");
@@ -2196,7 +2656,7 @@
     $("fText").addEventListener("input", () => latest && renderTraffic(latest.traffic?.events || []));
 
     document.addEventListener("keydown", (e) => {
-      if (e.altKey && !e.ctrlKey && !e.metaKey && e.key >= "1" && e.key <= "5") {
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.key >= "1" && e.key <= "6") {
         const idx = Number(e.key) - 1;
         if (tabs[idx]) {
           e.preventDefault();

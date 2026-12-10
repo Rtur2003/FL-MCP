@@ -389,6 +389,10 @@ def _is_read(req):
         return True
     if op == "undo":
         return a in (None, "list", "mark")
+    if op == "steps":  # a read of the open pattern; one of another pattern jumps to it
+        return not (req.get("on") or req.get("off") or req.get("clear") or req.get("p"))
+    if op == "ui":
+        return a == "form" or (a == "win" and req.get("v") == "?")
     return op == "param" and a in ("list", "info", "presets", "io", "enum")
 
 
