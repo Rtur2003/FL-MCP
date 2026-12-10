@@ -90,9 +90,19 @@ def test_doctor_reports_each_layer(monkeypatch, fl_home, capsys):
     assert "port 'FL MCP': found" in out and "FL script   : missing" in out
     assert "piano roll  : missing" in out
     assert f"FL Studio   : ok, Producer v25 (API 37, script v{SCRIPT_VERSION})" in out
+    assert "listen      : " in out and "draft mode" not in out
     install(fl_home, fl_home / "n")
+    from fl_mcp import draft, listen
+
+    draft.set_on(True)
+    draft.add("fl_set", {"kind": "mixer", "index": 1, "volume": 0.5}, "edit")
+    monkeypatch.setattr(listen, "missing", lambda: "listening needs the soundcard package")
     cli._doctor()
-    assert "FL script   : ok" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "FL script   : ok" in out
+    assert "listen      : listening needs the soundcard package" in out
+    assert "draft mode  : ON, 1 staged: edits wait for fl_transport action=apply" in out
+    draft.set_on(False)
 
     from fl_mcp.install import targets
 

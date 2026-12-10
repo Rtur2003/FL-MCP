@@ -77,7 +77,7 @@ def _doctor() -> int:
 
 
 def _extras() -> None:
-    from fl_mcp import audio, desk, paths, render, service_daemon, telemetry
+    from fl_mcp import audio, desk, draft, listen, paths, render, service_daemon, telemetry
 
     render_status = render.status()
     mode = desk.mode()
@@ -92,6 +92,11 @@ def _extras() -> None:
     )
     print(f"user data   : {paths.fl_user_dir()}")
     print(f"audio       : {'ok' if audio.available() else 'missing, install fl-mcp[audio]'}")
+    deaf = listen.missing()
+    print(f"listen      : {'ok, fl_mix action=listen hears what plays' if not deaf else deaf}")
+    if draft.on():
+        staged = len(draft.pending())
+        print(f"draft mode  : ON, {staged} staged: edits wait for fl_transport action=apply")
     print(f"render      : {exe_msg}")
     print(f"desktop     : {mode if mode != 'off' else 'off, `fl-mcp desktop on` to allow'}")
     print(f"service     : {svc_msg}")
