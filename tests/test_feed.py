@@ -233,3 +233,63 @@ def test_a_write_through_fls_own_windows_may_be_reported_later(feed):
     feed.now[0] += 1.0
     feed.script.OnRefresh(PATTERNS)
     assert feed.changes() == {"e": 1, "areas": ["patterns"]}
+
+
+def test_a_drag_that_goes_on_after_a_reader_looked_still_reaches_that_reader(feed):
+    """A fader is dragged while fl_status or the Studio window polls: the end must arrive."""
+    feed.script.OnDirtyMixerTrack(3)
+    assert feed.call({"o": "status"})["ce"] == 1  # the reader now holds epoch 1
+    feed.now[0] += 0.1  # the same drag, still inside one burst
+    feed.script.OnDirtyMixerTrack(3)
+    assert feed.changes(1) == {"e": 2, "mixer": [3]}
+    feed.now[0] += 0.1
+    feed.script.OnDirtyMixerTrack(3)
+    assert feed.changes(2) == {"e": 3, "mixer": [3]}
+
+
+def test_a_tempo_set_by_hand_just_before_a_write_is_still_a_hand_edit(feed):
+    feed.call({"o": "status"})
+    feed.fake.bpm = 150.0  # typed in FL
+    feed.call({"o": "set", "k": "mixer", "i": 3, "p": {"volume": 0.5}})  # no read in between
+    assert feed.changes() == {"e": 1, "areas": ["tempo"]}
+    feed.call({"o": "tr", "a": "tempo", "v": 128})  # the bridge's own tempo is not one
+    feed.now[0] += 5
+    assert feed.changes(1) == {"e": 1}
+
+
+def test_a_tempo_that_moves_while_the_song_plays_is_not_a_hand_edit(feed):
+    """Tempo automation: every poll would otherwise report a change made by hand."""
+    feed.call({"o": "status"})
+    feed.fake.playing = True
+    for bpm in (141.0, 143.5, 147.0):
+        feed.fake.bpm = bpm
+        assert feed.call({"o": "status"})["ce"] == 0
+    feed.fake.playing = False
+    assert feed.call({"o": "status"})["ce"] == 0
+    feed.fake.bpm = 120.0  # stopped: this one is the user's
+    assert feed.call({"o": "status"})["ce"] == 1
+
+
+def test_ending_a_hold_does_not_cut_short_what_a_project_load_still_reports(feed):
+    """fl_desk opens a project: the host's last short hold must not end the load's window."""
+    feed.call({"o": "changes", "hold": 8})
+    feed.now[0] += 2.0
+    feed.script.OnProjectLoad(100)
+    feed.call({"o": "changes", "hold": 1.5})  # the host is done
+    feed.now[0] += 2.5  # past the host's 1.5 s, inside the load's 3 s
+    feed.script.OnRefresh(NAMES_FLAG)
+    feed.script.OnDirtyChannel(0, CE_RENAME)
+    assert feed.changes() == {"e": 1, "areas": ["project"]}
+    feed.now[0] += 2.0
+    feed.script.OnDirtyMixerTrack(2)
+    assert feed.changes(1) == {"e": 2, "mixer": [2]}
+
+
+def test_a_raw_call_that_only_reads_does_not_hide_a_hand_edit(feed):
+    feed.call({"o": "call", "c": [["mixer.getTrackVolume", 3], ["mixer.trackCount"]]})
+    feed.script.OnDirtyMixerTrack(2)
+    assert feed.changes() == {"e": 1, "mixer": [2]}
+    feed.now[0] += 5
+    feed.call({"o": "call", "c": [["mixer.getTrackVolume", 3], ["mixer.setTrackVolume", 3, 0.5]]})
+    feed.script.OnDirtyMixerTrack(3)  # FL's echo of the write in that batch
+    assert feed.changes(1) == {"e": 1}
