@@ -109,7 +109,22 @@ Same machine and build as section 6.
 - **Several limiter parameters are ten-thousandths in the state**: attack 0.1115 is 1115, release 0.6666 is 6666, noise release 0.4187 is 4187. A preset that stores 4301 there reads back as 0.4301, which is how the server knows its preset has arrived.
 - **Comp ratio shows two forms**: `1:4.0` at 0, `1:1.0` in the middle, `20.0:1` at 1. A reader that takes the number after `1:` sees 4 at 0 and again near 0.78.
 - **A write of 18 parameters uses 19 undo levels**, so six of them fill the 100-level history, and a checkpoint older than that can no longer be reached.
-- **A muted mixer track keys nothing, but its meter still moves.** With track 1 muted, `getTrackPeaks(1)` read the kick as before (-2.4 dB) and the limiter it keyed on track 3 stopped ducking (-8.3 dB where it had read -12.8 dB). `isTrackMuted` read in the same request as `muteTrack` still returned the old state.
+- **A muted mixer track keys nothing, but its meter still moves.** With track 1 muted, `getTrackPeaks(1)` read the kick as before (-8.2 dBFS) and the limiter it keyed on track 3 stopped ducking (-22.1 dBFS where it had read -29.6 dBFS). `isTrackMuted` read in the same request as `muteTrack` still returned the old state.
+- **`mixer.getTrackPeaks` answers on the meter's scale, not as an amplitude.** An 808 kick on insert 1, alone, fader swept from +5 to -36 dB, each level read for 2.2 s every 5 ms, left and right apart:
+
+  | fader dB | `getTrackPeaks` L / R | `getLastPeakVol` L / R |
+  | ---: | :--- | :--- |
+  | +5.0 | 0.8826 / 0.9048 | 0.6361 / 0.6932 |
+  | 0.0 | 0.7368 / 0.7584 | 0.3586 / 0.3908 |
+  | -6.0 | 0.5672 / 0.5875 | 0.1788 / 0.1948 |
+  | -12.0 | 0.4122 / 0.4304 | 0.0894 / 0.0975 |
+  | -18.0 | 0.2778 / 0.2945 | 0.0449 / 0.0490 |
+  | -24.0 | 0.1752 / 0.1864 | 0.0225 / 0.0246 |
+  | -36.0 | 0.0562 / 0.0607 | 0.0057 / 0.0062 |
+
+  `getLastPeakVol` (what leaves the master) is linear: it halves with every 6.02 dB on the fader, as a loopback capture of the sound did (-3.0, -6.0, -12.0 and -18.0 dB). `getTrackPeaks` follows `amplitude = (e^(k*v) - 1) / (e^k - 1)` with `k = 3.74`, so 1.0 is 0 dBFS on both; over the 30 readings the largest error is 0.09 dB. Read as an amplitude, the kick at -8.2 dBFS shows as -2.4 dB and a 12 dB fader move as 4.9 dB. Mode 2 is the larger of left (0) and right (1). The master's own `getTrackPeaks` equalled the track's with nothing else playing.
+- **The track meter reads a short hit low.** Against `getLastPeakVol`, each alone on its insert: the kick agreed to 0.1 dB, a hat read 1.2 to 1.5 dB low, a clap 1.6 to 2.4 dB, a snare 1.9 to 2.9 dB. The meter's value changes about every 25 to 30 ms; `getLastPeakVol` falls much faster and is nearer the sample peak.
+- **A mixer mute shows 20 to 70 ms after the write, and FL judges the next write against what it still shows.** After `muteTrack(2, 1)`, `isTrackMuted(2)` first returned 1 after 20, 39 and 68 ms in three tries (requests 10 ms apart). `muteTrack(2, 1)` then `muteTrack(2, 0)`, in one request or in two requests one after the other, left the track muted; with 20 ms or more between them the second write held, but through the script's `set` op 50 ms was still too short. Channel mutes, playlist track mutes and `soloTrack` read back in the same request. The script therefore remembers a mute it wrote, answers with it, and writes it again from `OnIdle` if FL shows something else 150 ms later.
 - **The song position moves in steps of about 18 ticks** at 130 BPM and 96 PPQ (one audio buffer), and the same positions come round again on the next pass of a looped pattern, so two passes can be compared reading by reading.
 - **A new project's inserts look unused.** The template routes each channel to its own insert and leaves the insert named `Insert N`, at 0.8, centred, with no plugin: nothing but the channel's own target says it is in use. The mixer list therefore also asks every channel where it plays.
 - **Undo does not take back a move on a mixer track's own EQ.** `setEqGain` and `setEqFrequency` add no undo level (the history hint stayed at `2/100`), and `undoUp` after a `saveUndo` left the gain where it was. The journal keeps the band's old values and writes them back. The peak band's default width is 0.267; a cut of 3.6 dB at 3.5 kHz lowered a clap's 2 to 6 kHz band by 2.5 dB.
