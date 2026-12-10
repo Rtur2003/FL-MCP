@@ -601,6 +601,25 @@ def _act_sidechain(body: dict[str, Any], get_bridge: Any, bridge_factory: Any) -
     return {"ok": True, "action": "sidechain", "result": res}
 
 
+def _act_mix(body: dict[str, Any], get_bridge: Any, bridge_factory: Any) -> dict[str, Any]:
+    """Check the mix as `fl_mix action=doctor` does; with `fix`, make its safe corrections."""
+    import re
+
+    from fl_mcp import chain, mixing
+
+    b = get_bridge()
+    seconds = min(max(float(body.get("seconds") or 4), 1.0), 30.0)
+    if body.get("fix"):
+        res = mixing.fix_mix(b.call, seconds)
+        poll_fl_once(bridge_factory, bridge=b)
+        return {"ok": True, "action": "mix", "result": res}
+    doc = chain.doctor(b.call, seconds)
+    loud = re.search(r"targets='([\d,]+)'", str(doc.get("next") or ""))
+    doc["loudest"] = [int(t) for t in loud.group(1).split(",")] if loud else []
+    telemetry.update_snapshot(doctor=doc)
+    return {"ok": True, "action": "mix", "result": doc}
+
+
 _HOST_ACTIONS = {
     "draft_mode": _act_draft,
     "draft_discard": _act_draft,
@@ -653,6 +672,8 @@ def dispatch_action(
             return _act_listen(body, get_bridge)
         if action == "sidechain":
             return _act_sidechain(body, get_bridge, bridge_factory)
+        if action == "mix":
+            return _act_mix(body, get_bridge, bridge_factory)
         return {"ok": False, "action": action, "error": f"unknown action: {action}"}
     except (Exception, SystemExit) as exc:
         return {"ok": False, "action": action, "error": str(exc)}
