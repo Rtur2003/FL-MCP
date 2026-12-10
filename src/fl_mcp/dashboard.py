@@ -559,6 +559,9 @@ def _act_listen(body: dict[str, Any], get_bridge: Any) -> dict[str, Any]:
     from fl_mcp import listen
 
     seconds = min(max(float(body.get("seconds") or 4), 1.0), 30.0)
+    if body.get("tracks"):
+        each = listen.apart(get_bridge().call, [int(t) for t in body["tracks"]], seconds)
+        return {"ok": True, "action": "listen", "result": each}
     heard = listen.hear(get_bridge().call, seconds)
     if heard.get("silent"):
         return {
