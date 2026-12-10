@@ -11,7 +11,20 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from fl_mcp import __version__, audio, desk, install, library, paths, render, uiload, units
+from fl_mcp import (
+    __version__,
+    audio,
+    desk,
+    draft,
+    guides,
+    install,
+    library,
+    listen,
+    paths,
+    render,
+    uiload,
+    units,
+)
 from fl_mcp.bridge import SCRIPT_VERSION
 
 OK, FAIL, SKIP = "ok", "fail", "skip"
@@ -128,6 +141,7 @@ class Run:
             raise Skip("no used mixer track besides the master")
         index, before = row[0], row[2]
         probe = 0.5 if abs(before - 0.5) > 0.05 else 0.6
+        self.ctx["wrote"] = index
         try:
             now = self.call({"o": "set", "k": "mixer", "i": index, "p": {"volume": probe}})
             if not _near(now["vol"], probe, 0.02):
@@ -191,6 +205,55 @@ class Run:
             f"track {index} level and name changed, then {back['moved']} undo steps and "
             f"{back['restored']} restored values brought both back"
         )
+
+    def feed_mark(self) -> None:
+        """Where the change feed stands before this run writes anything."""
+        try:
+            self.ctx["feed"] = self.call({"o": "changes", "raw": 1})
+        except Exception:
+            pass
+
+    def change_feed(self) -> str:
+        """The writes of the checks above must not come back as edits made by hand."""
+        before, index = self.ctx.get("feed"), self.ctx.get("wrote")
+        if before is None or index is None:
+            raise Skip("needs the mixer write check")
+        time.sleep(0.3)  # FL reports a write back within tens of milliseconds
+        after = self.call({"o": "changes", "since": before["e"], "raw": 1})
+        sent, own, lag = after["reports"]
+        if sent == before["reports"][0]:
+            raise Skip("this FL Studio sent no report for a mixer edit, so hand edits go unseen")
+        by_hand = after.get("mixer")
+        if isinstance(by_hand, list) and index in by_hand:
+            raise RuntimeError(
+                f"this run's own edit of track {index} came back as an edit made by hand"
+            )
+        return (
+            f"{sent} reports from FL, {own} of them this server's own edits "
+            f"(FL reported the last one {lag} ms after the write)"
+        )
+
+    def staging(self) -> str:
+        info = draft.brief()
+        if not info["draft"]:
+            return "draft mode off: edits go to FL at once"
+        return f"draft mode on, {len(info['pending'])} staged edits wait for apply"
+
+    def playbooks(self) -> str:
+        empty = [key for key in guides.TOPICS if not guides.body(key).strip()]
+        if empty:
+            raise RuntimeError(f"playbooks without text: {', '.join(empty)}")
+        return f"{len(guides.TOPICS)} playbooks (fl_api module=guide, fl://guide/<key>, prompts)"
+
+    def listening(self) -> str:
+        why = listen.missing()
+        if why:
+            raise Skip(why)
+        try:
+            x, fs, device = listen.capture(0.3)
+        except listen.ListenError as exc:
+            raise Skip(str(exc)) from None
+        return f"{len(x) / fs:.1f} s recorded from '{device}' (fl_mix action=listen)"
 
     def plugin_params(self) -> str:
         out = self.ctx["plugins"]
@@ -316,6 +379,7 @@ def run(call: Call, deep: str | None = None) -> dict[str, Any]:
             "mixer write",
             "tempo write",
             "rollback",
+            "change feed",
             "plugin params",
         ):
             t.results.append({"check": name, "status": SKIP, "detail": "no link to FL", "ms": 0})
@@ -323,9 +387,11 @@ def run(call: Call, deep: str | None = None) -> dict[str, Any]:
         t.check("status", t.status)
         t.check("features", t.features)
         t.check("lists", t.lists)
+        t.feed_mark()
         t.check("mixer write", t.mixer_write if "mixer" in t.ctx else _skip("lists failed"))
         t.check("tempo write", t.tempo_write)
         t.check("rollback", t.rollback)
+        t.check("change feed", t.change_feed)
         t.check("plugin params", t.plugin_params if "plugins" in t.ctx else _skip("lists failed"))
         t.check("plugin real units", t.plugin_units)
         t.check("plugin presets", t.presets)
@@ -336,7 +402,10 @@ def run(call: Call, deep: str | None = None) -> dict[str, Any]:
     t.check("piano roll script", t.piano_roll)
     t.check("FL MIDI settings", t.fl_midi)
     t.check("library", t.library_index)
+    t.check("draft mode", t.staging)
+    t.check("playbooks", t.playbooks)
     t.check("audio analysis", t.audio_tools)
+    t.check("live listening", t.listening)
     t.check("command-line render", t.renderer)
     t.check("desktop", t.desktop)
     count = {s: sum(1 for r in t.results if r["status"] == s) for s in (OK, FAIL, SKIP)}
