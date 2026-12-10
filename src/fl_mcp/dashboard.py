@@ -555,12 +555,14 @@ def _act_session(
 
 
 def _act_listen(body: dict[str, Any], get_bridge: Any) -> dict[str, Any]:
-    """Play the project for a few seconds and measure what reaches the output device."""
+    """Play the project for a few seconds and measure what reaches the output device. With
+    `tracks`, hear those one at a time; with `cut` as well, cut the bands they crowd."""
     from fl_mcp import listen
 
     seconds = min(max(float(body.get("seconds") or 4), 1.0), 30.0)
     if body.get("tracks"):
-        each = listen.apart(get_bridge().call, [int(t) for t in body["tracks"]], seconds)
+        tracks = [int(t) for t in body["tracks"]]
+        each = listen.apart(get_bridge().call, tracks, seconds, cut=bool(body.get("cut")))
         return {"ok": True, "action": "listen", "result": each}
     heard = listen.hear(get_bridge().call, seconds)
     if heard.get("silent"):

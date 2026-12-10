@@ -1743,7 +1743,8 @@
             </select>
           </div>
           <button type="submit" class="primary" id="apartBtn" aria-describedby="apartNote">Listen to each</button>
-          <span class="meta-note" id="apartNote">Mutes the other tracks while each one plays, then puts every mute back.</span>
+          <button type="button" id="apartCutBtn" aria-describedby="apartNote">Listen and cut</button>
+          <span class="meta-note" id="apartNote">Mutes the other tracks while each one plays, then puts every mute back. Listen and cut also lowers the band two tracks crowd, on the mixer EQ of the one it matters less to.</span>
         </form>
         <div id="apartBox" class="empty">No tracks heard yet.</div>
       </div>
@@ -2209,6 +2210,17 @@
       return `${f(lo)} to ${f(hi)}`;
     }
 
+    function bandName(key) {
+      return APART_BANDS.find(([k]) => k === key)[1].toLowerCase();
+    }
+
+    function forPeople(why) {
+      // the reasons are written for an AI client and name its tools
+      return String(why)
+        .replace(/ with fl_mix action=sidechain.*$/, " with the sidechain form on the Mixer tab")
+        .replace(/: change it with an EQ plugin and fl_param$/, ", so it was not changed");
+    }
+
     function renderApart(r) {
       const name = new Map(r.rows.map((row) => [row[0], row[1]]));
       const hit = new Set(r.collisions.flatMap((c) => c.tracks.map((t) => `${t}:${c.band}`)));
@@ -2223,12 +2235,18 @@
         }).join("");
         return `<tr><th scope="row">${row[0]} ${esc(row[1])}</th><td class="num">${row[2] == null ? "" : Number(row[2]).toFixed(1)}</td><td class="num">${Number(row[3]).toFixed(1)}</td>${cells}</tr>`;
       }).join("");
+      const done = new Set((r.cuts || []).map((c) => `${c.track}:${c.band}`));
       const hits = r.collisions.map((c) => {
         const [a, b] = c.tracks;
         const keep = c.cut === a ? b : a;
-        const band = APART_BANDS.find(([k]) => k === c.band)[1].toLowerCase();
-        return `<li><strong>${esc(name.get(c.cut))}</strong> and ${esc(name.get(keep))} are ${c.gap_db.toFixed(1)} dB apart in the ${band} band (${hzRange(c.hz[0], c.hz[1])}). Cut ${esc(name.get(c.cut))} there.</li>`;
+        return `<li><strong>${esc(name.get(c.cut))}</strong> and ${esc(name.get(keep))} are ${c.gap_db.toFixed(1)} dB apart in the ${bandName(c.band)} band (${hzRange(c.hz[0], c.hz[1])}).${done.has(`${c.cut}:${c.band}`) ? "" : ` Cut ${esc(name.get(c.cut))} there.`}</li>`;
       }).join("");
+      const cuts = (r.cuts || []).map((c) => {
+        const landed = c.measured_db == null ? "it was not heard again"
+          : `its ${bandName(c.band)} band measured ${Math.abs(c.measured_db).toFixed(1)} dB ${c.measured_db <= 0 ? "lower" : "higher"}`;
+        return `<li>Cut <strong>${esc(name.get(c.track))}</strong> by ${Math.abs(c.gain_db).toFixed(1)} dB (${esc(c.eq)}): ${landed}.</li>`;
+      }).join("") + (r.skipped || []).map((k) =>
+        `<li>Left <strong>${esc(name.get(k.track) || `track ${k.track}`)}</strong> alone in the ${bandName(k.band)} band: ${esc(forPeople(k.why))}.</li>`).join("");
       const silent = (r.silent || []).length ? `<p class="meta-note">Nothing was heard from track ${r.silent.join(", ")}.</p>` : "";
       $("apartMeta").textContent = `${r.per_track_s.toFixed(1)} s each on ${r.device || "the output device"}`;
       $("apartBox").className = "";
@@ -2237,10 +2255,11 @@
         <thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>` : "")
         + (hits ? `<ul class="apart-hits" aria-label="Crowded bands">${hits}</ul>`
           : (r.rows.length > 1 ? '<p class="meta-note">No two of these tracks crowd the same band.</p>' : ""))
+        + (cuts ? `<ul class="apart-hits" aria-label="Cuts made">${cuts}</ul>` : "")
         + silent;
     }
 
-    async function listenApart() {
+    async function listenApart(cut = false) {
       const tracks = [...$("apartTracks").querySelectorAll("input:checked")].map((i) => Number(i.value));
       if (!tracks.length || tracks.length > APART_MAX) {
         const msg = tracks.length ? `Pick at most ${APART_MAX} tracks.` : "Pick at least one track.";
@@ -2248,19 +2267,22 @@
         announce(msg);
         return;
       }
-      const btn = $("apartBtn");
-      btn.disabled = true;
+      const buttons = [$("apartBtn"), $("apartCutBtn")];
+      buttons.forEach((b) => { b.disabled = true; });
       $("apartNote").textContent = `Listening to ${tracks.length} ${tracks.length === 1 ? "track" : "tracks"}, one after the other`;
       try {
-        const out = await runAction({ action: "listen", tracks, seconds: Number($("apartSeconds").value) }, "Listen to each");
+        const out = await runAction({ action: "listen", tracks, seconds: Number($("apartSeconds").value), cut }, cut ? "Listen and cut" : "Listen to each");
         if (out.ok && out.result) {
           renderApart(out.result);
-          $("apartNote").textContent = "Every mute is back as it was.";
+          const made = (out.result.cuts || []).length;
+          $("apartNote").textContent = made
+            ? `${made} ${made === 1 ? "cut" : "cuts"} made on the mixer EQ. Roll back on the Session tab to take ${made === 1 ? "it" : "them"} back.`
+            : cut ? "Nothing was cut. Every mute is back as it was." : "Every mute is back as it was.";
         } else {
           $("apartNote").textContent = out.error || "The tracks were not heard.";
         }
       } finally {
-        btn.disabled = false;
+        buttons.forEach((b) => { b.disabled = false; });
       }
     }
 
@@ -2899,6 +2921,7 @@
       ev.preventDefault();
       await listenApart();
     });
+    $("apartCutBtn").addEventListener("click", () => listenApart(true));
 
     $("composeForm").addEventListener("submit", async (e) => {
       e.preventDefault();

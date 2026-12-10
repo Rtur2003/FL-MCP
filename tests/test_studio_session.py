@@ -266,6 +266,11 @@ def test_the_studio_hears_tracks_one_at_a_time(studio, monkeypatch):
 
     assert "in use: 1 Kick" in studio.act(action="listen", tracks=[77])["error"]
 
+    spans.clear()
+    cut = studio.act(action="listen", tracks=[1, 3], seconds=2, cut=True)["result"]
+    assert "cuts" not in cut and spans == [2.0, 2.0]  # two low ends: a sidechain's job
+    assert cut["skipped"][0]["track"] in (1, 3) and "sidechain" in cut["skipped"][0]["why"]
+
 
 def test_the_audio_tab_hears_tracks_one_at_a_time():
     html = dashboard.load_html()
@@ -274,6 +279,7 @@ def test_the_audio_tab_hears_tracks_one_at_a_time():
         assert f'id="{control}"' in panel
     assert "<legend>Tracks to hear</legend>" in panel and '<label for="apartSeconds">' in panel
     assert 'action: "listen", tracks' in html and "fillPicks(tracks)" in html
+    assert 'id="apartCutBtn"' in panel and "listenApart(true)" in html
 
 
 def test_the_mixer_tab_has_a_sidechain_form():
