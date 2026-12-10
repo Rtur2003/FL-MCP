@@ -14,7 +14,7 @@ Someone's unfinished song is open. Every change must be one they can see, check 
 2. **Mark the point.** `fl_transport action=checkpoint`.
 3. **Change one thing.** One fader group, one pattern, one plugin.
 4. **Read it back.** The answer of a write holds the values after it; for anything larger, list it again.
-5. **Measure when sound is involved.** `fl_mix action=meter` or a render with `fl_audio`.
+5. **Measure when sound is involved.** `fl_mix action=meter` for peaks, `fl_mix action=listen` for loudness and spectrum while it plays, or a render with `fl_audio`.
 6. **Keep it or take it back.** `fl_transport action=rollback` returns to the checkpoint.
 
 ## Taking things back

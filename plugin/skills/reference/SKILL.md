@@ -20,6 +20,8 @@ A reference answers "how loud, how bright, how wide, how dynamic" with a record 
 
 Judge tone at equal loudness. A master is louder than a mix in progress, and louder always sounds brighter and fuller. Read the tonal list, not your impression of it.
 
+Between renders, `fl_mix action=listen seconds=8 bar=<the chorus>` returns a `file`; `fl_audio action=compare path=<that file> reference=<reference>` gives the tonal and width differences of that passage in seconds. Ignore its loudness difference: what was heard follows the system volume.
+
 ## Turn differences into moves
 
 | The comparison says | Move | Where |
