@@ -515,6 +515,9 @@ def _act_draft(body: dict[str, Any], _http_port: int) -> dict[str, Any]:
     return {"ok": True, "action": "draft_discard", "dropped": dropped, **draft.brief()}
 
 
+_APPLY_LOCK = threading.Lock()  # two applies at once would swap the bridge under each other
+
+
 def _act_session(
     action: str, body: dict[str, Any], get_bridge: Any, bridge_factory: Any
 ) -> dict[str, Any]:
@@ -527,11 +530,16 @@ def _act_session(
         import anyio
 
         # The tools talk to FL through server.bridge; this thread has no event loop of its own.
-        prev, server.bridge = server.bridge, b
+        if not _APPLY_LOCK.acquire(blocking=False):
+            return {"ok": False, "action": action, "error": "an apply is already running"}
         try:
-            res = anyio.run(server._apply_staged)
+            prev, server.bridge = server.bridge, b
+            try:
+                res = anyio.run(server._apply_staged)
+            finally:
+                server.bridge = prev
         finally:
-            server.bridge = prev
+            _APPLY_LOCK.release()
         if res.get("failed"):
             out["ok"] = False
             out["error"] = f"{res['failed']['call']}: {res['failed']['error']}"
