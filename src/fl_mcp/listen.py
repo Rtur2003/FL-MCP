@@ -9,6 +9,7 @@ device cannot be heard this way.
 
 from __future__ import annotations
 
+import math
 import os
 import sys
 import time
@@ -19,6 +20,7 @@ from typing import Any
 
 from fl_mcp import audio
 from fl_mcp.paths import data_dir
+from fl_mcp.produce import rows
 
 RATE = 48000
 SILENT_DB = -70.0
@@ -152,5 +154,191 @@ def hear(
         out["note"] = (
             "the whole device mix at the volume the system gives FL Studio: trust the "
             "balance, width and dynamics; for release loudness and true peak, render"
+        )
+    return out
+
+
+MAX_TRACKS = 8
+APART_BUDGET_S = 60.0
+
+
+def _band_levels(x: Any, fs: int) -> dict[str, float]:
+    """Level of each band in dB, not as a share: two captures can be set side by side."""
+    _, signal, _ = audio._libs()
+    mono = x.mean(axis=1).astype("float64")
+    freqs, power = signal.welch(mono, fs, window="hann", nperseg=min(8192, len(mono)))
+    return {
+        name: 10 * math.log10(max(float(power[(freqs >= lo) & (freqs < hi)].sum()), 1e-20))
+        for name, lo, hi in audio.BANDS
+    }
+
+
+def collisions(levels: dict[int, dict[str, float]], top: int = 8) -> list[dict[str, Any]]:
+    """Pairs of tracks that both put much of their energy into one band at a similar level.
+
+    A band counts for a track when it is within 12 dB of that track's strongest band; two tracks
+    collide there when their levels are within 9 dB of each other. The track the band matters
+    less to is the one to cut. A score under 0.25 is two tracks that only brush each other."""
+    found = []
+    order = sorted(levels)
+    weight = {t: {b: 1 - (max(v.values()) - v[b]) / 12 for b in v} for t, v in levels.items()}
+    for i, a in enumerate(order):
+        for b in order[i + 1 :]:
+            for name, lo, hi in audio.BANDS:
+                wa, wb = weight[a][name], weight[b][name]
+                gap = abs(levels[a][name] - levels[b][name])
+                score = round((1 - gap / 9) * min(wa, wb), 2)
+                if wa <= 0 or wb <= 0 or gap > 9 or score < 0.25:
+                    continue
+                cut = a if (wa, levels[a][name]) < (wb, levels[b][name]) else b
+                found.append(
+                    {
+                        "tracks": [a, b],
+                        "band": name,
+                        "hz": [lo, hi],
+                        "gap_db": round(gap, 1),
+                        "score": score,
+                        "cut": cut,
+                    }
+                )
+    found.sort(key=lambda c: -c["score"])
+    return found[:top]
+
+
+def _flow(call: Call, routes: list[tuple[int, int]]) -> dict[int, set[int]]:
+    """Which insert plays into which, through a route that carries audio."""
+    if not routes:
+        return {}
+    level = call({"o": "call", "c": [["mixer.getRouteToLevel", a, b] for a, b in routes]})
+    out: dict[int, set[int]] = {}
+    for (a, b), lv in zip(routes, level, strict=True):
+        if isinstance(lv, (int, float)) and lv > 0.0:
+            out.setdefault(a, set()).add(b)
+    return out
+
+
+def _with(track: int, flow: dict[int, set[int]]) -> set[int]:
+    """The track, what plays into it and what it plays into: all of them stay audible."""
+    back: dict[int, set[int]] = {}
+    for a, outs in flow.items():
+        for b in outs:
+            back.setdefault(b, set()).add(a)
+    keep = {track}
+    for graph in (flow, back):
+        todo = [track]
+        while todo:
+            for nxt in graph.get(todo.pop(), ()):
+                if nxt not in keep:
+                    keep.add(nxt)
+                    todo.append(nxt)
+    return keep
+
+
+def apart(
+    call: Call,
+    tracks: list[int],
+    seconds: float = 6.0,
+    bar: float | None = None,
+    *,
+    record: Callable[[float], tuple[Any, int, str]] = capture,
+    sleep: Callable[[float], None] = time.sleep,
+) -> dict[str, Any]:
+    """Hear mixer tracks one at a time and say where two of them crowd the same band.
+
+    FL's own solo is not used: taking a solo off unmutes every track, and a solo keeps the
+    target of a level 0 route audible. Every other used insert is muted for the capture and all
+    mutes are put back as they were. `seconds` is per track."""
+    why = missing()
+    if why:
+        raise ListenError(why)
+    mixer = rows(call, "mixer")
+    chans = rows(call, "channels")
+    # the mixer list holds inserts that were changed from their defaults; one at its defaults
+    # that a channel plays into is in use all the same, and is called by that channel
+    names = {int(c[7]): c[1] for c in reversed(chans) if int(c[7]) > 0}
+    for r in mixer:
+        if int(r[0]) > 0 and (int(r[0]) not in names or r[1] != f"Insert {r[0]}"):
+            names[int(r[0])] = r[1]
+    wanted = list(dict.fromkeys(tracks))
+    if not wanted or len(wanted) > MAX_TRACKS or any(t not in names for t in wanted):
+        raise ListenError(
+            f"give 1 to {MAX_TRACKS} mixer tracks that are in use, for example '1,2,5'; in use: "
+            + ", ".join(f"{t} {names[t]}" for t in sorted(names))
+        )
+    if any(r[5] for r in mixer):
+        raise ListenError("a mixer track is soloed: take the solo off first")
+    used = sorted(names)
+    before = dict.fromkeys(used, 0)
+    before.update({int(r[0]): int(bool(r[4])) for r in mixer if int(r[0]) > 0})
+    span = max(1.0, min(seconds, APART_BUDGET_S / len(wanted)))
+    flow = _flow(call, [(int(r[0]), int(d)) for r in mixer if int(r[0]) > 0 for d in r[7] if d])
+    status = call({"o": "status"})
+    now = dict(before)
+
+    def mute(want: dict[int, int]) -> None:
+        moves = [["mixer.muteTrack", t, m] for t, m in want.items() if now[t] != m]
+        if moves:
+            call({"o": "call", "c": moves})
+            now.update(want)
+
+    if bar is not None:
+        call({"o": "tr", "a": "position", "v": bar})
+    start = int(call({"o": "call", "c": [["transport.getSongPos", 2]]})[0])
+    heard: dict[int, dict[str, Any]] = {}
+    levels: dict[int, dict[str, float]] = {}
+    device = ""
+    try:
+        for track in wanted:
+            keep = _with(track, flow)
+            mute({t: int(t not in keep) for t in used})
+            call({"o": "call", "c": [["transport.setSongPos", start, 2]]})
+            if not status["play"]:
+                call({"o": "tr", "a": "play"})
+            try:
+                sleep(0.2)  # the mutes and the first audio buffer take a moment
+                x, fs, device = record(span)
+            finally:
+                if not status["play"]:
+                    call({"o": "tr", "a": "stop"})
+            heard[track] = measure(x, fs)
+            if not heard[track].get("silent"):
+                levels[track] = _band_levels(x, fs)
+    finally:
+        mute(before)
+    bands = [name for name, _, _ in audio.BANDS]
+    table = []
+    for track in wanted:
+        m = heard[track]
+        if not m.get("silent"):
+            table.append(
+                [
+                    track,
+                    names[track],
+                    m["lufs_i"],
+                    round(m["peak_db"], 1),
+                    *(m["bands_db"][b] for b in bands),
+                ]
+            )
+    out: dict[str, Any] = {
+        "device": device,
+        "per_track_s": round(span, 1),
+        "cols": ["track", "name", "lufs", "peak_db", *bands],
+        "rows": table,
+        "collisions": collisions(levels),
+    }
+    silent = [t for t in wanted if heard[t].get("silent")]
+    if silent:
+        out["silent"] = silent
+    out["note"] = (
+        "each track alone with what plays into it and what it plays into; band columns are "
+        "shares of that track's energy in dB. Levels follow the system's volume for FL Studio, "
+        "so compare tracks with each other, not with a target. For each collision, cut the "
+        "'cut' track in that band, or below 250 Hz duck it with fl_mix action=sidechain"
+    )
+    straight = [c[1] for c in chans if int(c[7]) == 0 and c[2] != "automation"]
+    if straight:
+        out["note"] += (
+            "; channels that play straight into the master are in every capture: "
+            + ", ".join(straight[:6])
         )
     return out
