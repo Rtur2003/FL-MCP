@@ -2324,6 +2324,7 @@
       fillTracks($("scSource"), tracks, 0);
       fillTracks($("scTarget"), tracks, 1);
       fillPicks(tracks);
+      const carries = new Map(tracks);
       const pks = new Map((studio.peaks?.rows || []).map((r) => [r[0], r]));
       const clips = new Set(studio.peaks?.clipping || []);
       $("mixMeta").textContent = mix.length ? `${mix.length} active` : "";
@@ -2360,7 +2361,7 @@
           : "";
         return `<div class="strip">
       <div class="idx">${i === 0 ? "MASTER" : "INS " + i}</div>
-      <div class="name" title="${esc(name)}">${esc(name)}</div>
+      <div class="name" title="${esc(name)}">${esc(carries.get(i) ?? name)}</div>
       <div class="meter-well" title="${esc(pkLabel || "Level")}">
         <div class="db-scale" aria-hidden="true"><span>0</span><span>-6</span><span>-12</span><span>-24</span><span>-48</span></div>
         <div class="meter"><div class="${barCls}" style="height:${lPct}%"></div><div class="${barCls}" style="height:${rPct}%"></div></div>
