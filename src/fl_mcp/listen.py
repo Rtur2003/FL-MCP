@@ -405,6 +405,7 @@ def apart(
     skipped: list[dict[str, Any]] = []
     left: list[dict[str, Any]] | None = None
     unheard = ""
+    sent = False
     together = {t: _with(t, flow) for t in wanted}
     try:
         hear_each(wanted, levels)
@@ -422,14 +423,25 @@ def apart(
                 }
                 for c in cuts
             ]
-            lost = send(call, ops, "cut colliding bands")
+            sent = True  # from here on FL may hold the cuts: whatever happens, name them
+            try:
+                lost = send(call, ops, "cut colliding bands")
+            except Exception as exc:
+                on = ", ".join(str(c["track"]) for c in cuts)
+                raise ListenError(
+                    f"the EQ cuts on tracks {on} were sent but FL did not confirm them ({exc}): "
+                    "fl_transport action=rollback takes back any that arrived"
+                ) from exc
             for c in cuts:
                 c.pop("eq_band")
             after = dict(levels)
-            try:  # the cuts are in FL now: whatever happens next, the answer must name them
+            first = dict(heard)
+            try:
                 hear_each([c["track"] for c in cuts], after)
             except Exception as exc:
                 unheard = str(exc)
+                heard.clear()  # a pass that stopped half-way: keep the rows of one moment
+                heard.update(first)
             else:
                 for c in cuts:
                     if c["track"] in after:
@@ -442,7 +454,7 @@ def apart(
             mute(before)
         except Exception as exc:
             stuck = ", ".join(str(t) for t in used if now[t] != before[t])
-            made = ", ".join(str(c["track"]) for c in cuts if "eq_band" not in c)
+            made = ", ".join(str(c["track"]) for c in cuts) if sent else ""
             raise ListenError(
                 f"the mutes could not be put back ({exc}): check tracks {stuck} in the mixer"
                 + (
@@ -495,7 +507,8 @@ def apart(
     if unheard:
         out["note"] += (
             "The cuts were made on the mixer's own EQ but could not be heard again (see "
-            "not_measured): fl_transport action=rollback takes them back"
+            "not_measured), so rows are the tracks before the cuts: fl_transport "
+            "action=rollback takes them back"
         )
     elif cuts:
         out["note"] += (

@@ -582,6 +582,29 @@ async def test_fl_audio_master_needs_the_desk_and_a_limiter(wired, monkeypatch, 
     assert "needs fl_desk" in await run("fl_audio", {"action": "master"}, expect_error=True)
 
 
+async def test_fl_audio_master_judges_its_file_against_the_loudness_it_aimed_for(
+    screen, wired, monkeypatch
+):
+    """Without a target the run aims for streaming loudness, and its gates must use the same."""
+    seen = {}
+
+    class Exporter:
+        def export(self, path, fmt):
+            return {"audio": str(path)}
+
+    def report(path, goal, ceiling):
+        seen["goal"] = goal
+        return {}
+
+    monkeypatch.setattr(server.desk, "get", lambda: Exporter())
+    monkeypatch.setattr(server.audio, "report", report)
+    monkeypatch.setattr(
+        server.mastering, "run", lambda call, measure, aim, ceiling: {"aim": aim, "m": measure()}
+    )
+    out = await run("fl_audio", {"action": "master"})
+    assert out["aim"] == seen["goal"] == server.audio.STREAMING_LUFS
+
+
 async def test_fl_audio_master_brings_the_mix_to_the_target(screen, wired, tmp_path):
     np = pytest.importorskip("numpy")
     sf = pytest.importorskip("soundfile")
