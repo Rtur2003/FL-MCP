@@ -99,6 +99,19 @@ def balance(
     }
 
 
+CENTRED = ("kick", "bass", "snare")  # what carries the low end and the backbeat
+_CLEANED = ("snare", "clap", "hat", "ohat", "perc", "chords", "pad", "lead", "arp", "vocal")
+
+
+def _eq_gains(call: Call, tracks: list[int]) -> dict[tuple[int, int], float]:
+    """The gain in dB that the low shelf and the peak band of each track hold now."""
+    keys = [(t, b) for t in tracks for b in (0, 1)]
+    if not keys:
+        return {}
+    got = call({"o": "call", "c": [["mixer.getEqGain", t, b, 1] for t, b in keys]})
+    return {k: float(v) for k, v in zip(keys, got, strict=True) if isinstance(v, (int, float))}
+
+
 def fix_mix(
     call: Call,
     seconds: float = 3.0,
@@ -106,7 +119,11 @@ def fix_mix(
     plan_id: str | None = None,
     style: str | None = None,
 ) -> dict[str, Any]:
-    """One-call automated cleanup: pan spread by role, mud cuts/HPF EQ, and clip protection."""
+    """One-call cleanup: pan spread by role, mud cuts on the mixer EQ and clip protection.
+
+    It writes only where nothing was set: a track somebody panned keeps its place (kick, bass and
+    snare go back to the centre), and an EQ band that already holds a move keeps it. A second
+    call therefore changes nothing."""
     from fl_mcp import chain, plugins_kb
     from fl_mcp.produce import detect_roles, mapping_for, rows, send
 
@@ -146,10 +163,12 @@ def fix_mix(
         "acoustic": acoustic,
         "panned": [],
         "eq": [],
+        "kept": [],
         "attenuated": [],
         "warnings": [],
     }
     seen_tracks: set[int] = set()
+    todo: list[tuple[str, int]] = []
 
     for role, ch in role_channels:
         if ch >= len(chans):
@@ -161,39 +180,50 @@ def fix_mix(
         if track in seen_tracks:
             continue
         seen_tracks.add(track)
-        if acoustic:
-            # Preserve natural acoustic/piano tone & stereo image; only run clip protection below.
-            continue
-        pan = pan_pref.get(role, default_pans.get(role))
+        if not acoustic:  # acoustic: keep the natural tone and image, clip protection only
+            todo.append((role, track))
+
+    pans = {r[0]: float(r[3] or 0.0) for r in mixer}
+    held = _eq_gains(call, [t for _, t in todo])
+    for role, track in todo:
+        now = pans.get(track, 0.0)
+        pan = pan_pref.get(role, 0.0 if role in CENTRED else default_pans.get(role))
         if pan is not None:
             p_val = max(-0.85, min(0.85, float(pan)))
-            ops.append({"o": "set", "k": "mixer", "i": track, "p": {"pan": p_val}})
-            summary["panned"].append([track, role, p_val])
-        # Gentle 3-band built-in mixer EQ cleanup
-        if role in (
-            "snare",
-            "clap",
-            "hat",
-            "ohat",
-            "perc",
-            "chords",
-            "pad",
-            "lead",
-            "arp",
-            "vocal",
-        ):
+            if abs(now - p_val) <= 0.02:
+                pass  # already there
+            elif role in CENTRED or abs(now) <= 0.02:
+                ops.append({"o": "set", "k": "mixer", "i": track, "p": {"pan": p_val}})
+                summary["panned"].append([track, role, p_val])
+            else:  # someone placed it: a spread is a suggestion, not a rule
+                summary["kept"].append([track, role, f"already panned {now:+.2f}"])
+        # Gentle cleanup on the mixer's own three bands
+        if role in _CLEANED:
             hpf = 200 if role in ("hat", "ohat") else 110
-            ops.append({"o": "eq", "i": track, "b": 0, "f": hpf, "g": -4.0})
-            ops.append({"o": "eq", "i": track, "b": 1, "f": 320, "g": -1.5})
-            summary["eq"].append([track, role, f"low-shelf {hpf}Hz -4dB, mud 320Hz -1.5dB"])
+            moves = [(0, hpf, -4.0, f"low-shelf {hpf}Hz -4dB"), (1, 320, -1.5, "mud 320Hz -1.5dB")]
         elif role == "bass":
-            ops.append({"o": "eq", "i": track, "b": 1, "f": 260, "g": -1.5})
-            summary["eq"].append([track, role, "mud 260Hz -1.5dB"])
+            moves = [(1, 260, -1.5, "mud 260Hz -1.5dB")]
+        else:
+            moves = []
+        done = []
+        for band, hz, gain, text in moves:
+            has = held.get((track, band), 0.0)
+            if abs(has - gain) <= 0.3:
+                continue  # this cut is in place already
+            if abs(has) > 0.25:
+                kind = ("low shelf", "peak")[band]
+                summary["kept"].append([track, role, f"its {kind} already holds {has:+.1f} dB"])
+                continue
+            ops.append({"o": "eq", "i": track, "b": band, "f": hz, "g": gain})
+            done.append(text)
+        if done:
+            summary["eq"].append([track, role, ", ".join(done)])
 
     # Quick clip safety check if audio is playing
     used = [r[0] for r in mixer if r[0] > 0]
+    window = max(1.0, min(seconds, 4.0))
     if used:
-        seen = meter(call, [0, *used], max(1.0, min(seconds, 4.0)), bar)
+        seen = meter(call, [0, *used], window, bar)
         for trk, v in seen.items():
             if v["clips"] or v["peak_db"] >= -0.3:
                 delta = round(-max(1.5, v["peak_db"] + 1.5), 1)
@@ -203,6 +233,10 @@ def fix_mix(
     bad = send(call, ops, "mix.fix") if ops else 0
     summary["applied_ops"] = len(ops)
     summary["not_kept"] = bad
+    if summary["attenuated"]:  # a fader moved because of a peak: read the peak again
+        again = meter(call, sorted({0, *(row[0] for row in summary["attenuated"])}), window, bar)
+        summary["peaks_db"] = {t: v["peak_db"] for t, v in again.items()}
+        summary["clipping"] = [t for t, v in again.items() if v["clips"]]
     return summary
 
 

@@ -184,6 +184,44 @@ async def test_the_doctor_lists_problems_worst_first(studio):
     assert out["playing"] is True
 
 
+async def test_the_fixer_leaves_what_was_set_by_hand(studio):
+    """A pan or an EQ band somebody set stays; kick, bass and snare go back to the centre."""
+    f = studio.fake
+    f.tracks[1]["pan"] = 0.3  # the kick, off centre
+    f.tracks[2]["pan"] = 0.4  # the clap, placed by hand
+    f.mixer_setEqGain(4, 1, 0.5 + 3.0 / 36)  # the hat's peak band holds +3 dB
+    out = await run({"action": "fix", "seconds": 1})
+    assert [1, "kick", 0.0] in out["panned"] and f.tracks[1]["pan"] == 0.0
+    assert [4, "hat", -0.18] in out["panned"]
+    kept = [[2, "clap", "already panned +0.40"], [4, "hat", "its peak already holds +3.0 dB"]]
+    assert out["kept"] == kept and f.tracks[2]["pan"] == 0.4
+    assert f.mixer_getEqGain(4, 1, 1) == pytest.approx(3.0)
+    assert [4, "hat", "low-shelf 200Hz -4dB"] in out["eq"]
+    assert [2, "clap", "low-shelf 110Hz -4dB, mud 320Hz -1.5dB"] in out["eq"]
+    assert [3, "bass", "mud 260Hz -1.5dB"] in out["eq"]
+    assert "peaks_db" not in out  # no fader moved, so nothing to read again
+
+    again = await run({"action": "fix", "seconds": 1})  # everything is in place already
+    assert again["applied_ops"] == 0 and again["panned"] == [] and again["eq"] == []
+    assert again["kept"] == kept
+
+
+async def test_the_fixer_reads_a_peak_again_after_pulling_its_fader_down(studio):
+    f = studio.fake
+
+    def peak(i):  # track 2 follows its fader
+        return 1.2 * 10 ** (f.mixer_getTrackVolume(2, 1) / 20) if i == 2 else 0.3 * (i == 0)
+
+    f.peak_fn = peak
+    out = await run({"action": "fix", "seconds": 1})
+    assert out["attenuated"] == [[2, "Insert 2", -3.1]]
+    assert out["peaks_db"]["2"] == pytest.approx(-1.5, abs=0.2) and out["clipping"] == []
+
+    f.peak_fn = lambda i: 1.2 if i == 2 else 0.0  # a clip the fader does not reach
+    out = await run({"action": "fix", "seconds": 1})
+    assert out["clipping"] == [2] and out["peaks_db"]["2"] == 1.6
+
+
 async def test_the_doctor_measures_an_insert_that_is_still_at_its_defaults(studio):
     """A channel plays into insert 2, which nobody renamed or moved: it is measured, it is
     asked for a name, and its chain finding calls it by its part."""
