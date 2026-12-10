@@ -267,9 +267,17 @@ def doctor(
                 "usual order: eq, compressor, drive, modulation, delay, reverb, limiter last",
             )
     found.sort(key=lambda f: SEV[f["sev"]])
-    return {
+    out = {
         "playing": master["active"] > 0,
         "tracks": len(seen),
         "acoustic": acoustic,
         "findings": found,
     }
+    loud = sorted(live, key=lambda t: -seen[t]["peak_db"])[:6]
+    if len(loud) > 1:
+        # peaks cannot show two tracks in one band; hearing them one at a time can
+        out["next"] = (
+            f"fl_mix action=listen targets='{','.join(str(t) for t in sorted(loud))}' hears "
+            "the loudest tracks one at a time and finds the bands two of them crowd"
+        )
+    return out

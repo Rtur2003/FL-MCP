@@ -196,10 +196,14 @@ async def test_the_doctor_measures_an_insert_that_is_still_at_its_defaults(studi
     assert "Insert 2 clips (peak 1.6 dB)" in by_track
     assert "Insert 2 carries signal but has the default name" in by_track
     assert any(w.startswith(f"{part.lower()} has no") for w in by_track), by_track
-    assert out["tracks"] >= 3
+    assert out["tracks"] >= 3 and "next" not in out  # one track playing: nothing to compare
 
     meter = await run({"action": "meter", "seconds": 1})
     assert [2, "Insert 2", 1.6, 1.0] in meter["rows"] and meter["clipping"] == [2]
+
+    f.peaks = {0: 0.3, 1: 0.2, 2: 0.25, 3: 0.0005}
+    out = await run({"action": "doctor", "seconds": 1})
+    assert out["next"].startswith("fl_mix action=listen targets='1,2' hears")
 
 
 async def test_the_doctor_says_when_there_is_nothing_to_hear(studio):

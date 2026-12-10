@@ -273,6 +273,8 @@ async def test_playbooks_are_listed_and_opened_with_one_tool():
 async def test_the_instructions_point_at_the_playbooks():
     async with Client(server.mcp) as client:
         assert "fl_api module=guide" in client.instructions
+        assert "action=draft queues edits" in client.instructions
+        assert "each track alone" in client.instructions and "measure again" in client.instructions
         tools = {t.name: t for t in (await client.list_tools()).tools}
     assert "module=guide" in tools["fl_api"].description
     assert {"draft", "apply", "discard"} <= set(
