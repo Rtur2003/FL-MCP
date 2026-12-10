@@ -5,7 +5,7 @@ import json
 import pytest
 from mcp import Client
 
-from fl_mcp import listen, server
+from fl_mcp import draft, listen, server
 
 np = pytest.importorskip("numpy")
 pytest.importorskip("scipy")
@@ -136,7 +136,13 @@ def band(ears):
     def record(seconds, device=None):
         ears.muted.append(sorted(t for t in (1, 2, 3, 5, 10) if fake.tracks[t]["mute"]))
         ears.heard.append((seconds, fake.playing, fake.ticks))
-        mix = sum(tone(seconds, ears.level[t], hz) for t, hz in HZ.items() if reaches_master(t))
+        # the mixer's own EQ, as one gain for the whole track: enough to see a cut land
+        eq = {t: sum(fake.mixer_getEqGain(t, b, 1) for b in range(3)) for t in HZ}
+        mix = sum(
+            tone(seconds, ears.level[t] * 10 ** (eq[t] / 20), hz)
+            for t, hz in HZ.items()
+            if reaches_master(t)
+        )
         return mix + tone(seconds, 0.0), listen.RATE, "Speakers"
 
     ears.listen = lambda *a, **kw: listen.apart(
@@ -232,6 +238,78 @@ def test_mutes_that_cannot_be_put_back_are_named(band):
         listen.apart(dead, [1], record=band.defaults["record"], sleep=lambda s: None)
 
 
+def test_a_collision_is_cut_on_the_mixer_eq_and_heard_again(band, monkeypatch):
+    monkeypatch.setitem(HZ, 5, 1200.0)  # the lead sits in the snare's band, 6 dB under it
+    band.level[5] = 0.1
+    band.fake.enable_history()
+    band.call({"o": "undo", "a": "mark"})
+    out = band.listen([2, 5], 30, cut=True)
+    assert out["per_track_s"] == 15.0  # a minute in all, and the cut tracks are heard twice
+    assert [h[0] for h in band.heard] == [15.0] * 3 and band.muted[-1] == [1, 2, 3, 10]
+    assert [(c["tracks"], c["band"], c["cut"]) for c in out["collisions"]] == [([2, 5], "mid", 5)]
+    (cut,) = out["cuts"]
+    assert cut["measured_db"] == pytest.approx(-2.7, abs=0.15)
+    assert {**cut, "measured_db": 0} == {
+        "track": 5,
+        "band": "mid",
+        "eq": "peak 1000 Hz",
+        "gain_db": -2.7,
+        "measured_db": 0,
+    }
+    assert out["left"] == [] and "skipped" not in out and "rollback takes them back" in out["note"]
+    assert band.fake.mixer_getEqGain(5, 1, 1) == pytest.approx(-2.7, abs=0.06)
+    assert [t for t in (1, 2, 3, 5, 10) if band.fake.tracks[t]["mute"]] == []
+
+    assert [r[1] for r in band.call({"o": "undo"})["rows"]] == ["mark", "batch"]
+    band.call({"o": "undo", "a": "to"})
+    assert band.fake.mixer_getEqGain(5, 1, 1) == 0.0  # FL's undo alone would have left it
+
+
+def test_a_cut_leaves_alone_what_it_should_not_touch(band, monkeypatch):
+    band.level[3] = 0.1  # kick and sub both live in the low end: that is a sidechain's job
+    out = band.listen([1, 3], cut=True)
+    assert "cuts" not in out and "left" not in out and len(band.heard) == 2
+    assert out["skipped"] == [
+        {
+            "track": 3,
+            "band": "sub",
+            "why": "its strongest band: duck it under track 1 with fl_mix action=sidechain "
+            "targets='1->3'",
+        }
+    ]
+    assert out["note"].endswith("Nothing was cut: see skipped")
+    assert band.fake.eq == {} or all(v["g"] == 0.5 for v in band.fake.eq.values())
+
+    monkeypatch.setitem(HZ, 5, 1200.0)
+    band.level[5] = 0.15
+    band.call({"o": "eq", "i": 5, "b": 1, "f": 320, "g": -1.5})  # a move someone made
+    held = dict(band.fake.eq[(5, 1)])
+    band.heard.clear()
+    out = band.listen([2, 5], cut=True)
+    assert "cuts" not in out and len(band.heard) == 2 and band.fake.eq[(5, 1)] == held
+    assert "its peak already holds -1.5 dB" in out["skipped"][0]["why"]
+
+    band.level[5] = 0.0001  # nothing collides: nothing to do
+    out = band.listen([2, 5], cut=True)
+    assert out["collisions"] == [] and out["note"].endswith("Nothing was cut")
+
+
+def test_one_cut_per_track_for_its_worst_collision():
+    levels = {
+        1: {"sub": -90, "bass": -60, "low_mid": -30, "mid": -20, "high_mid": -22, "high": -60},
+        2: {"sub": -90, "bass": -60, "low_mid": -60, "mid": -21, "high_mid": -20, "high": -60},
+    }
+    levels = {t: {**v, "air": -90} for t, v in levels.items()}
+    hits = listen.collisions(levels)
+    assert [(h["band"], h["cut"]) for h in hits] == [("mid", 2), ("high_mid", 1)]
+    cuts, skipped = listen.plan_cuts(hits, levels)
+    assert skipped == [] and [(c["track"], c["eq"], c["gain_db"]) for c in cuts] == [
+        (2, "peak 1000 Hz", -3.6),
+        (1, "peak 3500 Hz", -3.3),
+    ]
+    assert listen.plan_cuts([], levels) == ([], [])
+
+
 async def test_fl_mix_listen_takes_tracks_from_a_client(band, monkeypatch):
     monkeypatch.setattr(listen.apart, "__kwdefaults__", band.defaults)
     band.level[3] = 0.1
@@ -244,6 +322,12 @@ async def test_fl_mix_listen_takes_tracks_from_a_client(band, monkeypatch):
         out = json.loads(await hear(targets="1, 3", seconds=1))
         assert [r[0] for r in out["rows"]] == [1, 3] and out["collisions"][0]["cut"] == 3
         assert "listen takes mixer tracks" in await hear(targets="kick,bass")
+        draft.set_on(True)
+        try:
+            assert '"rows"' in await hear(targets="1,3", seconds=1)  # hearing is not an edit
+            assert "staged" in await hear(targets="1,3", seconds=1, apply=True)  # a cut is
+        finally:
+            draft.set_on(False)
         monkeypatch.setenv("FL_MCP_READONLY", "1")
         assert "read-only mode" in await hear(targets="1,3")
         assert "heard_s" in await hear(seconds=1)  # the whole mix is still a plain read
