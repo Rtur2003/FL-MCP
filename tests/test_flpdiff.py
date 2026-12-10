@@ -1,0 +1,160 @@
+"""Offline project diff and audit in fl_mcp.flpdiff, on generated projects."""
+
+from pathlib import Path
+
+import pytest
+
+from fl_mcp import flp, flpdiff
+from tests.flpgen import note, template, txt
+
+
+def _write(tmp_path: Path, name: str, raw: bytes) -> Path:
+    path = tmp_path / name
+    path.write_bytes(raw)
+    return path
+
+
+def _edit(raw: bytes, change) -> bytes:
+    project = flp.Flp.parse(raw)
+    change(project)
+    return project.dumps()
+
+
+def _rename_channel(project: flp.Flp, iid: int, name: str) -> None:
+    s, e = project._channel_spans()[iid]
+    for ev in project.events[s:e]:
+        if ev.id == flp.CHAN_NAME:
+            ev.data, ev.raw = txt(name), None
+
+
+def _found(result: dict, what: str) -> list[dict]:
+    return [f for f in result["findings"] if f["what"] == what]
+
+
+def test_identical_projects_report_same(tmp_path):
+    a = _write(tmp_path, "a.flp", template())
+    b = _write(tmp_path, "b.flp", template())
+    assert flpdiff.diff(a, b) == {"same": True}
+
+
+def test_tempo_change_is_the_only_difference(tmp_path):
+    a = _write(tmp_path, "a.flp", template())
+    b = _write(tmp_path, "b.flp", _edit(template(), lambda p: p.set_tempo(128)))
+    assert flpdiff.diff(a, b) == {"same": False, "tempo": [120.0, 128.0]}
+
+
+def test_renamed_channel_is_a_change_not_remove_and_add(tmp_path):
+    a = _write(tmp_path, "a.flp", template())
+    b = _write(tmp_path, "b.flp", _edit(template(), lambda p: _rename_channel(p, 1, "Bass")))
+    assert flpdiff.diff(a, b) == {
+        "same": False,
+        "channels": {"changed": [{"i": 1, "name": "Bass", "what": {"name": ["808 Bass", "Bass"]}}]},
+    }
+
+
+def test_added_notes_show_as_a_pattern_note_count(tmp_path):
+    a = _write(tmp_path, "a.flp", template())
+    notes = [note(0, 24, 60, 0), note(24, 24, 64, 0), note(48, 24, 67, 0)]
+    b = _write(tmp_path, "b.flp", _edit(template(), lambda p: p.put_pattern(1, notes, "Seed")))
+    assert flpdiff.diff(a, b) == {
+        "same": False,
+        "patterns": {"changed": [{"i": 1, "name": "Seed", "what": {"notes": [1, 3]}}]},
+    }
+
+
+def test_added_pattern_is_listed_as_added(tmp_path):
+    a = _write(tmp_path, "a.flp", template())
+    b = _write(
+        tmp_path,
+        "b.flp",
+        _edit(template(), lambda p: p.put_pattern(2, [note(0, 16, 60, 0)], "Bass")),
+    )
+    assert flpdiff.diff(a, b) == {
+        "same": False,
+        "patterns": {"added": [{"i": 2, "name": "Bass", "notes": 1}]},
+    }
+
+
+def test_mixer_level_change_is_reported_per_insert(tmp_path):
+    a = _write(tmp_path, "a.flp", template())
+    b = _write(tmp_path, "b.flp", _edit(template(), lambda p: p.set_mixer_fader(2, raw=6400)))
+    assert flpdiff.diff(a, b) == {
+        "same": False,
+        "mixer": {"changed": [{"i": 2, "what": {"volume": [1.0, 0.5]}}]},
+    }
+
+
+def test_file_that_is_not_a_project_is_refused(tmp_path):
+    good = _write(tmp_path, "good.flp", template())
+    bad = _write(tmp_path, "bad.flp", b"not a project")
+    with pytest.raises(flp.FlpError, match="not an FL Studio project"):
+        flpdiff.diff(good, bad)
+
+
+def test_diff_and_audit_never_write_the_inputs(tmp_path):
+    path = _write(tmp_path, "p.flp", template(sampler=True))
+    before = path.read_bytes()
+    flpdiff.audit(path)
+    flpdiff.diff(path, path)
+    assert path.read_bytes() == before
+
+
+def test_missing_sample_file_is_a_warning(tmp_path):
+    missing = tmp_path / "gone.wav"
+    raw = _edit(template(sampler=True), lambda p: p.add_sampler("Snare", str(missing)))
+    result = flpdiff.audit(_write(tmp_path, "p.flp", raw))
+    [finding] = _found(result, "sample file not found on disk")
+    assert finding["level"] == "warn"
+    assert str(missing) in finding["where"]
+
+
+def test_empty_pattern_not_placed_is_info(tmp_path):
+    raw = _edit(template(), lambda p: p.put_pattern(2, [], "Empty"))
+    result = flpdiff.audit(_write(tmp_path, "p.flp", raw))
+    assert [f["where"] for f in _found(result, "pattern holds no notes")] == ["pattern 2 'Empty'"]
+    assert [f["where"] for f in _found(result, "pattern is not placed in the playlist")] == [
+        "pattern 2 'Empty'"
+    ]
+
+
+def test_channel_without_notes_or_clip_is_info(tmp_path):
+    result = flpdiff.audit(_write(tmp_path, "p.flp", template()))
+    where = [f["where"] for f in _found(result, "channel has no notes and no playlist clip")]
+    assert where == ["channel 1 '808 Bass'", "channel 2 'Lead'"]
+    assert result["project"]["channels"] == 3
+    assert result["project"]["tempo"] == 120.0
+
+
+def test_default_channel_name_is_info(tmp_path):
+    result = flpdiff.audit(_write(tmp_path, "p.flp", template(channels=("Kick", "Sampler"))))
+    assert [f["where"] for f in _found(result, "channel left on its default name")] == [
+        "channel 1 'Sampler'"
+    ]
+
+
+def test_duplicate_channel_names_are_info(tmp_path):
+    result = flpdiff.audit(_write(tmp_path, "p.flp", template(channels=("Lead", "Lead"))))
+    [finding] = _found(result, "2 channels share the name 'Lead'")
+    assert finding["level"] == "info"
+    assert finding["where"] == "channels 0, 1"
+
+
+def test_four_channels_all_on_master_is_a_warning(tmp_path):
+    four = flpdiff.audit(_write(tmp_path, "4.flp", template(channels=("A", "B", "C", "D"))))
+    [finding] = _found(four, "every channel routes to mixer track 0 (Master)")
+    assert finding == {
+        "level": "warn",
+        "what": "every channel routes to mixer track 0 (Master)",
+        "where": "4 channels",
+    }
+    three = flpdiff.audit(_write(tmp_path, "3.flp", template()))
+    assert _found(three, "every channel routes to mixer track 0 (Master)") == []
+
+
+def test_playlist_without_clips_is_a_warning_and_sorts_first(tmp_path):
+    result = flpdiff.audit(_write(tmp_path, "p.flp", template(clips=0)))
+    [finding] = _found(result, "playlist has no clips; Song mode would render silence")
+    assert finding["level"] == "warn"
+    assert result["ok"] is False
+    levels = [f["level"] for f in result["findings"]]
+    assert levels == sorted(levels, key=lambda lvl: lvl != "warn")
