@@ -295,6 +295,37 @@ def test_the_studio_checks_the_mix_and_fixes_what_is_safe(studio, monkeypatch):
     assert studio.act(action="mix", fix=True)["result"]["applied_ops"] == 0  # nothing left to do
 
 
+def test_read_only_mode_holds_for_the_studio_buttons(studio, monkeypatch):
+    monkeypatch.setenv("FL_MCP_READONLY", "1")
+    fake = studio.fake
+    before = (fake.tracks[1]["vol"], fake.tracks[1]["pan"], dict(fake.eq))
+    refused = [
+        {"action": "set", "kind": "mixer", "index": 1, "props": {"volume": 0.4}},
+        {"action": "step", "channel": 0, "step": 3},
+        {"action": "transport", "transport_action": "tempo", "value": 99},
+        {"action": "notes", "chords": "Am7@0:4"},
+        {"action": "rollback"},
+        {"action": "draft_apply"},
+        {"action": "listen", "tracks": [1, 2]},
+        {"action": "listen", "tracks": [1, 2], "cut": True},
+        {"action": "sidechain", "source": 1, "target": 2},
+        {"action": "mix", "fix": True},
+    ]
+    for body in refused:
+        out = studio.act(**body)
+        assert out["ok"] is False and out["error"].startswith(
+            "read-only mode is on (FL_MCP_READONLY=1): the Studio cannot "
+        ), body
+    assert (fake.tracks[1]["vol"], fake.tracks[1]["pan"], dict(fake.eq)) == before
+    assert fake.bpm != 99 and not any(c["steps"] for c in fake.chans)
+
+    # looking and playing stay open
+    assert studio.act(action="transport", transport_action="play")["ok"]
+    assert studio.act(action="transport", transport_action="stop")["ok"]
+    assert studio.act(action="checkpoint")["ok"]
+    assert studio.act(action="notes", chords="Am7@0:4", preview=True)["ok"]
+
+
 def test_the_mixer_tab_has_a_mix_check():
     html = dashboard.load_html()
     panel = html[html.index('id="panel-mixer"') : html.index('id="panel-roll"')]

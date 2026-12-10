@@ -637,6 +637,33 @@ _HOST_ACTIONS = {
 }
 
 
+_LIVE = ("play", "pause", "stop", "record", "loop", "metronome", "position")
+
+
+def _edits(action: str, body: dict[str, Any]) -> str | None:
+    """What a Studio action would change in the open project; None when it only looks or plays.
+
+    It draws the line where the tools draw it, so read-only mode holds for the buttons too."""
+    if action in ("set", "step"):
+        return "edit the project"
+    if action == "transport":
+        act = str(body.get("transport_action") or body.get("a") or "").strip()
+        return None if act in _LIVE else f"set the {act or 'transport'}"
+    if action == "notes":
+        return None if body.get("preview") else "change the piano roll queue"
+    if action == "draft_apply":
+        return "apply staged edits"
+    if action == "rollback":
+        return "roll the project back"
+    if action == "listen" and body.get("tracks"):
+        return "cut bands" if body.get("cut") else "mute the other tracks while listening"
+    if action == "sidechain":
+        return "mute the trigger while measuring" if body.get("measure") else "set a sidechain"
+    if action == "mix" and body.get("fix"):
+        return "fix the mix"
+    return None
+
+
 def dispatch_action(
     body: dict[str, Any],
     *,
@@ -662,6 +689,16 @@ def dispatch_action(
         host_fn = _HOST_ACTIONS.get(action)
         if host_fn is not None:
             return host_fn(body, http_port)
+        what = _edits(action, body)
+        if what:
+            from fl_mcp import server
+
+            if server._is_readonly():
+                return {
+                    "ok": False,
+                    "action": action,
+                    "error": f"read-only mode is on (FL_MCP_READONLY=1): the Studio cannot {what}",
+                }
         if action == "notes":
             return _act_notes(body, get_bridge)
         if action in ("transport", "set", "step"):
