@@ -39,16 +39,17 @@ Tone before loudness: fix a band the `advice` complains about with a gentle EQ i
 
 ## Gates
 
-Read them from `fl_audio action=analyze`. The master is not done while one fails.
+`fl_audio action=analyze genre=<g>` (or `target=<LUFS>`) judges them: `gates.ready` is true when none fails, `gates.failed` lists each failing gate with its value and what it needs, and `gates.not_checked` says what could not be judged (loudness without a target, the stereo gates on a mono file). The master is not done while one fails.
 
 | Gate | Passes when | If it fails |
 | --- | --- | --- |
-| True peak | `true_peak_db` at or under the ceiling | lower the limiter's ceiling; lossy encoders add peaks |
-| Loudness | `lufs_i` within 1 LU of the target | limiter input gain, by the difference |
-| Crest factor | `crest_db` 6 or more, and under 16 outside ambient music | under 6: ease the limiter or lengthen compressor attacks to 20-35 ms; over 16: 1.5-2.5 dB of bus compression at 2:1 |
-| Mono | `stereo.corr` 0.2 or more, `stereo.mono_loss_db` no lower than -3 | find the wide synth or stereo effect that cancels |
-| Low end | `stereo.low_side_db` at or under -14 | keep kick, bass and sub in the centre |
-| Integrity | `integrity.ok` is true | a dropout or a cut tail: render again, check the end marker |
+| `true_peak` | `true_peak_db` at or under the ceiling | lower the limiter's ceiling; lossy encoders add peaks |
+| `loudness` | `lufs_i` within 1 LU of the target | limiter input gain, by the difference |
+| `crest` | `crest_db` 6 or more, and 16 or less unless the target is -15 LUFS or quieter | under 6: ease the limiter or lengthen compressor attacks to 20-35 ms; over 16: 1.5-2.5 dB of bus compression at 2:1 |
+| `mono`, `mono_loss` | `stereo.corr` 0.2 or more, `stereo.mono_loss_db` no lower than -3 | find the wide synth or stereo effect that cancels |
+| `low_end` | `stereo.low_side_db` at or under -14 | keep kick, bass and sub in the centre |
+| `integrity` | `integrity.ok` is true | a dropout or a cut tail: render again, check the end marker |
+| `clipping`, `dc` | no samples flat at full scale, DC offset 0.002 or less | lower what clips before the limiter; a high-pass at 20 Hz on the master |
 
 ## Checks before you say it is done
 

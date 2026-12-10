@@ -125,5 +125,7 @@ def run(
         "passes": history,
         "reached": reached,
         "notes": notes,
-        "final": {k: report.get(k) for k in ("lufs_i", "true_peak_db", "crest_db", "advice")},
+        "final": {
+            k: report.get(k) for k in ("lufs_i", "true_peak_db", "crest_db", "advice", "gates")
+        },
     }
