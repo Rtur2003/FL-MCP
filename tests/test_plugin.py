@@ -229,6 +229,15 @@ def test_the_index_and_search_find_the_right_playbook():
     assert guides.find("stage edits for approval") == "safe"
     assert guides.find("hi-hat roll") == "drums" and guides.find("streaming loudness") == "master"
     assert guides.find("") is None and guides.find("xyzzy") is None
+    # a topic is found by any form of its name, and by whole words only
+    assert guides.find("mixing") == "mix" and guides.find("samples") == "sample"
+    assert guides.find("mastering") == "master" and guides.find("arrangement") == "arrange"
+    assert guides.find("a") is None and guides.find("how") is None
+    assert guides.find("how do i fix the mix") == "mix"
+    assert guides.find("it sounds muddy") == "mix" and guides.find("sound design") == "sound"
+    assert guides.find("hear what plays") == "mix" and guides.find("make it louder") == "mix"
+    assert guides.find("what did i change by hand") == "safe"
+    assert guides.find("compare with a reference track") == "reference"
 
 
 @pytest.mark.parametrize("key", list(guides.TOPICS))

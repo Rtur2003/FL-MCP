@@ -1,7 +1,7 @@
 ---
 name: mix
 description: "Mix and master the open FL Studio project with measurements: fader balance, plugin chains, loudness in LUFS, true peak, stereo and spectrum checks, and comparison with a reference track."
-when_to_use: "Use when the user wants a mix or master, asks about levels, loudness, EQ, compression or reverb settings, or says a track sounds muddy, quiet, harsh, thin or too loud."
+when_to_use: "Use when the user wants a mix or master, asks about levels, loudness, EQ, compression or reverb settings, says a track sounds muddy, quiet, harsh, thin or too loud, or wants you to hear what plays."
 ---
 
 # Mix and master
