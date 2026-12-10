@@ -6,6 +6,7 @@ Serves a dark DAW-styled local web UI on 127.0.0.1 that displays:
 - HTML5 Canvas Piano Roll showing queued (inbox.json) vs applied (state.json) notes
 - Latest audio loudness (LUFS / true peak / crest) and 7-band spectrum + actionable mix advice
 - Production plan timeline, auto-discovered .flp templates, and layer-by-layer doctor checks
+- Session: the undo journal with rollback, the staged draft queue, edits made by hand, playbooks
 """
 
 from __future__ import annotations
@@ -22,9 +23,9 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
-from fl_mcp import __version__, desk, paths, produce, telemetry
+from fl_mcp import __version__, desk, draft, guides, paths, produce, telemetry
 from fl_mcp.bridge import DEFAULT_PORT, Bridge, FLError, match_port
 from fl_mcp.install import targets
 
@@ -123,6 +124,54 @@ def doctor_info() -> dict[str, Any]:
     return info
 
 
+HAND_EDITS_KEPT = 40
+
+
+def _journal(b: Any) -> dict[str, Any] | None:
+    """The script's undo journal, or None where FL does not report its undo history."""
+    try:
+        res = b.call({"o": "undo"})
+    except FLError:
+        return None
+    return res if isinstance(res, dict) else None
+
+
+def _hand_edits(b: Any, status: dict[str, Any]) -> dict[str, Any]:
+    """Add what was edited by hand in FL since the last poll to the log kept in the snapshot."""
+    snap = telemetry.read_snapshot()
+    log = [e for e in (snap.get("hand_edits") or []) if isinstance(e, dict)]
+    last, epoch = snap.get("feed_epoch"), status.get("ce")
+    if not isinstance(epoch, int):
+        return {"hand_edits": log}  # an older controller script
+    if isinstance(last, int) and epoch > last:
+        try:
+            found = b.call({"o": "changes", "since": last})
+        except FLError:
+            found = {}
+        found.pop("e", None)
+        if found:
+            log.append({"ts": round(time.time(), 3), **found})
+    return {"hand_edits": log[-HAND_EDITS_KEPT:], "feed_epoch": epoch}
+
+
+def session_info() -> dict[str, Any]:
+    """Draft mode with its queue, and the playbooks an AI client can open."""
+    return {
+        **draft.brief(),
+        "playbooks": [
+            {"key": t.key, "title": t.title, "when": t.when} for t in guides.TOPICS.values()
+        ],
+    }
+
+
+def guide_payload(key: str) -> dict[str, Any] | None:
+    """One playbook as the AI reads it, for the Studio's reader."""
+    topic = guides.TOPICS.get(key)
+    if topic is None:
+        return None
+    return {"key": topic.key, "title": topic.title, "when": topic.when, "body": guides.body(key)}
+
+
 def poll_fl_once(bridge_factory: Any = Bridge, *, bridge: Any | None = None) -> dict[str, Any]:
     """Connect or reuse a shared bridge, snapshot live FL Studio state, and update snapshot.json."""
     owns = bridge is None
@@ -167,6 +216,8 @@ def poll_fl_once(bridge_factory: Any = Bridge, *, bridge: Any | None = None) -> 
             plugins=plugins,
             peaks=peaks,
             steps={"cols": ["channel", "bits"], "rows": steps_rows},
+            journal=_journal(b),
+            **_hand_edits(b, status),
         )
         return {"ok": True, "status": status}
     except (FLError, OSError, Exception) as exc:
@@ -210,6 +261,7 @@ def build_state(
         },
         "traffic": telemetry.read_traffic(limit=limit, kind=kind, only_errors=only_errors),
         "studio": snap,
+        "session": session_info(),
         "context": telemetry.load_context_layers(proj_title),
         "doctor": doctor_info(),
         "paths": paths.diagnostics(),
@@ -454,7 +506,49 @@ def _act_bridge(
     return {"ok": True, "action": action, "result": res}
 
 
+def _act_draft(body: dict[str, Any], _http_port: int) -> dict[str, Any]:
+    """Turn draft mode on or off, or drop staged edits (one by number, or all)."""
+    if body.get("action") == "draft_mode":
+        return {"ok": True, "action": "draft_mode", **draft.set_on(bool(body.get("on")))}
+    n = body.get("n")
+    dropped = draft.drop(None if n in (None, "") else [int(n)])
+    return {"ok": True, "action": "draft_discard", "dropped": dropped, **draft.brief()}
+
+
+def _act_session(
+    action: str, body: dict[str, Any], get_bridge: Any, bridge_factory: Any
+) -> dict[str, Any]:
+    """Apply the staged edits, set a checkpoint, or roll the project back to a journal entry."""
+    from fl_mcp import server
+
+    b = get_bridge()
+    out: dict[str, Any] = {"ok": True, "action": action}
+    if action == "draft_apply":
+        import anyio
+
+        # The tools talk to FL through server.bridge; this thread has no event loop of its own.
+        prev, server.bridge = server.bridge, b
+        try:
+            res = anyio.run(server._apply_staged)
+        finally:
+            server.bridge = prev
+        if res.get("failed"):
+            out["ok"] = False
+            out["error"] = f"{res['failed']['call']}: {res['failed']['error']}"
+    elif action == "checkpoint":
+        res = b.call({"o": "undo", "a": "mark"})
+    else:
+        req: dict[str, Any] = {"o": "undo", "a": "to"}
+        if body.get("n") not in (None, ""):
+            req["n"] = int(body["n"])
+        res = b.call(req)
+    poll_fl_once(bridge_factory, bridge=b)
+    return {**out, "result": res}
+
+
 _HOST_ACTIONS = {
+    "draft_mode": _act_draft,
+    "draft_discard": _act_draft,
     "install_scripts": _act_install_scripts,
     "install_client": _act_install_client,
     "desktop_mode": _act_desktop_mode,
@@ -498,6 +592,8 @@ def dispatch_action(
             return _act_notes(body, get_bridge)
         if action in ("transport", "set", "step"):
             return _act_bridge(action, body, get_bridge, bridge_factory)
+        if action in ("draft_apply", "checkpoint", "rollback"):
+            return _act_session(action, body, get_bridge, bridge_factory)
         return {"ok": False, "action": action, "error": f"unknown action: {action}"}
     except (Exception, SystemExit) as exc:
         return {"ok": False, "action": action, "error": str(exc)}
@@ -587,6 +683,11 @@ def make_handler(bridge_factory: Any = Bridge) -> type[BaseHTTPRequestHandler]:
 
                 self._send_json(vault.status())
                 return
+            if parsed.path == "/api/guide":
+                found = guide_payload(parse_qs(parsed.query).get("key", [""])[0])
+                if found:
+                    self._send_json(found)
+                    return
             self._send_json({"error": "not found"}, HTTPStatus.NOT_FOUND)
 
         def _read_json_body(self) -> dict[str, Any]:

@@ -423,6 +423,12 @@ def create_asgi_app(
         items = await anyio.to_thread.run_sync(lambda: dashboard.cached_templates(force=True))
         return JSONResponse({"count": len(items), "templates": items})
 
+    async def api_guide(request: Request) -> JSONResponse:
+        found = dashboard.guide_payload(request.query_params.get("key") or "")
+        if found is None:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        return JSONResponse(found)
+
     async def api_poll_config(request: Request) -> JSONResponse:
         try:
             body = await request.json()
@@ -472,6 +478,7 @@ def create_asgi_app(
         Route("/api/clients", api_clients, methods=["GET"]),
         Route("/api/service", api_service, methods=["GET"]),
         Route("/api/vault", api_vault, methods=["GET"]),
+        Route("/api/guide", api_guide, methods=["GET"]),
         Route("/api/poll", api_poll, methods=["POST"]),
         Route("/api/action", api_action, methods=["POST"]),
         Route("/api/traffic/clear", api_traffic_clear, methods=["POST"]),
