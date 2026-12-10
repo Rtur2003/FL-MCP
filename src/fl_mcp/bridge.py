@@ -22,7 +22,7 @@ from typing import Any
 log = logging.getLogger("fl_mcp")
 
 PROTO = 1
-SCRIPT_VERSION = 8  # FL script revision (file transfer, undo journal, live API names)
+SCRIPT_VERSION = 9  # FL script revision (file transfer, undo journal, change feed)
 REQ_CH, RES_CH = 14, 15
 BEGIN, DATA, SUM_A, SUM_B = 102, 103, 104, 105
 MAX_REQ = 16384

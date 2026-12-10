@@ -1,6 +1,7 @@
 """MCP server for FL Studio. Tool schemas are kept flat and small so every model can use them."""
 
 import contextlib
+import contextvars
 import functools
 import inspect
 import json
@@ -28,6 +29,9 @@ from fl_mcp import (
     chain,
     chop,
     desk,
+    draft,
+    flp,
+    flpdiff,
     guides,
     library,
     mastering,
@@ -56,7 +60,8 @@ INSTRUCTIONS = (
     "roll through fl_notes (the user runs Tools > Scripting > FL MCP once). Inspect with "
     "fl_status/fl_list, change with fl_set; use fl_api + fl_call only for anything else. Before "
     "a set of edits call fl_transport action=checkpoint: action=rollback takes the project back "
-    "to it."
+    "to it. Before a task read its playbook: fl_api module=guide lists them (drums, bass, "
+    "arrange, sound, vocal, mix, master, reference, deliver, review, safe)."
 )
 DESK_NOTE = (
     " fl_desk is on: in stealth/polite mode screenshots use PrintWindow and shortcuts use "
@@ -75,6 +80,7 @@ Beats = Annotated[float, Field(ge=0)]
 Index = Annotated[int, Field(ge=0)]
 Genre = Literal[tuple(GENRES)]  # type: ignore[valid-type]
 _PROBE_CACHE: dict[tuple[Any, ...], dict[str, Any]] = {}
+_FEED: dict[str, int | None] = {"epoch": None}  # the last change epoch this process has read
 
 
 def _is_readonly() -> bool:
@@ -83,15 +89,36 @@ def _is_readonly() -> bool:
     return os.environ.get("FL_MCP_PROFILE", "").strip().lower() == "read-only"
 
 
-def _require_writable(action: str) -> None:
+_APPLYING: contextvars.ContextVar[bool] = contextvars.ContextVar("fl_mcp_applying", default=False)
+
+
+def _require_writable(action: str, *, stage: bool = True) -> None:
+    """The gate every change passes. `stage` is False where nothing in the open project changes
+    (a render, a new file, playback), so draft mode lets it through."""
     if _is_readonly():
         raise ToolError(f"read-only mode active (FL_MCP_READONLY=1): cannot {action}")
+    if stage and draft.on() and not _APPLYING.get():
+        raise draft.Staged(action)
 
 
-async def _fl(req: dict[str, Any]) -> Any:
+def _is_live(req: dict[str, Any]) -> bool:
+    """Requests that play, look or move around FL's windows without editing the project."""
+    op, act = req.get("o"), req.get("a")
+    if op == "tr":
+        return act in ("play", "pause", "stop", "record", "loop", "metronome", "position")
+    if op == "undo":
+        return act == "mark"
+    if op == "ui":
+        nav = ("nav", "tab", "toggle", "top", "goto", "preview")
+        return act == "win" or (act == "browser" and req.get("b") in nav)
+    return op == "note"
+
+
+async def _fl(req: dict[str, Any], *, live: bool = False) -> Any:
     op = req.get("o")
     ro_op = (
         op in ("ping", "status", "probe", "diag", "summary", "list", "peaks", "roll", "api")
+        or op == "changes"
         or (op == "undo" and req.get("a") in (None, "list"))
         or (op == "param" and req.get("a") in ("list", "info", "presets", "io", "enum"))
         or (op == "steps" and not req.get("on") and not req.get("off") and not req.get("clear"))
@@ -105,7 +132,7 @@ async def _fl(req: dict[str, Any]) -> Any:
         )
     )
     if not ro_op:
-        _require_writable(f"execute '{op}'")
+        _require_writable(f"execute '{op}'", stage=not (live or _is_live(req)))
     try:
         return await anyio.to_thread.run_sync(bridge.call, req)
     except FLError as exc:
@@ -126,11 +153,27 @@ async def _spend(*ops: str) -> AsyncIterator[Spend]:
         raise ToolError(str(exc)) from None
 
 
+async def _hand_edits(epoch: Any) -> dict[str, Any] | None:
+    """What was edited by hand in FL since this process last looked. FL counts those edits in
+    epochs; the first look only notes where the count stands."""
+    if not isinstance(epoch, int):
+        return None  # an older controller script
+    last, _FEED["epoch"] = _FEED["epoch"], epoch
+    if last is None or epoch <= last:
+        return None
+    try:
+        found = await _fl({"o": "changes", "since": last})
+    except ToolError:
+        return None
+    found.pop("e", None)
+    if found:
+        found["note"] = "edited by hand in FL since your last fl_status: read these again"
+    return found or None
+
+
 async def fl_status(
     probe: Annotated[bool, Field(description="also list this FL build's API features")] = False,
-    log: Annotated[
-        bool, Field(description="include script errors and TX/RX traffic telemetry")
-    ] = False,
+    log: Annotated[bool, Field(description="script errors and traffic")] = False,
     include: Annotated[
         str | None, Field(description="comma list: 'summary,probe,log,memory'")
     ] = None,
@@ -141,6 +184,9 @@ async def fl_status(
     status = await _fl({"o": "status"})
     status["desktop"] = desk.mode()
     telemetry.update_snapshot(status=status)
+    changed = await _hand_edits(status.pop("ce", None))
+    if changed:
+        status["changed"] = changed
     if "summary" in inc:
         status["summary"] = await _fl({"o": "summary"})
     if probe or "probe" in inc:
@@ -158,6 +204,9 @@ async def fl_status(
         status["memory"] = telemetry.load_context_layers(status.get("title"))
     if gate.metered:
         status["account"] = await anyio.to_thread.run_sync(gate.status)
+    staged = draft.brief()
+    if staged["draft"] or staged["pending"]:
+        status["draft"] = {"on": staged["draft"], "pending": len(staged["pending"])}
     return _out(status)
 
 
@@ -169,8 +218,7 @@ async def fl_list(
     count: Annotated[int, Field(ge=1, le=200)] = 50,
     include_unused: Annotated[bool, Field(description="also list default/empty items")] = False,
 ) -> str:
-    """List project items. Returns {cols,rows,next,max}; default and empty items are skipped
-    unless include_unused=true."""
+    """List project items. Returns {cols,rows,next,max}."""
     req = {"o": "list", "k": kind, "s": start, "n": count, "a": int(include_unused)}
     data = await _fl(req)
     if start == 0:
@@ -195,25 +243,38 @@ async def fl_transport(
         "history",
         "checkpoint",
         "rollback",
+        "draft",
+        "apply",
+        "discard",
     ],
     value: Annotated[
         float | None,
         Field(
-            description="tempo: BPM; position: bar (1 = start); loop: 1 song, 0 pattern; "
-            "record/metronome: 1 on, 0 off, omit toggles; undo/redo: steps; rollback: entry n"
+            description="tempo: BPM; position: bar; loop: 1 song, 0 pattern; record/metronome/"
+            "draft: 1 on, 0 off (omit: toggle, draft lists); undo/redo: steps; rollback: entry n"
         ),
     ] = None,
 ) -> str:
     """Playback and project control. history lists edits made here; rollback undoes to the
-    last checkpoint or to before entry n."""
+    last checkpoint or to before entry n. draft stages edits; apply runs them, discard drops
+    them."""
     if action in ("tempo", "position", "loop") and value is None:
         raise ToolError(f"{action} needs a value")
+    if action == "draft":
+        return _out(draft.brief() if value is None else draft.set_on(bool(value)))
+    if action == "discard":
+        return _out({"discarded": draft.drop(), "draft": draft.on()})
+    if action == "apply":
+        return _out(await _apply_staged())
     if action in ("history", "checkpoint", "rollback"):
         act = {"history": "list", "checkpoint": "mark", "rollback": "to"}[action]
         req: dict[str, Any] = {"o": "undo", "a": act}
         if action == "rollback" and value is not None:
             req["n"] = int(value)
-        return _out(await _fl(req))
+        res = await _fl(req)
+        if action == "history" and isinstance(res, dict) and draft.pending():
+            res["staged"] = draft.brief()["pending"]
+        return _out(res)
     try:
         return _out(await _fl({"o": "tr", "a": action, "v": value}))
     except ToolError as exc:
@@ -312,7 +373,7 @@ async def fl_steps(
     swing: Annotated[int, Field(ge=0, le=48, description="off-16th swing ticks")] = 0,
 ) -> str:
     """Step sequencer of one channel. Pass on/off/clear or a velocity grid ('z.o.|x.z.' or
-    '*4' to tile) with swing. Returns active steps and a bar-grouped visual strip."""
+    '*4' to tile) with swing. Returns active steps and a strip per bar."""
     if clear or on or off or grid is not None:
         _require_writable("edit steps")
     if grid is not None:
@@ -486,7 +547,7 @@ async def fl_notes(
                 "notes": shown,
             }
         )
-    _require_writable("edit piano roll notes")
+    _require_writable("edit piano roll notes", stage=not preview)
     rows = [_note(n) for n in (notes or [])]
     if chords:
         try:
@@ -665,7 +726,7 @@ async def fl_library(
     """Sounds and plugins on disk. scan indexes samples/plugins; find ranks by name & sound;
     similar ranks audio closeness to path; kit builds a genre drum kit; plugins/info inspect."""
     if action == "scan":
-        _require_writable("rebuild library index")
+        _require_writable("rebuild library index", stage=False)
         return _out(await _thread(library.scan, 45.0))
     if action == "similar":
         if not path:
@@ -810,7 +871,7 @@ async def fl_audio(
     ] = None,
     bpm: Annotated[float | None, Field(description="chop: tempo")] = None,
 ) -> str:
-    """Audio & music intelligence. analyze: LUFS/TP/crest/stereo/spectrum/advice; render: export
+    """Audio tools. analyze: LUFS/TP/crest/stereo/spectrum/advice; render: export
     wav/mp3/ogg/flac/mid/zip (+split_mixer stems); compare: vs reference; transcribe: BPM+key;
     masking: vocal vs backing EQ; arc: per-section LUFS; stems: stem balance; master: limiter;
     chop: slice/reorder/stutter/gate/stretch audio (sample guide)."""
@@ -882,7 +943,7 @@ async def fl_audio(
         return _out(await _thread(mastering.run, bridge.call, measure, aim, ceiling))
     made: dict[str, Any] | None = None
     if action == "render":
-        _require_writable("render audio")
+        _require_writable("render audio", stage=False)
         mode = desk.mode()
         if not project and desk.enabled() and mode == "foreground" and fmt in ("wav", "mp3"):
             target = data_dir() / "exports" / f"mix-{int(time.time())}.{fmt}"
@@ -1044,7 +1105,13 @@ async def fl_desk(
     and stops if the mouse is in the top-left corner. macro: script applies queued piano roll
     notes, export renders the open project to audio, open loads a .flp, save saves."""
     if action not in ("status", "shot", "wait"):
-        _require_writable(f"run fl_desk action={action}")
+        _require_writable(f"run fl_desk action={action}", stage=False)
+        harmless = action == "macro" and macro in ("export", "launch", "dismiss")
+        if draft.on() and not harmless and not _APPLYING.get():
+            raise ToolError(
+                "draft mode is on and screen input cannot be staged: apply or discard the "
+                "staged edits, then fl_transport action=draft value=0"
+            )
     folder = data_dir()
 
     def work() -> tuple[dict[str, Any], bytes | None]:
@@ -1114,9 +1181,8 @@ async def fl_call(
         ),
     ],
 ) -> str:
-    """Raw FL scripting API for anything the other tools do not cover (see fl_api). Positional
-    arguments only. Modules: transport mixer channels patterns playlist plugins ui general
-    arrangement. Runs the calls in order and returns their results."""
+    """Raw FL scripting API for anything the other tools do not cover (fl_api lists the
+    functions). Positional arguments only. Runs the calls in order and returns their results."""
     try:
         batch = json.loads(calls)
     except ValueError as exc:
@@ -1130,7 +1196,8 @@ async def fl_call(
     )
     if not ok:
         raise ToolError('calls must be [["module.function", arg, ...], ...] (1-100 calls)')
-    return _out(await _fl({"o": "call", "c": batch}))
+    reads = all(re.search(r"\.(get|is)[A-Z]|Count$", c[0]) for c in batch)
+    return _out(await _fl({"o": "call", "c": batch}, live=reads))
 
 
 async def _thread(fn: Any, *args: Any, **kwargs: Any) -> Any:
@@ -1174,10 +1241,15 @@ async def fl_produce(
             "arrange",
             "score",
             "inspect",
+            "diff",
+            "audit",
             "show",
             "genres",
         ],
-        Field(description="make = plan + deliver; arrange = loop->song .flp; score = json->.flp"),
+        Field(
+            description="make = plan + deliver; arrange = loop->song .flp; score = json->.flp; "
+            "diff/audit = compare/check .flp"
+        ),
     ] = "make",
     genre: Genre | None = None,
     key: Annotated[str | None, Field(description="'A minor', 'F# dorian'; default random")] = None,
@@ -1189,7 +1261,9 @@ async def fl_produce(
     energy: Annotated[float, Field(ge=0, le=1)] = 0.75,
     seed: Annotated[int | None, Field(ge=0)] = None,
     roles: Annotated[str | None, Field(description="only these, e.g. 'kick,bass,lead'")] = None,
-    plan: Annotated[str | None, Field(description="plan id; score: score .json path")] = None,
+    plan: Annotated[
+        str | None, Field(description="plan id; score: .json path; diff: newer .flp")
+    ] = None,
     channels: Annotated[str | None, Field(description="'kick=0,bass=3'")] = None,
     pattern: Annotated[str | None, Field(description="queue/show: name or index")] = None,
     role: Annotated[str | None, Field(description="queue: part to send to the piano roll")] = None,
@@ -1203,13 +1277,13 @@ async def fl_produce(
     ] = None,
 ) -> str:
     """Fast production. make: builds a genre-aware plan and delivers steps, tempo, markers,
-    pan, EQ & MIDI. With template (.flp/.zip), flp builds a project and arrange expands an
-    existing loop into sections keeping original melodies. queue: send part to piano roll.
-    score: template + plan=score.json builds a multi-section .flp with acoustic physics."""
+    pan, EQ & MIDI. With template (.flp/.zip), flp builds a project and arrange expands a
+    loop into sections keeping its melodies. queue: send part to piano roll.
+    score: template + plan=score.json builds a multi-section .flp."""
     if action == "genres":
         return _out({k: [g.name, *g.bpm, g.default_scale] for k, g in GENRES.items()})
     if action == "score":
-        _require_writable("build score project")
+        _require_writable("build score project", stage=False)
         if not (template and plan):
             raise ToolError("score needs template (.flp) and plan (score .json path)")
         async with _spend("produce.flp") as bill:
@@ -1220,13 +1294,27 @@ async def fl_produce(
         if not template:
             raise ToolError("inspect needs template")
         return _out(await _thread(produce.inspect_flp, template))
+    if action in ("diff", "audit"):
+        if not template or (action == "diff" and not plan):
+            raise ToolError(
+                "diff needs template (the older .flp) and plan (the newer .flp)"
+                if action == "diff"
+                else "audit needs template: the .flp to check"
+            )
+        files = [str(Path(f).expanduser()) for f in ((template, plan) if plan else (template,))]
+        try:
+            if action == "diff":
+                return _out(await _thread(flpdiff.diff, files[0], files[1]))
+            return _out(await _thread(flpdiff.audit, files[0]))
+        except (OSError, flp.FlpError) as exc:
+            raise ToolError(str(exc)) from None
     if action == "arrange":
-        _require_writable("arrange project")
+        _require_writable("arrange project", stage=False)
         if not template:
             raise ToolError("arrange needs template: the .flp/.zip project to expand")
         return _out(await _thread(produce.arrange_flp, template, length, replace_playlist))
     if action in ("make", "apply", "flp", "queue"):
-        _require_writable(f"run fl_produce action={action}")
+        _require_writable(f"run fl_produce action={action}", stage=action != "flp")
     if action in ("make", "plan") and not genre:
         raise ToolError("genre is required; see action=genres")
     if action == "flp" and not template:
@@ -1317,10 +1405,7 @@ async def fl_produce(
 
 
 async def fl_mix(
-    action: Annotated[
-        Literal["meter", "balance", "doctor", "chain", "fix", "bus"],
-        Field(description="meter/doctor read; balance/fix/bus shape mix; chain plugins"),
-    ] = "meter",
+    action: Literal["meter", "balance", "doctor", "chain", "fix", "bus"] = "meter",
     seconds: Annotated[float, Field(ge=1, le=30, description="how long to play and measure")] = 6.0,
     bar: Annotated[float | None, Field(ge=1, description="start playing from this bar")] = None,
     plan: Annotated[
@@ -1467,21 +1552,31 @@ async def fl_api(
     module: Annotated[
         str,
         Field(
-            description="transport mixer channels patterns playlist plugins ui general "
-            "arrangement midi; empty lists modules; live = running FL"
+            description="guide, live (running FL), transport mixer channels patterns playlist "
+            "plugins ui general arrangement midi; empty lists them"
         ),
     ] = "",
-    query: Annotated[str, Field(description="case-insensitive substring filter")] = "",
+    query: Annotated[str, Field(description="guide: topic or words; else name filter")] = "",
 ) -> str:
-    """FL scripting API reference for fl_call: function signatures per module, or midi constants
-    as NAME=value. Needs no connection to FL Studio."""
+    """Playbooks and API reference, no FL needed. module=guide lists task playbooks and
+    query=<topic> opens one: read it before a task. Other modules: FL scripting functions for
+    fl_call, midi constants."""
     api = _api()
+    if module == "guide":
+        if not query.strip():
+            rows = [f"{g['topic']}: {g['title']}. Use when {g['use_when']}" for g in guides.index()]
+            return "\n".join([*rows, "open one: fl_api module=guide query=<topic>"])
+        topic = guides.find(query)
+        if topic is None:
+            raise ToolError(f"no playbook matches '{query}'; topics: {', '.join(guides.TOPICS)}")
+        return guides.body(topic)
     if not module:
-        return "modules: " + ", ".join(f"{m}({len(v)})" for m, v in api.items())
+        mods = ", ".join(f"{m}({len(v)})" for m, v in api.items())
+        return f"modules: {mods}; guide({len(guides.TOPICS)} playbooks); live"
     if module == "live":
         return _out(_api_live(api, await _live_names(), query))
     if module not in api:
-        raise ToolError(f"unknown module '{module}'; use one of: {', '.join(api)}")
+        raise ToolError(f"unknown module '{module}'; use one of: guide, live, {', '.join(api)}")
     q = query.lower()
     lines = [x for x in api[module] if q in x.lower()]
     shown = lines[:80]
@@ -1510,6 +1605,90 @@ def _flat(node: Any) -> Any:
     return out
 
 
+_STAGEABLE = (
+    "fl_produce", "fl_mix", "fl_transport", "fl_set", "fl_steps", "fl_notes", "fl_param",
+    "fl_call", "fl_ui", "fl_audio",
+)  # fmt: skip
+
+
+def _stage(fn: Any, kwargs: dict[str, Any], why: str) -> str:
+    """Queue a whole tool call instead of running it; only arguments that differ from the
+    tool's defaults are kept."""
+    params = inspect.signature(fn).parameters
+    args = {k: v for k, v in kwargs.items() if k in params and v != params[k].default}
+    if fn.__name__ not in _STAGEABLE:
+        raise ToolError(f"draft mode is on: cannot {why}")
+    try:
+        entry = draft.add(fn.__name__, args, why)
+    except (TypeError, ValueError) as exc:
+        raise ToolError(str(exc)) from None
+    return _out(
+        {
+            "staged": entry["n"],
+            "call": draft.describe(entry),
+            "pending": len(draft.pending()),
+            "next": "nothing changed yet: fl_transport action=apply runs the staged edits, "
+            "action=discard drops them",
+        }
+    )
+
+
+def _brief_result(res: Any) -> Any:
+    text = res if isinstance(res, str) else _out(res)
+    if len(text) > 400:
+        return text[:400] + "..."
+    try:
+        return json.loads(text)
+    except ValueError:
+        return text
+
+
+async def _apply_staged() -> dict[str, Any]:
+    """Run the staged tool calls in order under one checkpoint. Stops at the first failure and
+    leaves that call and the ones after it staged."""
+    queue = draft.pending()
+    if not queue:
+        raise ToolError("nothing is staged")
+    _require_writable("apply staged edits", stage=False)
+    done: list[dict[str, Any]] = []
+    failed: dict[str, Any] | None = None
+    token = _APPLYING.set(True)
+    marked = True
+    try:
+        try:
+            await _fl({"o": "undo", "a": "mark"})
+        except ToolError as exc:
+            if "undo history" not in str(exc):
+                raise
+            marked = False  # an FL build without an undo history still gets its edits
+        for entry in queue:
+            name, call = str(entry.get("tool")), draft.describe(entry)
+            try:
+                if name not in _STAGEABLE:
+                    raise ToolError(f"'{name}' cannot be staged")
+                res = await globals()[name](**(entry.get("args") or {}))
+            except (ToolError, TypeError) as exc:
+                failed = {"n": entry.get("n"), "call": call, "error": str(exc)}
+                break
+            done.append({"n": entry.get("n"), "call": call, "result": _brief_result(res)})
+    finally:
+        _APPLYING.reset(token)
+        if done:
+            draft.drop([d["n"] for d in done])
+    out: dict[str, Any] = {
+        "applied": len(done),
+        "results": done,
+        "pending": len(draft.pending()),
+        "undo": "fl_transport action=rollback takes all of it back"
+        if marked
+        else "no checkpoint: this FL Studio does not report its undo history",
+    }
+    if failed:
+        out["failed"] = failed
+        out["note"] = "stopped at the first failure; that call and the later ones are still staged"
+    return out
+
+
 def _tracked(fn: Any) -> Any:
     """Wrap a tool handler so every MCP invocation logs incoming args and response size/errors."""
     name = fn.__name__
@@ -1518,7 +1697,10 @@ def _tracked(fn: Any) -> Any:
     async def wrapper(*args: Any, **kwargs: Any) -> Any:
         started = time.perf_counter()
         try:
-            res = await fn(*args, **kwargs)
+            try:
+                res = await fn(*args, **kwargs)
+            except draft.Staged as held:
+                res = _stage(fn, kwargs, str(held))
         except Exception as exc:
             telemetry.record_mcp(
                 tool=name,
@@ -1769,7 +1951,7 @@ def master(genre: str = "", target_lufs: str = "") -> str:
         "Master the open FL Studio project: measure with fl_audio, adjust only the master chain "
         f"(EQ, glue, limiter input gain and a -1.0 dB ceiling) and measure again.{style}{goal} "
         "Do not touch the balance unless fl_mix doctor finds a real fault; say so if it does.",
-        "mix",
+        "master",
     )
 
 
@@ -1793,7 +1975,103 @@ def load_plugin(name: str, target: str = "") -> str:
     )
 
 
+@mcp.prompt(title="Drum groove", description="Program drums that move, in the step sequencer")
+def drum_groove(genre: str = "", feel: str = "") -> str:
+    style = " ".join(x for x in (feel, genre) if x)
+    return _task(
+        f"Program a {style or 'fitting'} drum groove in the open FL Studio project: read the "
+        "channels, set a checkpoint, write kick, snare and hats as velocity grids, add one "
+        "variation for every fourth bar, play it and read the levels.",
+        "drums",
+    )
+
+
+@mcp.prompt(title="Bassline", description="Write an 808 or bassline that agrees with the kick")
+def bassline(key: str = "", style: str = "") -> str:
+    where = f" in {key}" if key else ""
+    kind = f" {style}" if style else ""
+    return _task(
+        f"Write a{kind} bassline{where} for the open FL Studio project: read where the kick "
+        "lands first, keep the notes in key and in the sub range, then set its level against "
+        "the kick and check that the low end is mono.",
+        "bass",
+    )
+
+
+@mcp.prompt(title="Loop to song", description="Lay a loop out as a full arrangement")
+def arrange_song(project: str = "", length: str = "short") -> str:
+    src = f" '{project}'" if project else " the saved project"
+    return _task(
+        f"Turn{src} into a {length} arrangement with an energy curve. Write it as a new "
+        "project, never over the original, then render it and report the loudness of each "
+        "section.",
+        "arrange",
+    )
+
+
+@mcp.prompt(title="Design a sound", description="Pick or shape an instrument for a role")
+def design_sound(sound: str) -> str:
+    return _task(
+        f"Make this sound in the open FL Studio project: {sound}. Choose the instrument for the "
+        "role, start from a preset, change as little as needed in real units, preview it and "
+        "say what was changed.",
+        "sound",
+        "plugins",
+    )
+
+
+@mcp.prompt(title="Seat the vocal", description="Make a vocal or lead audible with cuts, not level")
+def seat_vocal(vocal: str = "", backing: str = "") -> str:
+    files = f" Vocal: {vocal}. Backing: {backing}." if vocal and backing else ""
+    return _task(
+        "Seat the vocal or lead of the open FL Studio project: measure where the backing covers "
+        f"it, cut those bands on the backing, then set the chain, the sends and the level.{files} "
+        "Report every cut with its track, frequency and gain.",
+        "vocal",
+    )
+
+
+@mcp.prompt(title="Match a reference", description="Compare the project with a released track")
+def match_reference(reference: str) -> str:
+    return _task(
+        f"Compare the open FL Studio project with the reference '{reference}' in loudness, tone, "
+        "width and dynamics. Make one move per render and show the numbers side by side.",
+        "reference",
+    )
+
+
+@mcp.prompt(title="Export and deliver", description="Render master, stems or a package and check")
+def deliver(formats: str = "wav") -> str:
+    return _task(
+        f"Export the open FL Studio project ({formats}) and measure every file that was written "
+        "before handing over the paths. Ask before saving the user's project.",
+        "deliver",
+    )
+
+
+@mcp.prompt(title="Review the project", description="A ranked report; nothing is changed")
+def review_project(focus: str = "") -> str:
+    aim = f" Look hardest at: {focus}." if focus else ""
+    return _task(
+        "Review the open FL Studio project without changing anything: read it, measure it, and "
+        f"write a short ranked report with the next three moves.{aim}",
+        "review",
+    )
+
+
+@mcp.prompt(title="Careful edit", description="Stage the edits and wait for approval")
+def careful_edit(request: str) -> str:
+    return _task(
+        f"Do this in the open FL Studio project, in draft mode: {request}. Turn draft mode on, "
+        "make the edits (they are staged, not applied), list what is waiting and ask the user "
+        "before fl_transport action=apply.",
+        "safe",
+    )
+
+
 def serve() -> None:
+    if os.environ.get("FL_MCP_DRAFT", "").strip().lower() in ("1", "true", "yes", "on"):
+        draft.set_on(True)
     mcp.run()
 
 

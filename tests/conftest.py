@@ -24,6 +24,16 @@ def isolated_fl_user_dir(monkeypatch, tmp_path_factory):
     monkeypatch.setenv("FL_MCP_FL_USER_DIR", str(tmp_path_factory.mktemp("fl") / "FL Studio"))
 
 
+@pytest.fixture(autouse=True)
+def isolated_draft(monkeypatch, tmp_path_factory):
+    # draft mode is a file under the data folder: a test must never read or flip the user's own
+    from fl_mcp import draft
+
+    path = tmp_path_factory.mktemp("draft") / "draft.json"
+    monkeypatch.setattr(draft, "_path", lambda: path)
+    monkeypatch.setattr(draft, "_CACHE", None)
+
+
 @pytest.fixture
 def fl(monkeypatch):
     fake = FakeFL()

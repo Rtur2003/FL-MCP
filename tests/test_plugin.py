@@ -102,11 +102,23 @@ def test_each_skill_has_valid_front_matter_and_a_sane_size(key):
     assert text.count("\n") < 500 and "{{" not in text and body.lstrip().startswith("# ")
 
 
-def test_the_agent_has_a_description_and_names_real_tools():
-    text = (ROOT / "plugin/agents/mix-engineer.md").read_text("utf-8")
+@pytest.mark.parametrize("name", list(builder.AGENTS))
+def test_each_agent_has_a_description_and_names_real_tools_and_skills(name):
+    text = (ROOT / f"plugin/agents/{name}.md").read_text("utf-8")
     meta, body = front_matter(text)
-    assert meta["name"] == "mix-engineer" and len(meta["description"]) > 40
+    assert meta["name"] == name and re.fullmatch(r"[a-z][a-z-]*", name)
+    assert 40 < len(meta["description"]) < 400 and " Use " in meta["description"]
     assert set(re.findall(r"\bfl_[a-z]+\b", body)) <= {*NAMES, "fl_desk"}
+    for tool, value in re.findall(r"\b(fl_[a-z]+) action=([a-z]+)", body):
+        assert value in tool_actions()[tool], f"{name}: {tool} has no action {value}"
+    skills = re.search(r"Follow the (.+?) skills? of this plugin", body).group(1)
+    assert set(re.findall(r"[a-z]+", skills)) - {"and"} <= set(guides.TOPICS)
+
+
+def test_the_reviewer_agent_is_told_what_it_may_not_touch():
+    body = builder.AGENTS["project-reviewer"][1]
+    allowed, _, banned = body.partition("Not allowed:")
+    assert "you change nothing" in allowed and "fl_set" in banned and "fl_call" in banned
 
 
 @pytest.mark.skipif(shutil.which("claude") is None, reason="needs the claude CLI")
@@ -140,6 +152,16 @@ def tool_parameters():
     return params
 
 
+def tool_actions():
+    """What each tool's `action` (or fl_list / fl_set `kind`) accepts."""
+    out = {}
+    for tool in server._tools(True):
+        props = tool.parameters.get("properties", {})
+        out[tool.name] = set(props.get("action", {}).get("enum", []))
+        out[tool.name + ".kind"] = set(props.get("kind", {}).get("enum", []))
+    return out
+
+
 def code_spans(text):
     return re.findall(r"`([^`\n]+)`", text)
 
@@ -165,6 +187,48 @@ def test_every_tool_and_argument_a_guide_names_exists(key):
             assert arg in known, f"{key}: unknown argument {arg}= in `{span}`"
     for tool in re.findall(r"\bfl_[a-z]+\b", text):
         assert tool in names, f"{key}: unknown tool {tool}"
+
+
+@pytest.mark.parametrize("key", list(guides.TOPICS))
+def test_every_action_a_guide_names_exists(key):
+    actions = tool_actions()
+    anywhere = set().union(*(v for k, v in actions.items() if "." not in k))
+    kinds = set().union(*(v for k, v in actions.items() if "." in k))
+    for span in code_spans(guides.body(key)):
+        tools = re.findall(r"\bfl_[a-z]+\b", span)
+        for value in re.findall(r"\baction=([a-z]+)", span):
+            allowed = actions[tools[0]] if len(tools) == 1 else anywhere
+            assert value in allowed, f"{key}: no action {value} in `{span}`"
+        for value in re.findall(r"\bkind=([a-z]+)", span):
+            allowed = actions[tools[0] + ".kind"] if len(tools) == 1 else kinds
+            assert value in allowed, f"{key}: no kind {value} in `{span}`"
+
+
+def test_the_action_check_notices_an_invented_action():
+    assert "rollback" in tool_actions()["fl_transport"]
+    assert "teleport" not in tool_actions()["fl_transport"]
+    assert tool_actions()["fl_list.kind"] == {
+        "channels",
+        "mixer",
+        "patterns",
+        "playlist",
+        "plugins",
+    }
+
+
+def test_playbooks_are_short_enough_to_read_in_one_call():
+    for key in guides.TOPICS:
+        assert len(guides.body(key)) < 12000, key
+
+
+def test_the_index_and_search_find_the_right_playbook():
+    index = guides.index()
+    assert [row["topic"] for row in index] == list(guides.TOPICS)
+    assert all(row["use_when"] and row["title"] for row in index)
+    assert guides.find("bass") == "bass" and guides.find("808 slides") == "bass"
+    assert guides.find("stage edits for approval") == "safe"
+    assert guides.find("hi-hat roll") == "drums" and guides.find("streaming loudness") == "master"
+    assert guides.find("") is None and guides.find("xyzzy") is None
 
 
 @pytest.mark.parametrize("key", list(guides.TOPICS))
@@ -205,7 +269,11 @@ async def test_the_guides_are_mcp_resources():
 async def test_prompts_carry_the_task_and_the_guides():
     async with Client(server.mcp) as client:
         names = [p.name for p in (await client.list_prompts()).prompts]
-        assert names == ["make_beat", "mix_check", "master", "fix_connection", "load_plugin"]
+        assert names == [
+            "make_beat", "mix_check", "master", "fix_connection", "load_plugin", "drum_groove",
+            "bassline", "arrange_song", "design_sound", "seat_vocal", "match_reference", "deliver",
+            "review_project", "careful_edit",
+        ]  # fmt: skip
         beat = await client.get_prompt("make_beat", {"genre": "house", "mood": "dark"})
         text = beat.messages[0].content.text
         assert text.startswith("Make a short dark house track")
@@ -222,3 +290,17 @@ async def test_prompts_carry_the_task_and_the_guides():
         assert "fl_mix doctor first" in mix.messages[0].content.text
         fix = await client.get_prompt("fix_connection", {})
         assert "# Set up and fix the FL Studio link" in fix.messages[0].content.text
+        assert "# Master to a delivery target" in goal.messages[0].content.text
+        for name, args, opening, heading in (
+            ("drum_groove", {"genre": "trap"}, "Program a trap drum groove", "# Program drums"),
+            ("bassline", {"key": "F minor"}, "Write a bassline in F minor", "# 808s and bass"),
+            ("arrange_song", {}, "Turn the saved project into a short", "# Turn a loop"),
+            ("design_sound", {"sound": "a warm pad"}, "Make this sound", "# Choose or design"),
+            ("seat_vocal", {}, "Seat the vocal", "# Seat a vocal"),
+            ("match_reference", {"reference": "ref.wav"}, "Compare the open", "# Match a ref"),
+            ("deliver", {"formats": "wav, stems"}, "Export the open", "# Export and deliver"),
+            ("review_project", {}, "Review the open FL Studio project", "# Review a project"),
+            ("careful_edit", {"request": "rename"}, "Do this in the open", "# Edit a real"),
+        ):  # fmt: skip
+            text = (await client.get_prompt(name, args)).messages[0].content.text
+            assert text.startswith(opening) and heading in text, name
