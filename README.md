@@ -77,7 +77,7 @@ fl-mcp traffic --follow   # stream live MIDI TX/RX frames and MCP calls in termi
 fl-mcp templates          # list auto-discovered .flp project templates
 ```
 
-`fl-mcp app` (and the GUI entrypoint `fl-mcp-studio`) launches the **FL-MCP Studio Desktop Application** in a chromeless OS window (Edge/Chrome `--app=` or `pywebview`, with a built-in `tkinter` fallback via `--native`) across Windows, macOS, and Linux (`x86_64` and `arm64`). It provides interactive DAW transport controls, Mixer & Channel Rack mute/solo buttons, live chord progression queuing/preview, 1-click song plan composition, 1-click FL script installation, 1-click AI client registration (HTTP & Stdio), and real-time MIDI CC / MCP traffic inspection (`~/.fl-mcp/traffic.jsonl`). The **Session** tab opens first: the journal of the server's edits with a roll back button on each entry, the staged edits of draft mode with apply, drop and discard, the log of what was edited by hand in FL, and a reader for the playbooks. Standalone native desktop app bundles are built via `python packaging/build_app.py`.
+`fl-mcp app` (and the GUI entrypoint `fl-mcp-studio`) launches the **FL-MCP Studio Desktop Application** in a chromeless OS window (Edge/Chrome `--app=` or `pywebview`, with a built-in `tkinter` fallback via `--native`) across Windows, macOS, and Linux (`x86_64` and `arm64`). It provides interactive DAW transport controls, Mixer & Channel Rack mute/solo buttons, live chord progression queuing/preview, 1-click song plan composition, 1-click FL script installation, 1-click AI client registration (HTTP & Stdio), and real-time MIDI CC / MCP traffic inspection (`~/.fl-mcp/traffic.jsonl`). The **Session** tab opens first: the journal of the server's edits with a roll back button on each entry, the staged edits of draft mode with apply, drop and discard, the log of what was edited by hand in FL, and a reader for the playbooks. The **Mixer** tab has a sidechain form (key, remove, measure the dip) and a mix check that lists what to fix, worst first, with a button for the safe fixes. The **Audio** tab hears the output or each track alone, cuts the band two tracks crowd, and lists the release gates of the last analysed file. Standalone native desktop app bundles are built via `python packaging/build_app.py`.
 
 ### Claude Code plugin
 
@@ -229,7 +229,7 @@ This repository builds an **unmetered** server: nothing needs a licence. A comme
 | `FL_MCP_TEMPLATES` | unset | extra `.flp` template folders for `template="auto"` (path-separated) |
 | `FL_MCP_PROFILE` | `full` | tool profile (`full`, `compact`, `produce`, `mix`, `read-only`) or `--profile` |
 | `FL_MCP_LISTEN_DEVICE` | system default output | the output device `fl_mix action=listen` records (needed on macOS: a virtual device such as BlackHole) |
-| `FL_MCP_READONLY` | unset | `1` blocks all mutating bridge/project/note operations safely |
+| `FL_MCP_READONLY` | unset | `1` blocks all mutating bridge/project/note operations safely, for the tools and for the Studio window's buttons |
 | `FL_MCP_SERVICE` | unset | licence service address (https); unset means unmetered |
 | `FL_MCP_LICENSE` | unset | licence key to sign in with automatically (set by the desktop extension and the plugin) |
 
