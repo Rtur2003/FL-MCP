@@ -38,7 +38,7 @@ Notes are queued; they arrive when the user runs Tools > Scripting > FL MCP in t
 
 - Level: `fl_mix action=balance targets="<kick track>=-8,<bass track>=-9"`. Together they should peak near -5 dBFS on the master.
 - Space: a high-pass at 30 Hz on the bass, and a small cut on the bass where the kick thumps (often 50-70 Hz).
-- Ducking: `fl_mix action=sidechain targets="<kick track>-><bass track>" apply=true` keys the bass track's Fruity Limiter from the kick: it makes the route at level 0, loads the limiter when the track has none and sets starting values (-24 dB, 4:1, 1 ms, 150 ms). Set the depth after with `fl_param` (`Comp threshold`, `Comp ratio`, `Comp release time`) and read `fl_mix action=meter` with the kick playing and muted. `targets="0-><bass track>"` takes the sidechain away.
+- Ducking: `fl_mix action=sidechain targets="<kick track>-><bass track>" apply=true` keys the bass track's Fruity Limiter from the kick: it makes the route at level 0, loads the limiter when the track has none and sets starting values (-24 dB, 4:1, 1 ms, 150 ms). Set the depth after with `fl_param` (`Comp threshold`, `Comp ratio`, `Comp release time`) and measure the dip with `fl_mix action=meter targets="<kick track>-><bass track>"` (2 to 5 dB is a tuck, 6 to 12 dB is a pump). `targets="0-><bass track>"` takes the sidechain away.
 
 ## Checks before you say it is done
 

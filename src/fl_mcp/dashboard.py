@@ -572,14 +572,23 @@ def _act_listen(body: dict[str, Any], get_bridge: Any) -> dict[str, Any]:
 
 
 def _act_sidechain(body: dict[str, Any], get_bridge: Any, bridge_factory: Any) -> dict[str, Any]:
-    """Key the ducked track's Fruity Limiter from the trigger track; source 0 takes it away."""
+    """Key the ducked track's Fruity Limiter from the trigger track; source 0 takes it away.
+    With `measure`, play the bars and say how far the ducked track dips."""
     from fl_mcp import sidechain, uiload
 
     b = get_bridge()
+    source, target = int(body.get("source") or 0), int(body.get("target") or 0)
+    if body.get("measure"):
+        seconds = min(max(float(body.get("seconds") or 4), 1.0), 30.0)
+        return {
+            "ok": True,
+            "action": "sidechain",
+            "result": sidechain.depth(b.call, source, target, seconds),
+        }
     res = sidechain.key(
         b.call,
-        int(body.get("source") or 0),
-        int(body.get("target") or 0),
+        source,
+        target,
         duck=bool(body.get("apply")),
         load=lambda track: uiload.load(b.call, sidechain.LIMITER, track),
     )

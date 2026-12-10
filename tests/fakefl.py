@@ -90,6 +90,7 @@ class FakeFL:
         self.bpm, self.ppq = 140.0, 96
         self.playing = self.recording = self.metro = False
         self.loop, self.ticks = 0, 0
+        self.tick_step = self.loop_ticks = 0  # set both to let the song position run while playing
         self.saves = self.undos = 0
         self.rec_events = []
         self.windows = []
@@ -316,6 +317,10 @@ class FakeFL:
     def transport_setSongPos(self, position, mode):
         assert mode == midi.SONGLENGTH_ABSTICKS
         self.ticks = position
+
+    def transport_getSongPos(self, mode):
+        assert mode == midi.SONGLENGTH_ABSTICKS
+        return self.ticks
 
     def transport_getSongPosHint(self):
         bar, rest = divmod(self.ticks, self.ppq * 4)
@@ -1002,6 +1007,8 @@ class FakeFL:
 
     def next_tick(self):
         """FL names a stepped preset, and applies its state, after the call that stepped to it."""
+        if self.playing and self.tick_step:
+            self.ticks = (self.ticks + self.tick_step) % self.loop_ticks
         self.preset_shown.clear()
         due, self.preset_due = self.preset_due, []
         for key in due:

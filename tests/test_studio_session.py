@@ -10,7 +10,7 @@ import anyio
 import pytest
 
 from fl_mcp import dashboard, draft, guides, sidechain
-from tests.test_sidechain import add_limiter
+from tests.test_sidechain import add_limiter, playing_loop
 
 
 @pytest.fixture
@@ -232,11 +232,17 @@ def test_the_studio_sets_and_removes_a_sidechain(studio, tmp_path, monkeypatch):
     same = studio.act(action="sidechain", source=5, target=5)
     assert same["ok"] is False and "two different insert tracks" in same["error"]
 
+    playing_loop(studio.fake)
+    dip = studio.act(action="sidechain", source=1, target=5, measure=True, seconds=1)
+    assert dip["ok"] and dip["result"]["duck"]["depth_db"] == 6.0
+    assert studio.fake.tracks[1]["mute"] == 0 and studio.fake.keyed[key] == 0  # only measured
+
 
 def test_the_mixer_tab_has_a_sidechain_form():
     html = dashboard.load_html()
     panel = html[html.index('id="panel-mixer"') : html.index('id="panel-roll"')]
     for control in ("sidechainForm", "scSource", "scTarget", "scMode", "scKeyBtn", "scOffBtn"):
         assert f'id="{control}"' in panel
+    assert 'id="scMeasureBtn"' in panel and "measure }" in html
     assert '<label for="scSource">' in panel and '<label for="scTarget">' in panel
     assert 'action: "sidechain"' in html and "insertTracks(studio)" in html

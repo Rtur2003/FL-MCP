@@ -1,5 +1,6 @@
 """Sidechain in one call: a preset file carries the input FL's API cannot set."""
 
+import json
 import struct
 
 import pytest
@@ -100,7 +101,10 @@ def test_the_route_the_input_and_the_settings(duck):
     assert duck.fake.keyed[key] == 1
     assert [row[1] for row in duck.fake.params[key]] == before  # what the preset replaced is back
     assert (duck.folder / "FL-MCP sidechain 1.fst").read_bytes() == sidechain.preset_file(1)
-    assert out["comp"]["threshold"] == "-48.0 dB" and "dip with the source" in out["note"]
+    assert (
+        out["comp"]["threshold"] == "-48.0 dB"
+        and "fl_mix action=meter targets='1->5'" in out["note"]
+    )
 
     again = duck.key(4, 5)  # inputs are numbered by source track, lowest first
     assert again["sidechain"]["input"] == 2 and again["route"] == "kept"
@@ -121,7 +125,7 @@ def test_a_limiter_at_its_defaults_is_told_it_does_not_duck_yet(duck):
     assert "not working yet" in out["note"] and duck.fake.keyed[key] == 1
     ducked = duck.key(1, 5, duck=True)  # the starting values, solved to the plugin's own text
     assert ducked["comp"]["ratio"] == "4.0:1" and ducked["comp"]["threshold"] == "-24.0 dB"
-    assert "dip with the source" in ducked["note"] and duck.fake.keyed[key] == 1
+    assert "measure the dip" in ducked["note"] and duck.fake.keyed[key] == 1
 
 
 def test_a_missing_limiter_is_loaded_when_the_caller_can(duck):
@@ -205,6 +209,110 @@ def test_a_two_sided_ratio_is_solved_on_the_side_that_was_asked(duck):
     assert duck.call({**ref, "r": "8:1"})["param"][3] == "8.0:1"
     far = duck.call({**ref, "r": "1:10"})["param"]  # the control stops at 1:4
     assert far[3] == "1:4.0" and far[4] == 0
+
+
+def playing_loop(fake, dip=0.5, kick=0.8):
+    """One bar on a loop: track 1 is loud on steps 0 and 8, and track 5 dips with it unless
+    track 1 is muted."""
+    fake.tick_step, fake.loop_ticks = 12, 384
+
+    def peak(index):
+        hit = fake.ticks // 24 % 8 == 0
+        if index == 1:
+            return kick if hit else kick * 0.02
+        keyed = hit and not fake.tracks[1]["mute"]
+        return 0.5 * (dip if keyed else 1.0) if index == 5 else 0.0
+
+    fake.peak_fn = peak
+
+
+def measure(duck, *args, **kw):
+    now = iter(range(10**6))
+    return sidechain.depth(
+        duck.call, *args, sleep=lambda s: None, clock=lambda: next(now) / 10, **kw
+    )
+
+
+def test_the_duck_is_measured_on_two_passes_over_the_same_bars(duck):
+    duck.fake.enable_history()
+    playing_loop(duck.fake)
+    out = measure(duck, 1, 5)
+    assert out["duck"]["depth_db"] == 6.0 and out["duck"]["max_db"] == 6.0
+    assert out["duck"]["between_db"] == 0.0 and out["duck"]["readings"] >= 2
+    assert "track 5 is 6.0 dB lower while track 1 is loud" in out["note"]
+    assert duck.fake.tracks[1]["mute"] == 0 and duck.fake.playing is False  # both put back
+    assert duck.call({"o": "undo", "a": "list"})["rows"] == []  # nothing for the journal
+
+    duck.fake.playing = True  # playback that was running is left running
+    measure(duck, 1, 5, 2.0, 3)
+    assert duck.fake.playing is True and duck.fake.tracks[1]["mute"] == 0
+
+
+def test_a_duck_that_is_not_there_is_said_so(duck, monkeypatch):
+    playing_loop(duck.fake, dip=1.0)
+    level = duck.script.mixer.getRouteToLevel
+
+    def strict(index, dest):  # FL raises for a route that does not exist
+        if dest not in duck.fake.tracks[index]["routes"]:
+            raise RuntimeError("Index out of range")
+        return level(index, dest)
+
+    monkeypatch.setattr(duck.script.mixer, "getRouteToLevel", strict)
+    out = measure(duck, 1, 5)
+    assert out["duck"]["depth_db"] == 0.0 and "does not duck with track 1" in out["note"]
+
+    duck.fake.mixer_setRouteTo(1, 5, True, True)
+    duck.fake.mixer_setRouteToLevel(1, 5, 0.4)
+    assert "also plays into track 5" in measure(duck, 1, 5)["note"]
+
+    playing_loop(duck.fake, kick=0.0)
+    silent = measure(duck, 1, 5)
+    assert "depth_db" not in silent["duck"] and "track 1 was silent" in silent["note"]
+    assert silent["duck"]["readings"] == 0
+
+    duck.fake.tracks[1]["mute"] = 1
+    with pytest.raises(ValueError, match="track 1 is muted"):
+        measure(duck, 1, 5)
+    assert duck.fake.tracks[1]["mute"] == 1 and duck.fake.playing is False
+    with pytest.raises(ValueError, match="two insert tracks"):
+        measure(duck, 5, 5)
+
+
+def test_the_trigger_is_unmuted_when_the_second_pass_fails(duck):
+    playing_loop(duck.fake)
+    real, seen = duck.call, []
+
+    def flaky(req):
+        seen.append(req)
+        if req.get("o") == "call" and req["c"][0][0] == "transport.setSongPos":
+            raise RuntimeError("bridge gone")
+        return real(req)
+
+    with pytest.raises(RuntimeError, match="bridge gone"):
+        sidechain.depth(flaky, 1, 5, sleep=lambda s: None, clock=iter(range(10**6)).__next__)
+    assert duck.fake.tracks[1]["mute"] == 0 and duck.fake.playing is False
+
+
+async def test_fl_mix_meter_measures_the_duck_from_a_client(duck, monkeypatch):
+    monkeypatch.setattr(server, "bridge", duck.bridge)
+    playing_loop(duck.fake)
+    async with Client(server.mcp) as client:
+
+        async def meter(**args):
+            result = await client.call_tool("fl_mix", {"action": "meter", **args})
+            return result.content[0].text
+
+        draft.set_on(True)  # a measurement is not an edit: draft mode lets it through
+        try:
+            out = json.loads(await meter(targets="1->5", seconds=1))
+        finally:
+            draft.set_on(False)
+        assert out["duck"]["depth_db"] == 6.0 and duck.fake.tracks[1]["mute"] == 0
+        assert "meter needs targets='1->5'" in await meter(targets="kick->5")
+        assert "turns it off" not in await meter(targets="kick->5")
+        assert '"rows"' in await meter(seconds=1)  # without a pair it reads peaks as before
+        monkeypatch.setenv("FL_MCP_READONLY", "1")
+        assert "read-only mode" in await meter(targets="1->5", seconds=1)
 
 
 async def test_fl_mix_sidechain_from_a_client(duck, monkeypatch):
