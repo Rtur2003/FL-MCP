@@ -177,3 +177,43 @@ def test_the_page_has_a_session_tab_wired_like_the_others():
         assert f'id="{wanted}"' in html
     for action in ("draft_mode", "draft_apply", "draft_discard", "checkpoint", "rollback"):
         assert f'action: "{action}"' in html
+
+
+def test_the_studio_listens_and_shows_what_it_heard(studio, monkeypatch):
+    """The Audio tab's Listen button: play, measure the output, stop again."""
+    import numpy as np
+
+    from fl_mcp import listen
+
+    level = [0.25]
+    heard = []
+
+    def record(seconds, device=None):
+        heard.append((seconds, studio.fake.playing))
+        t = np.arange(int(seconds * listen.RATE)) / listen.RATE
+        mono = level[0] * np.sin(2 * np.pi * 220.0 * t)
+        return np.stack([mono, mono], axis=1).astype("float32"), listen.RATE, "Speakers"
+
+    monkeypatch.setattr(listen, "missing", lambda: None)
+    monkeypatch.setattr(listen.hear, "__kwdefaults__", {"record": record, "sleep": lambda s: None})
+    out = studio.act(action="listen", seconds=2)
+    assert out["ok"] and out["result"]["device"] == "Speakers" and heard == [(2.0, True)]
+    assert studio.fake.playing is False  # it started playback, so it stopped it
+    audio = dashboard.build_state()["studio"]["audio"]
+    assert audio["live"] is True and audio["heard_s"] == 2.0 and audio["lufs_i"] < 0
+
+    level[0] = 0.0
+    quiet = studio.act(action="listen", seconds=99)  # capped at 30 s
+    assert quiet["ok"] is False and "nothing reached the output device" in quiet["error"]
+    assert heard[-1][0] == 30.0
+    assert dashboard.build_state()["studio"]["audio"]["heard_s"] == 2.0  # the last real one
+
+    monkeypatch.setattr(listen, "missing", lambda: "listening needs the soundcard package")
+    assert "soundcard" in studio.act(action="listen")["error"]
+
+
+def test_the_audio_tab_has_a_listen_button():
+    html = dashboard.load_html()
+    panel = html[html.index('id="panel-audio"') : html.index('id="panel-setup"')]
+    assert 'id="listenBtn"' in panel and 'aria-describedby="listenNote"' in panel
+    assert 'action: "listen"' in html and "au.live" in html
