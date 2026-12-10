@@ -386,17 +386,29 @@ def test_unlinked_output_is_reported_not_fatal(fl, capsys):
 def test_gain_finds_the_fader_position_for_a_db_target(fl):
     r = fl.call({"o": "gain", "t": "mixer", "i": 3, "db": -6})
     assert abs(r["db"] + 6) <= 0.05 and not r["clamped"]
-    assert abs(fl.fake.tracks[3]["vol"] - 0.8 * 10 ** (-6 / 20)) < 0.003
+    assert fl.fake.fader_gain(3) == pytest.approx(10 ** (-6 / 20), rel=1e-3)
+    assert fl.fake.tracks[3]["vol"] == pytest.approx(0.5984, abs=1e-4)  # as on FL Studio
     r = fl.call({"o": "gain", "t": "channel", "i": 1, "db": -3})
     assert (
         abs(r["db"] + 3) <= 0.05
         and abs(fl.fake.chans[1]["vol"] - 0.78125 * 10 ** (-3 / 20)) < 0.003
     )
-    far = fl.call({"o": "gain", "t": "mixer", "i": 3, "db": 6})  # this fader tops out near +1.9 dB
-    assert far["clamped"] and far["v"] > 0.99
+    far = fl.call({"o": "gain", "t": "mixer", "i": 3, "db": 6})  # a fader tops out at +5.59 dB
+    assert far["clamped"] and far["v"] == 1.0 and far["db"] == 5.59
+    assert fl.call({"o": "gain", "t": "mixer", "i": 3, "d": -5.59})["db"] == 0.0
     assert fl.call({"o": "gain", "t": "mixer", "i": 3, "db": 0})["v"] == pytest.approx(
         0.8, abs=0.006
     )
+    # the master's fader reads back a tick late on FL Studio: no search by read-back there
+    assert fl.fake.late_master
+    r = fl.call({"o": "gain", "t": "mixer", "i": 0, "db": -6})
+    assert r == {"v": 0.598, "db": -6.0, "clamped": False}
+    assert fl.fake.fader_gain(0) == pytest.approx(10 ** (-6 / 20), rel=1e-3)
+    r = fl.call({"o": "gain", "t": "mixer", "i": 0, "d": 3})
+    assert r["db"] == -3.0 and fl.fake.fader_gain(0) == pytest.approx(10 ** (-3 / 20), rel=1e-3)
+    assert fl.call({"o": "gain", "t": "mixer", "i": 0, "db": -90})["v"] < 0.001
+    assert fl.call({"o": "set", "k": "mixer", "i": 0, "p": {"volume": 0.5}})["vol"] == 0.5
+    assert fl.fake.tracks[0]["vol"] == 0.5
     for bad in (
         {"t": "mixer", "i": 3, "db": 40},
         {"t": "bus", "i": 0, "db": 0},
@@ -418,7 +430,8 @@ def test_eq_sets_real_frequency_and_gain(fl):
 
 def test_peaks_markers_and_audition(fl):
     fl.fake.peaks = {0: 0.91234, 3: 0.5}
-    assert fl.call({"o": "peaks", "t": [0, 3, 4]}) == {"p": [0.912, 0.5, 0.0]}
+    # FL's meter scale for the tracks, and the master's linear peak beside it
+    assert fl.call({"o": "peaks", "t": [0, 3, 4]}) == {"p": [0.9761, 0.8209, 0.0], "m": 0.91234}
     assert fl.call({"o": "markers", "m": [[0, "Intro"], [1536, "Drop"]]}) == {"n": 2}
     assert fl.fake.markers == [(0, "Intro"), (1536, "Drop")]
     fl.call({"o": "note", "c": 2, "n": 48, "v": 90})
