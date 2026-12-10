@@ -1554,6 +1554,7 @@
             </div>
             <button type="submit" class="primary" id="scKeyBtn" aria-describedby="scNote">Sidechain</button>
             <button type="button" id="scOffBtn" aria-describedby="scNote">Remove</button>
+            <button type="button" id="scMeasureBtn" aria-describedby="scNote">Measure dip</button>
             <span class="meta-note" id="scNote">Keys the ducked track's Fruity Limiter from the trigger track.</span>
           </form>
           <div class="mixer" id="mixerGrid"></div>
@@ -2073,22 +2074,27 @@
       else if (rows[pick]) sel.value = String(rows[pick][0]);
     }
 
-    async function sidechain(source) {
+    async function sidechain(source, measure = false) {
       const target = Number($("scTarget").value);
       if (!target || source === target) {
         announce("Pick two different mixer tracks.");
         $("scNote").textContent = "Pick two different mixer tracks.";
         return;
       }
-      const buttons = [$("scKeyBtn"), $("scOffBtn")];
+      const buttons = [$("scKeyBtn"), $("scOffBtn"), $("scMeasureBtn")];
       buttons.forEach((b) => { b.disabled = true; });
-      $("scNote").textContent = source ? "Setting the sidechain input" : "Removing the sidechain input";
+      $("scNote").textContent = measure ? "Playing the bars twice, once with the trigger muted"
+        : source ? "Setting the sidechain input" : "Removing the sidechain input";
       try {
         const apply = $("scMode").value === "start";
-        const out = await runAction({ action: "sidechain", source, target, apply }, source ? "Sidechain" : "Remove sidechain");
+        const out = await runAction({ action: "sidechain", source, target, apply, measure },
+          measure ? "Measure dip" : source ? "Sidechain" : "Remove sidechain");
         const r = out.result;
         if (!out.ok || !r) {
           $("scNote").textContent = out.error || "The sidechain was not set.";
+        } else if (measure) {
+          const note = String(r.note || "");
+          $("scNote").textContent = note.charAt(0).toUpperCase() + note.slice(1) + ".";
         } else if (source) {
           const comp = [r.comp?.threshold, r.comp?.ratio].filter(Boolean).join(", ");
           $("scNote").textContent = `Track ${target} ducks when track ${source} plays (input ${r.sidechain.input}${comp ? `, ${comp}` : ""}).`;
@@ -2697,6 +2703,7 @@
       await sidechain(Number($("scSource").value));
     });
     $("scOffBtn").addEventListener("click", () => sidechain(0));
+    $("scMeasureBtn").addEventListener("click", () => sidechain(Number($("scSource").value), true));
 
     $("composeForm").addEventListener("submit", async (e) => {
       e.preventDefault();

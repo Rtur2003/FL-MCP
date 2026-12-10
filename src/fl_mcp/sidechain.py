@@ -8,7 +8,10 @@ written back after. Measured on FL Studio 25.2.5 (docs/FL_STUDIO_NOTES.md, secti
 
 from __future__ import annotations
 
+import bisect
+import math
 import re
+import statistics
 import struct
 import time
 from collections.abc import Callable
@@ -256,6 +259,129 @@ def key(
             "fl_param, or repeat with apply=true for starting values"
         )
     else:
-        notes.append("play it and read fl_mix action=meter: the target should dip with the source")
+        notes.append(f"measure the dip with fl_mix action=meter targets='{source}->{target}'")
     out["note"] = "; ".join(notes)
     return out
+
+
+def _db(value: float) -> float:
+    return 20.0 * math.log10(max(value, 1e-6))
+
+
+def _dips(
+    keyed: list[tuple[int, float, float]], free: list[tuple[int, float, float]], near: int
+) -> tuple[list[float], list[float], float]:
+    """Target level without the key minus with it, at the same song positions.
+
+    Returns the differences where the source was loud (within 6 dB of its loudest), where it
+    was quiet (20 dB under), and the source's loudest reading."""
+    ref: dict[int, float] = {}
+    for pos, _, level in free:
+        ref[pos] = max(ref.get(pos, 0.0), level)
+    places = sorted(ref)
+    top = max((src for _, src, _ in keyed), default=0.0)
+    loud: list[float] = []
+    quiet: list[float] = []
+    last = None
+    for row in keyed:
+        if row == last or not places:  # FL had not moved on between two readings
+            continue
+        last = row
+        pos, src, level = row
+        at = bisect.bisect_left(places, pos)
+        best = min(places[max(at - 1, 0) : at + 1], key=lambda place: abs(place - pos))
+        if abs(best - pos) > near or ref[best] < 1e-3:
+            continue
+        dip = _db(ref[best]) - _db(level)
+        if src >= top * 0.5:
+            loud.append(dip)
+        elif src <= top * 0.1:
+            quiet.append(dip)
+    return loud, quiet, top
+
+
+def depth(
+    call: Call,
+    source: int,
+    target: int,
+    seconds: float = 6.0,
+    bar: float | None = None,
+    *,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> dict[str, Any]:
+    """How far mixer track `target` dips while `source` is loud, on FL's own meter.
+
+    The same bars play twice, the second time with the source muted so that nothing keys the
+    compressor. Mute and playback are put back as they were."""
+    if source < 1 or target < 1 or source == target:
+        raise ValueError("the duck is measured between two insert tracks, for example '1->5'")
+    status = call({"o": "status"})
+    if call({"o": "call", "c": [["mixer.isTrackMuted", source]]})[0]:
+        raise ValueError(f"mixer track {source} is muted, so nothing keys track {target}")
+    probe = {
+        "o": "call",
+        "c": [
+            ["mixer.getTrackPeaks", source, 2],
+            ["mixer.getTrackPeaks", target, 2],
+            ["transport.getSongPos", 2],
+        ],
+    }
+
+    def take(span: float) -> list[tuple[int, float, float]]:
+        rows, end = [], clock() + span
+        while clock() < end:
+            src, level, pos = call(probe)
+            rows.append((int(pos), float(src), float(level)))
+            sleep(0.02)
+        return rows
+
+    def mute(on: int) -> None:  # a plain call: there is nothing here for the journal to keep
+        call({"o": "call", "c": [["mixer.muteTrack", source, on]]})
+
+    if bar is not None:
+        call({"o": "tr", "a": "position", "v": bar})
+    if not status["play"]:
+        call({"o": "tr", "a": "play"})
+    try:
+        start = int(call({"o": "call", "c": [["transport.getSongPos", 2]]})[0])
+        keyed = take(seconds / 2)
+        mute(1)
+        try:
+            call({"o": "call", "c": [["transport.setSongPos", start, 2]]})
+            free = take(seconds / 2)
+        finally:
+            mute(0)
+    finally:
+        if not status["play"]:
+            call({"o": "tr", "a": "stop"})
+    loud, quiet, top = _dips(keyed, free, max(1, int(status.get("ppq") or 96) // 8))
+    out: dict[str, Any] = {"from": source, "to": target, "readings": len(loud)}
+    if top < 1e-3:
+        out["readings"] = 0
+        note = f"track {source} was silent in the bars that played: give bar= where it plays"
+    elif not loud:
+        note = (
+            f"track {target} was silent, or the two passes did not line up: start from a bar "
+            "where both play"
+        )
+    else:
+        out["depth_db"] = round(statistics.median(loud), 1)
+        out["max_db"] = round(max(loud), 1)
+        if quiet:
+            out["between_db"] = round(statistics.median(quiet), 1)
+        if out["depth_db"] < 1.0:
+            note = (
+                f"track {target} does not duck with track {source}: set the input with fl_mix "
+                "action=sidechain, then lower Comp threshold or raise Comp ratio with fl_param"
+            )
+        else:
+            note = (
+                f"track {target} is {out['depth_db']} dB lower while track {source} is loud "
+                "(read from FL's peak meter: good to a dB or two)"
+            )
+    if call({"o": "call", "c": [["mixer.getRouteSendActive", source, target]]})[0]:
+        level = call({"o": "call", "c": [["mixer.getRouteToLevel", source, target]]})[0]
+        if isinstance(level, (int, float)) and level > 0.0:
+            note += f"; track {source} also plays into track {target}, which the muted pass lacks"
+    return {"duck": out, "note": note}

@@ -1430,17 +1430,17 @@ async def fl_mix(
     plan: Annotated[str | None, Field(description="plan with role targets; default latest")] = None,
     targets: Annotated[
         str | None,
-        Field(description="balance: '1=-8,2=-9'; bus: '1,2->10@0.35'; sidechain: '1->5'"),
+        Field(description="balance: '1=-8,2=-9'; bus: '1,2->10@0.35'; sidechain/meter: '1->5'"),
     ] = None,
     track: Annotated[int | None, Field(ge=0, description="chain/bus: mixer track")] = None,
     role: Annotated[str | None, Field(description="chain/bus: role or bus name")] = None,
     style: Annotated[str | None, Field(description="doctor/fix: 'acoustic', 'piano'")] = None,
     apply: Annotated[bool, Field(description="chain/sidechain: set starting values")] = False,
 ) -> str:
-    """Measure and shape the mix. meter: dBFS peaks; listen: live LUFS/stereo/spectrum;
-    balance: hit target peaks; doctor: ranked mix issues; fix: auto pan, HPF/mud EQ and clip
-    gain; bus: route sends; sidechain: key one track's Fruity Limiter from another; chain: check
-    or set compressor/limiter/reverb/delay."""
+    """Measure and shape the mix. meter: peaks, '1->5' duck depth; listen: live
+    LUFS/stereo/spectrum; balance: hit target peaks; doctor: ranked issues; fix: auto pan,
+    HPF/mud EQ, clip gain; bus: route sends; sidechain: key a Fruity Limiter from another track;
+    chain: check/set compressor/limiter/reverb/delay."""
     if action == "listen":
         heard = await _thread(listen.hear, bridge.call, seconds, bar)
         if not heard.get("silent"):
@@ -1479,16 +1479,19 @@ async def fl_mix(
         return _out(
             await _thread(mixing.setup_bus, bridge.call, srcs, bus_trk, name=role, send_level=lvl)
         )
-    if action == "sidechain":
-        _require_writable("set sidechain input")
+    if action in ("sidechain", "meter") and (action == "sidechain" or "->" in (targets or "")):
         src, _, dst = (targets or "").partition("->")
         try:
             source, target = int(src), int(dst)
         except ValueError:
             raise ToolError(
-                "sidechain needs targets='1->5': the track that triggers, then the one that "
-                "ducks; '0->5' turns it off"
+                f"{action} needs targets='1->5': the track that triggers, then the one that "
+                "ducks" + ("; '0->5' turns it off" if action == "sidechain" else "")
             ) from None
+        if action == "meter":
+            _require_writable("mute the trigger track while measuring", stage=False)
+            return _out(await _thread(sidechain.depth, bridge.call, source, target, seconds, bar))
+        _require_writable("set sidechain input")
         return _out(
             await _thread(
                 sidechain.key,
