@@ -268,6 +268,10 @@ def _db(value: float) -> float:
     return 20.0 * math.log10(max(value, 1e-6))
 
 
+# the limiter's release and the meter's fall from the keyed pass would read as a duck
+SETTLE_S = 0.3
+
+
 def _dips(
     keyed: list[tuple[int, float, float]], free: list[tuple[int, float, float]], near: int
 ) -> tuple[list[float], list[float], float]:
@@ -290,7 +294,8 @@ def _dips(
         pos, src, level = row
         at = bisect.bisect_left(places, pos)
         best = min(places[max(at - 1, 0) : at + 1], key=lambda place: abs(place - pos))
-        if abs(best - pos) > near or ref[best] < 1e-3:
+        # a reading at the meter's floor is a gap between notes, not a duck
+        if abs(best - pos) > near or ref[best] < 1e-3 or level < 1e-3:
             continue
         dip = _db(ref[best]) - _db(level)
         if src >= top * 0.5:
@@ -346,9 +351,12 @@ def depth(
     try:
         start = int(call({"o": "call", "c": [["transport.getSongPos", 2]]})[0])
         keyed = take(seconds / 2)
-        mute(1)
+        back = {"o": "call", "c": [["transport.setSongPos", start, 2]]}
         try:
-            call({"o": "call", "c": [["transport.setSongPos", start, 2]]})
+            mute(1)  # inside the try: a request that fails may have muted it all the same
+            call(back)
+            sleep(SETTLE_S)
+            call(back)
             free = take(seconds / 2)
         finally:
             mute(0)

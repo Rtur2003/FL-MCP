@@ -203,6 +203,35 @@ def test_mutes_come_back_when_a_recording_fails(band):
     assert band.fake.playing is False
 
 
+def test_mutes_come_back_when_a_mute_request_loses_its_answer(band):
+    real, lost = band.call, []
+
+    def flaky(req):
+        out = real(req)
+        if req.get("o") == "call" and req["c"][0][0] == "mixer.muteTrack" and not lost:
+            lost.append(req)
+            raise RuntimeError("no answer")  # FL muted the tracks; the host never heard so
+        return out
+
+    with pytest.raises(RuntimeError, match="no answer"):
+        listen.apart(flaky, [1, 2], record=band.defaults["record"], sleep=lambda s: None)
+    assert len(lost[0]["c"]) == 4  # tracks 2, 3, 5 and 10 were muted in FL
+    assert [t for t in (1, 2, 3, 5, 10) if band.fake.tracks[t]["mute"]] == []
+
+
+def test_mutes_that_cannot_be_put_back_are_named(band):
+    real = band.call
+
+    def dead(req):
+        if req.get("o") == "call" and req["c"][0][0] == "mixer.muteTrack":
+            if any(m == 0 for _, _, m in req["c"]):
+                raise RuntimeError("bridge gone")
+        return real(req)
+
+    with pytest.raises(listen.ListenError, match=r"could not be put back \(bridge gone\): check"):
+        listen.apart(dead, [1], record=band.defaults["record"], sleep=lambda s: None)
+
+
 async def test_fl_mix_listen_takes_tracks_from_a_client(band, monkeypatch):
     monkeypatch.setattr(listen.apart, "__kwdefaults__", band.defaults)
     band.level[3] = 0.1
