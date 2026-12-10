@@ -137,6 +137,7 @@ class FakeFL:
         self.presets = {("c", 2, -1): ["Init", "Dystopian lead", "Soft pad", "Sub bass"]}
         self.preset_at = {("c", 2, -1): 0}
         self.preset_shown = {}  # what FL still reports until the next request
+        self.preset_due, self.preset_loaded = [], None  # a stepped preset is applied a tick later
         self.slot_ctrl = {}
         self.out_ctrls = {}
         self.out_voices = {}
@@ -947,6 +948,8 @@ class FakeFL:
             return f"{100 * x:.0f}%"
         if kind == "ratio":
             return f"{1 + round(x * 19):.1f}:1"
+        if kind == "biratio":  # Fruity Limiter: expansion below the middle, compression above
+            return f"1:{4 ** (1 - 2 * x):.1f}" if x <= 0.5 else f"{20 ** (2 * x - 1):.1f}:1"
         if kind == "pan":
             side = "L" if x < 0.5 else "R"
             return f"{side} {abs(x - 0.5) * 200:.0f}%"
@@ -992,8 +995,18 @@ class FakeFL:
         key = self._plug(index, slotIndex, useGlobalIndex)[0]
         at, count = self.preset_at[key], len(self.presets[key])
         self.preset_shown.setdefault(key, at)
+        if key not in self.preset_due:
+            self.preset_due.append(key)
         # -1 is a plugin that names no preset yet: forward goes to the first, back to the last
         self.preset_at[key] = (count - 1 if at < 0 and by < 0 else at + by) % count
+
+    def next_tick(self):
+        """FL names a stepped preset, and applies its state, after the call that stepped to it."""
+        self.preset_shown.clear()
+        due, self.preset_due = self.preset_due, []
+        for key in due:
+            if self.preset_loaded:
+                self.preset_loaded(key, self.presets[key][self.preset_at[key]])
 
     def plugins_nextPreset(self, index, slotIndex, useGlobalIndex):
         self._step_preset(index, slotIndex, useGlobalIndex, 1)
@@ -1033,7 +1046,7 @@ class LoopbackBridge(Bridge):
 
     def _send(self, pairs):
         self.sent += 1
-        self.fake.preset_shown.clear()
+        self.fake.next_tick()
         if self.drop_next:
             self.drop_next -= 1
             return
