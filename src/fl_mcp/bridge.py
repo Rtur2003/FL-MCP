@@ -16,15 +16,22 @@ import sys
 import threading
 import time
 import weakref
+import zlib
 from typing import Any
 
 log = logging.getLogger("fl_mcp")
 
 PROTO = 1
-SCRIPT_VERSION = 7  # FL script revision (dynamic inserts, solo fix, summary, clip/device ops)
+SCRIPT_VERSION = 8  # FL script revision (file transfer, undo journal, live API names)
 REQ_CH, RES_CH = 14, 15
 BEGIN, DATA, SUM_A, SUM_B = 102, 103, 104, 105
 MAX_REQ = 16384
+# Long requests and answers travel as files in the FL script's folder; MIDI carries the rest.
+BOX_OUT, BOX_IN = "flmcp_out.json", "flmcp_in.json"
+BOX_MIN, BOX_MAX = 96, 4_000_000
+# FL hears its own answer again on the loopback port and drops a request that arrives while it
+# is still reading that echo. Measured on FL Studio 2025: the pause it needs grows with the echo.
+ECHO_GAP_MIN, ECHO_GAP_PER_CC, ECHO_GAP_MAX = 0.003, 0.00012, 0.06
 DEFAULT_PORT = "FL MCP"
 
 
@@ -50,6 +57,13 @@ def sums(data: bytes) -> tuple[int, int]:
         a = (a + x + 1) % 127
         b = (b + a) % 127
     return a, b
+
+
+def digest(data: bytes, kind: str) -> list[Any]:
+    """Checksum of a file payload, in the form the FL script announced: CRC-32 or the CC sums."""
+    if kind == "c":
+        return ["c", zlib.crc32(data) & 0xFFFFFFFF]
+    return ["s", *sums(data)]
 
 
 def encode(fid: int, payload: bytes) -> list[tuple[int, int]]:
@@ -149,10 +163,14 @@ def _close_weak(ref: "weakref.ReferenceType[Bridge]") -> None:
 class Bridge:
     """Thread-safe request/response channel to FL Studio. One request in flight at a time."""
 
+    echo_gap = True  # False where the answer does not come back to FL (the test loopback)
+
     def __init__(self, port: str | None = None, timeout: float | None = None) -> None:
         self.port = port or os.environ.get("FL_MCP_PORT") or DEFAULT_PORT
         self.timeout = timeout or _env_float("FL_MCP_TIMEOUT", 2.5)
         self.info: dict[str, Any] | None = None
+        self.box: str | None = None  # the FL script's folder, when it can exchange files
+        self._sum = "s"
         self._lock = threading.Lock()
         self._frames: queue.Queue[tuple[int, bytes | None]] = queue.Queue()
         self._dec = Decoder()
@@ -217,6 +235,7 @@ class Bridge:
                 pass
         self._in = self._out = None
         self.info = None
+        self.box = None
         self._cooldown_until = 0.0
 
     def _on_msg(self, msg: Any) -> None:
@@ -236,6 +255,42 @@ class Bridge:
 
         telemetry.record_midi(**kwargs)
 
+    def _use_box(self, info: dict[str, Any]) -> None:
+        """Exchange files only in a folder that holds the FL script, or one named by FL_MCP_BOX."""
+        box, want = info.get("box"), os.environ.get("FL_MCP_BOX", "").strip()
+        self.box = None
+        self._sum = "c" if info.get("sum") == "c" else "s"
+        if not isinstance(box, str) or want == "0" or not os.path.isdir(box):
+            return
+        box = os.path.abspath(box)
+        named = bool(want) and os.path.normcase(os.path.abspath(want)) == os.path.normcase(box)
+        if named or os.path.isfile(os.path.join(box, "device_FLMCP.py")):
+            self.box = box
+
+    def _pack(self, req: dict[str, Any]) -> bytes:
+        """The MIDI payload for a request: the request itself, or a pointer to it as a file."""
+        if self.box is None:
+            return dumps(req)
+        payload = dumps({**req, "fb": 1})
+        if BOX_MIN < len(payload) <= BOX_MAX:
+            try:
+                with open(os.path.join(self.box, BOX_IN), "wb") as fh:
+                    fh.write(payload)
+                return dumps({"o": "box", "n": len(payload), "d": digest(payload, self._sum)})
+            except OSError:
+                pass
+        return payload
+
+    def _unbox(self, ref: Any) -> tuple[dict[str, Any], int] | None:
+        try:
+            with open(os.path.join(self.box or "", BOX_OUT), "rb") as fh:
+                raw = fh.read(BOX_MAX + 1)
+            if [len(raw), *digest(raw, ref[1])] == list(ref):
+                return json.loads(raw), len(raw)
+        except (OSError, ValueError, IndexError, TypeError):
+            pass
+        return None
+
     def call(self, req: dict[str, Any], timeout: float | None = None) -> Any:
         payload = dumps(req)
         base = {
@@ -250,14 +305,11 @@ class Bridge:
             "ms": 0.0,
             "ok": False,
         }
-        if len(payload) > MAX_REQ:
-            msg = f"request too large ({len(payload)} bytes, max {MAX_REQ}); split it"
-            self._log_midi(**base, error=msg)
-            raise FLError(msg)
         with self._lock:
             self._open()
             if self.info is None and req.get("o") != "ping":
                 self.info = self._roundtrip(dumps({"o": "ping"}), timeout)
+                self._use_box(self.info)
                 if self.info.get("proto") != PROTO or self.info.get("ver", 0) < SCRIPT_VERSION:
                     live_ver = self.info.get("ver", 0)
                     self.info = None
@@ -275,7 +327,12 @@ class Bridge:
                         )
                     self._log_midi(**base, error=msg)
                     raise FLError(msg)
-            return self._roundtrip(payload, timeout)
+            packed = self._pack(req)
+            if len(packed) > MAX_REQ:
+                msg = f"request too large ({len(payload)} bytes, max {MAX_REQ}); split it"
+                self._log_midi(**base, error=msg)
+                raise FLError(msg)
+            return self._roundtrip(packed, timeout)
 
     def _roundtrip(self, payload: bytes, timeout: float | None) -> Any:
         wait = timeout or self.timeout
@@ -315,7 +372,9 @@ class Bridge:
                 self._frames.get_nowait()
             # FL Studio emits large replies (e.g. list patterns/plugins) as ~2k CC frames back
             # to back; pausing briefly prevents the next TX burst from colliding on loopback.
-            gap = self._cooldown_until - time.monotonic()
+            # perf_counter: before Python 3.13 monotonic() moves in 15.6 ms steps on Windows,
+            # which is longer than most of these pauses
+            gap = self._cooldown_until - time.perf_counter()
             if gap > 0:
                 time.sleep(gap)
             self._cooldown_until = 0.0
@@ -334,9 +393,20 @@ class Bridge:
                     break
                 rx_bytes = len(data)
                 rx_frames += rx_bytes + 3
-                if rx_bytes >= 350:
-                    self._cooldown_until = time.monotonic() + min(0.06, rx_bytes / 30000.0)
-                res = json.loads(data)
+                if self.echo_gap:
+                    gap = max(ECHO_GAP_MIN, (rx_bytes + 3) * ECHO_GAP_PER_CC)
+                    self._cooldown_until = time.perf_counter() + min(ECHO_GAP_MAX, gap)
+                try:
+                    res = json.loads(data)
+                except ValueError:
+                    break  # not an answer: send the frame once more
+                if res.get("ok") and "box" in res:
+                    boxed = self._unbox(res["box"])
+                    if boxed is None:
+                        self.box = None  # files stopped working: the rest of the session uses MIDI
+                        finish(ok=False, error="file answer unreadable, asking again over MIDI")
+                        return self._roundtrip(dumps({"o": "again"}), timeout)
+                    res, rx_bytes = boxed
                 if res.get("ok"):
                     result = res.get("r")
                     finish(ok=True, res=result)

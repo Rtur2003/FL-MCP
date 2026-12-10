@@ -34,6 +34,16 @@ def test_everything_the_fake_offers_passes_and_the_rest_is_skipped_with_a_reason
         checks["desktop"]["status"] == "skip" and "fl-mcp desktop on" in checks["desktop"]["detail"]
     )
     assert checks["command-line render"]["status"] == "skip"
+    assert checks["rollback"]["status"] == "skip" and "undo history" in checks["rollback"]["detail"]
+    assert "MIDI only" in checks["link"]["detail"]
+
+
+def test_rollback_check_changes_a_track_and_brings_it_back(fl, home):
+    fl.fake.enable_history()
+    check = by_name(selftest.run(fl.call))["rollback"]
+    assert check["status"] == "ok", check
+    assert "1 restored values" in check["detail"]
+    assert fl.fake.tracks[10]["name"] == "Drums" and fl.fake.tracks[10]["vol"] == 0.8
 
 
 def test_writes_are_put_back(fl, home):

@@ -2,8 +2,8 @@
 
 FL's scripting API opens that menu (`ui.selectBrowserMenuItem`) but its keys never reach it, so
 the menu window is addressed directly: selecting its first entry ("Send to selected channel or
-focused plugin" for an effect, "Open in new channel" for an instrument) via click and Return.
-The entries below the first ones (favourite, delete file) are never reached.
+focused plugin" for an effect, "Open in new channel" for an instrument) via Home, Return and a
+click. The entries below the first ones (favourite, delete file) are never reached.
 """
 
 import ctypes
@@ -15,7 +15,11 @@ from typing import Any
 WM_KEYDOWN, WM_KEYUP = 0x0100, 0x0101
 WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP = 0x0200, 0x0201, 0x0202
 WM_CANCELMODE = 0x001F
-VK_RETURN, VK_ESCAPE = 0x0D, 0x1B
+VK_RETURN, VK_ESCAPE, VK_HOME = 0x0D, 0x1B, 0x24
+# FL keeps the menu on screen until the plugin it loads is ready (1.3 s for a stock effect)
+# and does not answer window messages meanwhile; a large instrument can take much longer
+LOAD_WAIT, LOAD_MAX = 4.0, 45.0
+SMTO_ABORTIFHUNG = 0x0002
 MK_LBUTTON = 0x0001
 MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP = 0x0002, 0x0004
 CLASS = "TQuickPopupMenuWindow"
@@ -138,16 +142,45 @@ def _closed(timeout: float) -> bool:
     return not window()
 
 
+def _busy(u32: Any, hwnd: int) -> bool:
+    """True while the window's thread does not answer: FL is loading what it was told to."""
+    out = ctypes.c_size_t(0)
+    try:
+        sent = u32.SendMessageTimeoutW(hwnd, 0, 0, 0, SMTO_ABORTIFHUNG, 150, ctypes.byref(out))
+    except Exception:
+        return False
+    return not sent
+
+
+def _accepted(u32: Any, hwnd: int) -> bool | None:
+    """Wait for the menu to go: True gone, None still there and FL was busy, False untouched."""
+    end = time.monotonic() + LOAD_WAIT
+    loading = False
+    while window():
+        loading = loading or _busy(u32, hwnd)
+        now = time.monotonic()
+        if now > end and (not loading or now > end + LOAD_MAX):
+            break
+        time.sleep(0.05)
+    if not window():
+        return True
+    return None if loading else False
+
+
 def confirm(allow_cursor_fallback: bool = False) -> bool:
     """Accept Item 1 of the open menu via Return / cursor-less click before touching the cursor."""
     u32 = _user32()
     hwnd = wait_window()
     if u32 is None or not hwnd:
         return False
-    u32.PostMessageW(hwnd, WM_KEYDOWN, VK_RETURN, 0)
-    u32.PostMessageW(hwnd, WM_KEYUP, VK_RETURN, 0)
-    if _closed(0.35):
-        return True
+    # FL 2025 opens the menu with nothing highlighted, and Return alone then closes it without
+    # choosing anything. Home puts the highlight on Item 1; unlike an arrow it cannot go past it.
+    for key in (VK_HOME, VK_RETURN):
+        u32.PostMessageW(hwnd, WM_KEYDOWN, key, 0)
+        u32.PostMessageW(hwnd, WM_KEYUP, key, 0)
+    taken = _accepted(u32, hwnd)
+    if taken is not False:  # still loading after Return: a click now would load it twice
+        return bool(taken)
     r = _rect(hwnd)
     if r:
         rel_x = min(50, max(8, (r[2] - r[0]) // 2))

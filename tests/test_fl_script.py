@@ -69,7 +69,7 @@ def test_set_channel_all_properties(fl):
     row = fl.call({"o": "set", "k": "channel", "i": 1, "p": props})
     chan = fl.fake.chans[1]
     assert row["name"] == "Kick 2" and row["vol"] == 0.5 and row["pan"] == -0.25
-    assert chan["color"] == 0x0080FF  # FL stores 0xBBGGRR
+    assert chan["color"] == 0xFF8000  # FL takes 0xRRGGBB (checked on FL Studio 2025)
     assert (chan["mute"], chan["solo"], chan["fx"], fl.fake.sel_channel) == (1, 1, 4, 1)
     fl.call({"o": "set", "k": "channel", "i": 1, "p": {"solo": True, "mute": False}})
     assert (chan["solo"], chan["mute"]) == (1, 0)  # solo is set, not toggled

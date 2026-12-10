@@ -208,7 +208,12 @@ async def test_plugin_inventory_through_fl_list(wired):
 async def test_status_can_probe_and_show_the_script_log(wired):
     out = await run("fl_status", {"probe": True, "log": True})
     assert out["probe"]["has"]["ui.navigateBrowser"] is True
-    assert out["log"] == {"n": out["log"]["n"], "failed": 0, "errors": []}
+    assert out["log"] == {
+        "n": out["log"]["n"],
+        "failed": 0,
+        "errors": [],
+        "files": "off: switched off",
+    }
     await run("fl_call", {"calls": '[["os.system", "x"]]'}, expect_error=True)
     assert (await run("fl_status", {"log": True}))["log"]["failed"] == 1
 

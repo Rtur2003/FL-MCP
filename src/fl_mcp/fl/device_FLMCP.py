@@ -5,9 +5,25 @@
 Answers requests from the fl-mcp server. Messages are JSON documents framed as MIDI CCs
 (7 bits per message): BEGIN(id) DATA(byte)... SUM_A SUM_B. Requests use MIDI channel 15,
 responses channel 16. Only an allowlisted set of FL API modules is reachable.
+
+A long request or answer travels as a file in this script's folder instead, and the MIDI frame
+only names its length and checksum. Where FL does not let the script write there, everything
+stays on MIDI.
 """
 
 import json
+
+try:
+    import os
+    import sys
+
+    _CWD = os.getcwd()  # FL starts a script with its own folder as the working directory
+except Exception:  # an FL build without os: MIDI alone still works
+    os = None
+try:
+    from zlib import crc32 as _crc32
+except Exception:
+    _crc32 = None
 
 import arrangement
 import channels
@@ -21,7 +37,7 @@ import plugins
 import transport
 import ui
 
-VERSION = 7
+VERSION = 8
 PROTO = 1
 
 _REC_PLUG_MUTE = getattr(midi, "REC_Plug_Mute", 536878848)
@@ -31,8 +47,12 @@ _IN, _OUT = 14, 15
 _BEGIN, _DATA, _SUM_A, _SUM_B = 102, 103, 104, 105
 _MAX_IN, _MAX_OUT = 20000, 8192
 
+_BOX_OUT, _BOX_IN = "flmcp_out.json", "flmcp_in.json"
+_BOX_MIN, _BOX_MAX = 96, 4000000  # shorter answers are quicker as CCs than as a file
+
 _rx = {"fid": -1, "buf": bytearray(), "sa": -1}
-_last = {"key": None, "body": b""}
+_last = {"key": None, "body": b"", "full": b""}
+_box = {"dir": None, "tried": False, "why": ""}
 _diag = {"n": 0, "failed": 0, "errors": []}  # the last few failures, for fl_status(log=true)
 
 
@@ -42,6 +62,7 @@ _diag = {"n": 0, "failed": 0, "errors": []}  # the last few failures, for fl_sta
 def OnInit():
     _rx["fid"] = -1
     _last["key"] = None
+    _box["tried"] = False
     print(
         "FL MCP v%d | input port %s | output linked: %s"
         % (VERSION, device.getPortNumber(), bool(device.isAssigned()))
@@ -120,6 +141,75 @@ def _emit(fid, body):
     out(base | (_SUM_B << 8) | (b << 16))
 
 
+def _script_dir():
+    # FL gives a script no __file__: its folder is the last entry of sys.path and the
+    # working directory at load time
+    here = globals().get("__file__")
+    cands = [os.path.dirname(os.path.abspath(here))] if here else []
+    cands += list(reversed(sys.path)) + [_CWD]
+    for d in cands:
+        if d and os.path.isfile(os.path.join(d, "device_FLMCP.py")):
+            return os.path.abspath(d)
+    return None
+
+
+def _box_dir():
+    """This script's folder when FL lets the script write there, else None."""
+    if _box["tried"]:
+        return _box["dir"]
+    _box["tried"] = True
+    _box["dir"] = None
+    if os is None:
+        _box["why"] = "no os module"
+        return None
+    try:
+        want = os.environ.get("FL_MCP_BOX")
+        if want == "0":
+            _box["why"] = "switched off"
+            return None
+        d = os.path.abspath(want) if want else _script_dir()
+        if not d or not os.path.isdir(d):
+            _box["why"] = "script folder not found"
+            return None
+        with open(os.path.join(d, _BOX_OUT), "wb") as fh:
+            fh.write(b"{}")
+        _box["dir"] = d
+        _box["why"] = ""
+    except Exception as exc:
+        _box["why"] = _err(exc)
+    return _box["dir"]
+
+
+def _digest(data):
+    if _crc32 is not None:
+        return ["c", _crc32(data) & 0xFFFFFFFF]
+    return ["s"] + list(_sums(data))
+
+
+def _box_read(req):
+    d = _box_dir()
+    if d is None:
+        raise ValueError("file transfer is not available in this FL Studio")
+    with open(os.path.join(d, _BOX_IN), "rb") as fh:
+        raw = fh.read(_BOX_MAX + 1)
+    if len(raw) != req.get("n") or _digest(raw) != list(req.get("d") or ()):
+        raise ValueError("bad file frame")
+    return json.loads(raw.decode("ascii"))
+
+
+def _box_write(body):
+    """Put a long answer in the file and return the short frame that points to it."""
+    d = _box_dir()
+    if d is None or len(body) > _BOX_MAX:
+        return body
+    try:
+        with open(os.path.join(d, _BOX_OUT), "wb") as fh:
+            fh.write(body)
+    except Exception:
+        return body
+    return _dump({"ok": 1, "box": [len(body)] + _digest(body)})
+
+
 def _finish(fid, data, sa, sb):
     if (sa, sb) != _sums(data):
         _emit(fid, _dump({"ok": 0, "e": "bad frame"}))
@@ -129,14 +219,33 @@ def _finish(fid, data, sa, sb):
         return
     _diag["n"] += 1
     op = None
+    fb = False
     try:
         req = json.loads(data.decode("ascii"))
+        if req.get("o") == "box":
+            req = _box_read(req)
         op = req.get("o")
-        body = _dump({"ok": 1, "r": _run(req)})
+        fb = bool(req.get("fb"))
+        if op == "again":  # the file answer did not arrive: say it again over MIDI
+            body = _last["full"]
+            if not body:
+                raise ValueError(
+                    "no answer to repeat; the request may have run, read before retrying"
+                )
+            if len(body) > _MAX_OUT:
+                raise ValueError(
+                    "the answer (%d bytes) is too long for MIDI and its file could not be read; "
+                    "the request did run, do not send it again" % len(body)
+                )
+        else:
+            body = _dump({"ok": 1, "r": _journaled(req)})
     except Exception as exc:
         body = _dump({"ok": 0, "e": _err(exc)})
         _diag["failed"] += 1
         _diag["errors"] = (_diag["errors"] + [[_diag["n"], op, _err(exc)]])[-12:]
+    _last["full"] = body
+    if fb and len(body) > _BOX_MIN:
+        body = _box_write(body)
     if len(body) > _MAX_OUT:
         body = _dump({"ok": 0, "e": "result too large, narrow the request"})
     _last["key"] = (fid, sa, sb)
@@ -188,7 +297,7 @@ def _col(s):
     if len(s) != 6:
         raise ValueError("color must be #RRGGBB")
     try:
-        return int(s[0:2], 16) | (int(s[2:4], 16) << 8) | (int(s[4:6], 16) << 16)
+        return int(s, 16)  # FL takes 0xRRGGBB: 0xFF0000 is red on FL Studio 2025
     except ValueError:
         raise ValueError("color must be #RRGGBB") from None
 
@@ -207,6 +316,279 @@ def _save_undo(label):
     fn = getattr(general, "saveUndo", None)
     if fn is not None:
         _try(fn, str(label), 0)
+        _journal["saves"] += 1
+
+
+# ---------------------------------------------------------------- undo journal
+
+_QUIET = ("ping", "status", "summary", "list", "peaks", "probe", "diag", "api", "undo", "again")
+# rows: [number, label, undo position before, after, values FL's undo does not keep, undone]
+# a value: [kind, index, name, before, after], or ["steps", channel, pattern, before, after]
+_journal = {"n": 0, "rows": [], "old": [], "saves": 0, "seen": None}
+
+
+def _undo_state():
+    """FL's undo history as [position, steps taken back, top].
+
+    The position is steps recorded minus steps taken back. Top is a ring index that moves by one
+    for each entry added, also when a full history drops its oldest entry to make room."""
+    count = _try(general.getUndoHistoryCount)
+    back = _try(general.getUndoHistoryLast)
+    if count is None or back is None:
+        return None
+    top = _try(getattr(general, "getUndoHistoryPos", None))
+    return [int(count) - int(back), int(back), top if isinstance(top, int) else None]
+
+
+def _undo_pos():
+    state = _undo_state()
+    return state[0] if state else None
+
+
+def _journal_sync(saves=0):
+    """Follow FL's history since the last look; return how many entries fell off its far end.
+
+    A full history (100 levels unless the user changed it) drops its oldest entry for each new
+    one, and that moves every recorded position down by one."""
+    now = _undo_state()
+    seen, _journal["seen"] = _journal["seen"], now
+    if now is None or seen is None or now[1]:
+        return 0
+    grew = now[0] - seen[0]
+    added = max(saves, grew)
+    # after steps back the next entry starts a new branch and the ring index is no guide
+    if not seen[1] and now[2] is not None and seen[2] is not None:
+        hop = now[2] - seen[2]
+        if 0 <= hop <= 400:
+            added = max(added, hop)
+        elif not saves and grew >= 0:
+            _journal["rows"] = []  # the ring wrapped under edits made in FL: positions unknown
+            return 0
+    lost = added - grew if grew >= 0 else 0
+    rows = []
+    for x in _journal["rows"]:
+        x[2] -= lost
+        x[3] -= lost
+        if x[2] >= 0 and x[3] <= now[0]:  # still in FL's history
+            rows.append(x)
+    _journal["rows"] = rows
+    return lost
+
+
+def _label(req):
+    op = str(req.get("o"))
+    if op == "call":
+        calls = req.get("c") or []
+        return ("call %s x%d" % (calls[0][0] if calls else "?", len(calls)))[:48]
+    for key in ("k", "a"):
+        if req.get(key) is not None:
+            op += " " + str(req.get(key))
+    for key in ("i", "c"):
+        if isinstance(req.get(key), (int, float)):
+            op += " %d" % req.get(key)
+    return op[:48]
+
+
+def _journal_add(label, before, after, old=()):
+    # a change made after stepping back replaces what was ahead of it
+    rows = [x for x in _journal["rows"] if x[3] <= before and not x[5]]
+    _journal["n"] += 1
+    _journal["rows"] = (rows + [[_journal["n"], label, before, after, list(old), 0]])[-64:]
+    return _journal["n"]
+
+
+def _journaled(req):
+    """Run a request and note it when it changed the project, so it can be taken back."""
+    if req.get("o") in _QUIET or req.get("a") in ("undo", "redo"):
+        return _run(req)
+    _journal_sync()  # what was done in FL itself since the last request
+    start = _journal["seen"]
+    _journal["old"] = []
+    _journal["saves"] = 0
+    try:
+        return _run(req)
+    finally:  # a request that failed half way still has its first edits to take back
+        _try(_journal_close, req, start)
+
+
+def _journal_close(req, start):
+    old = _journal["old"]
+    for item in old:
+        item.append(_try(_value_now, item))
+    lost = _journal_sync(_journal["saves"])
+    now = _journal["seen"]
+    if start is None or now is None:
+        return
+    before = max(0, start[0] - lost)
+    if now[0] > before or old:
+        _journal_add(_label(req), before, max(now[0], before), old)
+
+
+def _value_now(item):
+    k, i, name, was = item[:4]
+    if k == "steps":
+        return _read_steps(i, name, was)
+    return _try(_GETTERS[k][name], i)
+
+
+def _keep_old(k, i, names):
+    """Remember what a set is about to overwrite: FL's undo keeps levels, not names or colours."""
+    for name in names:
+        get = _GETTERS.get(k, {}).get(name)
+        was = _try(get, i) if get else None
+        if was is not None:
+            _journal["old"].append([k, i, name, was])
+
+
+def _read_steps(c, pat, steps):
+    """The grid of a channel in a pattern as {step: (on, velocity)}."""
+    here = patterns.patternNumber()
+    if pat != here:
+        _try(patterns.jumpToPattern, pat)
+    out = {}
+    for s in steps:
+        if isinstance(s, int) and 0 <= s <= 511 and s not in out:
+            on = bool(_try(channels.getGridBit, c, s, True))
+            vel = _try(channels.getCurrentStepParam, c, s, midi.pVelocity, True) if on else None
+            out[s] = (on, vel)
+    if pat != here:
+        _try(patterns.jumpToPattern, here)
+    return out
+
+
+def _keep_steps(c, steps):
+    """Remember the grid of a channel in the current pattern: FL's undo does not keep steps."""
+    pat = patterns.patternNumber()
+    old = _read_steps(c, pat, steps)
+    if old:
+        _journal["old"].append(["steps", c, pat, old])
+
+
+def _put_steps(c, pat, old):
+    here = patterns.patternNumber()
+    if pat != here:
+        _try(patterns.jumpToPattern, pat)
+    n = 0
+    for s, (on, vel) in old.items():
+        if bool(_try(channels.getGridBit, c, s, True)) != on:
+            _try(channels.setGridBit, c, s, on, True)
+            n += 1
+        if on and vel is not None:
+            _try(channels.setStepParameterByIndex, c, pat, s, midi.pVelocity, vel, True)
+    if pat != here:
+        _try(patterns.jumpToPattern, here)
+    return n
+
+
+def _put_value(k, i, name, val):
+    """Write one recorded value back; 0 when FL already has it."""
+    if val is None:
+        return 0
+    if k == "steps":
+        return _put_steps(i, name, val)
+    if _try(_GETTERS[k][name], i) == val:
+        return 0
+    if name == "color":
+        val = "#%06X" % val
+    elif name == "name":
+        default = _DEFAULT_NAME.get(k)
+        if default and val == default % i:
+            val = ""  # an empty name gives the item its default label back
+    _try(_SETTERS[k][name], i, val)
+    return 1
+
+
+def _put_back(pos):
+    """Restore the values FL's undo left in place for every entry at or after this position."""
+    n = 0
+    for row in reversed(_journal["rows"]):
+        if row[2] < pos or row[5]:
+            continue
+        for item in reversed(row[4]):
+            n += _put_value(item[0], item[1], item[2], item[3])
+        if row[4] or row[3] > pos:
+            row[5] = 1
+    return n
+
+
+def _put_again(pos):
+    """After a redo: write what the entries up to this position had set, and clear their mark."""
+    n = 0
+    for row in _journal["rows"]:
+        if row[5] and row[3] <= pos:
+            for item in row[4]:
+                n += _put_value(item[0], item[1], item[2], item[4])
+            row[5] = 0
+    return n
+
+
+def _undo_walk(steps, back):
+    step = getattr(general, "undoUp" if back else "undoDown")
+    done = 0
+    for _ in range(steps):
+        was = _undo_pos()
+        step()
+        if _undo_pos() == was:
+            break
+        done += 1
+    return done
+
+
+def _undo_move(steps, back):
+    """Step FL's history and bring along the values it does not keep.
+
+    Returns steps moved, values written, and a note when FL logged a write as a new entry."""
+    _journal_sync()
+    moved = _undo_walk(steps, back)
+    pos = _undo_pos()
+    n = _put_back(pos) if back else (_put_again(pos) if moved else 0)
+    _journal["seen"] = _undo_state()
+    note = ""
+    if _journal["seen"][0] != pos:  # a channel's mixer target does this
+        note = "FL logged a restored value as a new undo entry, so redo is not available"
+    return moved, n, note
+
+
+def _op_undo(r):
+    """List the journal, set a mark, or step FL's undo history back or forward."""
+    act = str(r.get("a") or "list")
+    _journal_sync()
+    pos = _undo_pos()
+    if pos is None:
+        raise ValueError("this FL Studio does not report its undo history")
+    out = {}
+    if act == "mark":
+        out["mark"] = _journal_add("mark", pos, pos)
+    elif act in ("back", "forward"):
+        steps = _idx(r.get("n") or 1, 1, 200, "steps")
+        out["moved"], out["restored"], note = _undo_move(steps, act == "back")
+        if note:
+            out["note"] = note
+    elif act == "to":
+        ref = r.get("n")
+        row = None
+        for x in _journal["rows"]:
+            if not x[5] and ((ref is None and x[1] == "mark") or x[0] == ref):
+                row = x
+        if row is None:
+            raise ValueError("no such journal entry; list them first")
+        if row[2] > pos:
+            raise ValueError("that entry is ahead of the current undo position")
+        want = pos - row[2]
+        out["moved"], out["restored"], note = _undo_move(want, True)
+        if out["moved"] < want:
+            note = "FL's undo history ended %d steps short of that entry" % (want - out["moved"])
+        if note:
+            out["note"] = note
+        out["to"] = row[0]
+    elif act != "list":
+        raise ValueError("unknown action")
+    pos = _undo_pos()
+    out["pos"] = pos
+    out["count"] = _try(general.getUndoHistoryCount)
+    out["cols"] = ["n", "what", "before", "after", "undone"]
+    out["rows"] = [x[:4] + [int(x[5] or x[3] > pos)] for x in _journal["rows"][-24:]]
+    return out
 
 
 def _insert_max():
@@ -466,6 +848,33 @@ _SETTERS = {
     },
 }
 
+_DEFAULT_NAME = {"mixer": "Insert %d", "pattern": "Pattern %d", "playlist": "Track %d"}
+
+# what a set overwrites and FL's own undo does not bring back
+_GETTERS = {
+    "channel": {
+        "name": lambda i: channels.getChannelName(i, True),
+        "color": lambda i: channels.getChannelColor(i, True) & 0xFFFFFF,
+        "mute": lambda i: int(channels.isChannelMuted(i, True)),
+        "fx": lambda i: channels.getTargetFxTrack(i, True),
+    },
+    "mixer": {
+        "name": lambda i: mixer.getTrackName(i),
+        "color": lambda i: mixer.getTrackColor(i) & 0xFFFFFF,
+        "mute": lambda i: int(mixer.isTrackMuted(i)),
+        "arm": lambda i: int(mixer.isTrackArmed(i)),
+    },
+    "pattern": {
+        "name": lambda i: patterns.getPatternName(i),
+        "color": lambda i: patterns.getPatternColor(i) & 0xFFFFFF,
+    },
+    "playlist": {
+        "name": lambda i: playlist.getTrackName(i),
+        "color": lambda i: playlist.getTrackColor(i) & 0xFFFFFF,
+        "mute": lambda i: int(playlist.isTrackMuted(i)),
+    },
+}
+
 _BOUNDS = {
     "channel": lambda: (0, channels.channelCount(True) - 1),
     "mixer": lambda: (0, mixer.trackCount() - 2),
@@ -498,6 +907,7 @@ def _op_set(r):
             "not settable on %s: %s (allowed: %s)" % (k, ", ".join(bad), ", ".join(sorted(spec)))
         )
     _save_undo("FL MCP: set %s %d" % (k, i))
+    _keep_old(k, i, props)
     _route(i, send, level)
     for name, value in props.items():
         spec[name](i, value)
@@ -532,7 +942,12 @@ def _brief():
 
 
 def _op_ping(r):
-    return {"proto": PROTO, "ver": VERSION, "api": general.getVersion(), "fl": ui.getVersion()}
+    out = {"proto": PROTO, "ver": VERSION, "api": general.getVersion(), "fl": ui.getVersion()}
+    d = _box_dir()
+    if d is not None:
+        out["box"] = d
+        out["sum"] = "c" if _crc32 is not None else "s"
+    return out
 
 
 def _op_status(r):
@@ -596,8 +1011,11 @@ def _op_tr(r):
         transport.globalTransport(midi.FPT_Save, 1)
     elif a == "savenew":
         transport.globalTransport(midi.FPT_SaveNew, 1)
-    elif a == "undo":
-        general.undo()
+    elif a in ("undo", "redo"):
+        if _undo_pos() is None:
+            general.undo()
+        else:
+            _undo_move(_idx(v or 1, 1, 200, "steps"), a == "undo")
     else:
         raise ValueError("unknown action")
     return _brief()
@@ -613,7 +1031,10 @@ def _op_steps(r):
         patterns.jumpToPattern(p)
     pat = patterns.patternNumber()
     n = _idx(r.get("n") or 16, 1, 256, "length")
-    _save_undo("FL MCP: steps ch %d" % c)
+    touched = list(r.get("off") or ()) + list(r.get("on") or ())
+    if touched or r.get("clear"):  # a read leaves FL's undo history alone
+        _save_undo("FL MCP: steps ch %d" % c)
+        _keep_steps(c, (list(range(n)) if r.get("clear") else []) + touched)
     if r.get("clear"):
         for s in range(n):
             if channels.getGridBit(c, s, True):
@@ -1380,6 +1801,7 @@ def _op_grid(r):
     if pat != patterns.patternNumber():
         patterns.jumpToPattern(pat)
     sw = _idx(r.get("sw") or 0, 0, 48, "swing")
+    _keep_steps(c, range(len(g)))
     on = bad = 0
     for s, ch in enumerate(g):
         want = ch not in ".0"
@@ -1420,6 +1842,7 @@ def _op_batch(r):
         general.saveUndo(
             "FL MCP: " + str(r["u"])[:40], midi.UF_EE | midi.UF_PR | midi.UF_PL | midi.UF_Knob
         )
+        _journal["saves"] += 1
     return {"n": len(steps), "bad": bad}
 
 
@@ -1804,7 +2227,22 @@ def _op_link(r):
 
 
 def _op_diag(r):
-    return {"n": _diag["n"], "failed": _diag["failed"], "errors": _diag["errors"]}
+    out = {"n": _diag["n"], "failed": _diag["failed"], "errors": _diag["errors"]}
+    out["files"] = _box_dir() or ("off: " + _box["why"])
+    return out
+
+
+def _op_api(r):
+    """The names this FL build really has, per module: the reference can be checked against it."""
+    mods = dict(_MODS, device=device)
+    want = r.get("m")
+    if want and want not in mods:
+        raise ValueError("unknown module")
+    out = {"api": _try(general.getVersion), "fl": _try(ui.getVersion), "mods": {}}
+    for name in sorted(mods):
+        if want in (None, "", name):
+            out["mods"][name] = sorted(n for n in dir(mods[name]) if not n.startswith("_"))
+    return out
 
 
 # ---------------------------------------------------------------- raw API access
@@ -1843,6 +2281,8 @@ def _op_call(r):
             raise ValueError("call %d: %s is not allowed" % (n, name))
         try:
             out.append(_plain(getattr(_MODS[mod], fn)(*[_arg(a) for a in c[1:]])))
+            if name == "general.saveUndo":
+                _journal["saves"] += 1
         except Exception as exc:
             raise ValueError(
                 "call %d (%s) failed after %d ok: %s" % (n, name, n, _err(exc))
@@ -1873,4 +2313,6 @@ _OPS = {
     "ui": _op_ui,
     "probe": _op_probe,
     "diag": _op_diag,
+    "undo": _op_undo,
+    "api": _op_api,
 }
