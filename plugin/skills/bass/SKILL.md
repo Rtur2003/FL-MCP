@@ -48,4 +48,4 @@ Notes are queued; they arrive when the user runs Tools > Scripting > FL MCP in t
 
 ## Checks before you say it is done
 
-`fl_transport action=play`, `fl_mix action=meter seconds=4`, and after a render `fl_audio action=analyze`: `stereo.low_side_db` at or under -14 means the low end is centred, `bands_db.sub` and `bands_db.bass` should lead the spectrum without the advice calling it boomy.
+`fl_transport action=play`, `fl_mix action=meter seconds=4`, then `fl_mix action=listen seconds=4` (or after a render `fl_audio action=analyze`): `stereo.low_side_db` at or under -14 means the low end is centred, `bands_db.sub` and `bands_db.bass` should lead the spectrum without the advice calling it boomy.

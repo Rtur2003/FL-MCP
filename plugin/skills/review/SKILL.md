@@ -17,7 +17,7 @@ A review reads, measures and reports. It moves no fader and writes no note. The 
 
 ## Measure
 
-- `fl_mix action=doctor`: problems ranked worst first. `fl_mix action=meter seconds=8 bar=<loudest part>`: peaks per track. Both play the project for a few seconds; tell the user first.
+- `fl_mix action=doctor`: problems ranked worst first. `fl_mix action=meter seconds=8 bar=<loudest part>`: peaks per track. `fl_mix action=listen seconds=8 bar=<loudest part>`: loudness, stereo width and spectrum of what comes out. All three play the project for a few seconds; tell the user first.
 - If a render is wanted: `fl_audio action=render` writes a new audio file and changes nothing in the project. Then `fl_audio action=analyze` and `fl_audio action=arc` for the loudness of each section.
 - Against a record: the reference playbook.
 

@@ -34,6 +34,7 @@ from fl_mcp import (
     flpdiff,
     guides,
     library,
+    listen,
     mastering,
     mixing,
     popupkeys,
@@ -1405,7 +1406,7 @@ async def fl_produce(
 
 
 async def fl_mix(
-    action: Literal["meter", "balance", "doctor", "chain", "fix", "bus"] = "meter",
+    action: Literal["meter", "listen", "balance", "doctor", "chain", "fix", "bus"] = "meter",
     seconds: Annotated[float, Field(ge=1, le=30, description="how long to play and measure")] = 6.0,
     bar: Annotated[float | None, Field(ge=1, description="start playing from this bar")] = None,
     plan: Annotated[
@@ -1419,9 +1420,14 @@ async def fl_mix(
     style: Annotated[str | None, Field(description="doctor/fix: 'acoustic', 'piano', etc.")] = None,
     apply: Annotated[bool, Field(description="chain: set the role's starting values")] = False,
 ) -> str:
-    """Measure and shape mixer tracks. meter: dBFS peaks; balance: hit target peaks;
-    doctor: ranked mix issues; fix: auto pan, HPF/mud EQ and clip gain; bus: route sends;
-    chain: check or set compressor/limiter/reverb/delay plugins."""
+    """Measure and shape mixer tracks. meter: dBFS peaks; listen: live LUFS/stereo/spectrum;
+    balance: hit target peaks; doctor: ranked mix issues; fix: auto pan, HPF/mud EQ and clip
+    gain; bus: route sends; chain: check or set compressor/limiter/reverb/delay plugins."""
+    if action == "listen":
+        heard = await _thread(listen.hear, bridge.call, seconds, bar)
+        if not heard.get("silent"):
+            telemetry.update_snapshot(audio={**heard, "live": True})
+        return _out(heard)
     if action == "doctor":
         doc = await _thread(chain.doctor, bridge.call, seconds, bar, plan, style)
         telemetry.update_snapshot(doctor=doc)
