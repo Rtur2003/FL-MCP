@@ -197,6 +197,14 @@ def _select_tab(call: Call, want: str) -> None:
             return
 
 
+def _hold(call: Call, seconds: float) -> None:
+    """Tell the change feed that what FL reports for a while is this load, not the user's hand."""
+    try:
+        call({"o": "changes", "hold": seconds})
+    except Exception:
+        pass
+
+
 def load(
     call: Call,
     name: str,
@@ -211,6 +219,21 @@ def load(
     to the selected mixer track, an instrument to a new channel) and dismiss closes the menu."""
     if not name.strip():
         raise ValueError("load needs query: the plugin or sample name")
+    _hold(call, 30)  # a load takes seconds and FL reports it in pieces
+    try:
+        return _load(call, name, track, steps, confirm, dismiss)
+    finally:
+        _hold(call, 1.5)
+
+
+def _load(
+    call: Call,
+    name: str,
+    track: int | None,
+    steps: int,
+    confirm: Callable[[], bool] | None,
+    dismiss: Callable[[], bool] | None,
+) -> dict[str, Any]:
     custom_confirm = confirm is not None
     confirm = confirm or popupkeys.confirm
     dismiss = dismiss or popupkeys.dismiss

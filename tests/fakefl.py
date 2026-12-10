@@ -136,6 +136,7 @@ class FakeFL:
         self.in_popup, self.popup_mode, self.pending = False, False, 0
         self.presets = {("c", 2, -1): ["Init", "Dystopian lead", "Soft pad", "Sub bass"]}
         self.preset_at = {("c", 2, -1): 0}
+        self.preset_shown = {}  # what FL still reports until the next request
         self.slot_ctrl = {}
         self.out_ctrls = {}
         self.out_voices = {}
@@ -968,7 +969,10 @@ class FakeFL:
             names = self.presets.get(key, [])
             if not names:
                 return ""
-            k = self.preset_at[key] if paramIndex == midi.GPN_GetCurrentPreset else paramIndex
+            k = paramIndex
+            if paramIndex == midi.GPN_GetCurrentPreset:
+                # FL names a newly stepped preset on its next tick, not in the same call
+                k = self.preset_shown.get(key, self.preset_at[key])
             return names[k] if 0 <= k < len(names) else ""
         if flag == midi.FPN_Param:
             return self.plugins_getParamName(paramIndex, index, slotIndex, useGlobalIndex)
@@ -984,13 +988,18 @@ class FakeFL:
             return self.semitones.get(key, {}).get(paramIndex, "")
         return ""
 
-    def plugins_nextPreset(self, index, slotIndex, useGlobalIndex):
+    def _step_preset(self, index, slotIndex, useGlobalIndex, by):
         key = self._plug(index, slotIndex, useGlobalIndex)[0]
-        self.preset_at[key] = (self.preset_at[key] + 1) % len(self.presets[key])
+        at, count = self.preset_at[key], len(self.presets[key])
+        self.preset_shown.setdefault(key, at)
+        # -1 is a plugin that names no preset yet: forward goes to the first, back to the last
+        self.preset_at[key] = (count - 1 if at < 0 and by < 0 else at + by) % count
+
+    def plugins_nextPreset(self, index, slotIndex, useGlobalIndex):
+        self._step_preset(index, slotIndex, useGlobalIndex, 1)
 
     def plugins_prevPreset(self, index, slotIndex, useGlobalIndex):
-        key = self._plug(index, slotIndex, useGlobalIndex)[0]
-        self.preset_at[key] = (self.preset_at[key] - 1) % len(self.presets[key])
+        self._step_preset(index, slotIndex, useGlobalIndex, -1)
 
 
 def load_script():
@@ -1013,6 +1022,7 @@ class LoopbackBridge(Bridge):
         super().__init__(port="loop", timeout=timeout)
         self.script, self.sent, self.drop_next = script, 0, 0
         self.tamper = None
+        self.fake = fake
         fake.out_hook = self._from_fl
 
     def _open(self):
@@ -1023,6 +1033,7 @@ class LoopbackBridge(Bridge):
 
     def _send(self, pairs):
         self.sent += 1
+        self.fake.preset_shown.clear()
         if self.drop_next:
             self.drop_next -= 1
             return

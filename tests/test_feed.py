@@ -106,6 +106,7 @@ def test_without_a_clock_nothing_is_claimed(fl, monkeypatch):
         "flags": 4,
         "clock": False,
         "reports": [0, 0, 0],
+        "late": [],
     }
 
 
@@ -181,3 +182,54 @@ def test_reading_the_open_pattern_is_a_read_and_reading_another_is_not(feed):
     feed.call({"o": "steps", "c": 0, "p": 2, "n": 16})  # FL jumps to pattern 2 for this
     feed.script.OnRefresh(PATTERNS)
     assert feed.changes(1) == {"e": 1}
+
+
+def test_a_late_report_is_kept_with_the_write_it_followed(feed):
+    """For the self-test: which of the server's own writes FL reported after the window."""
+    feed.call({"o": "set", "k": "mixer", "i": 3, "p": {"volume": 0.5}})
+    feed.now[0] += 0.9
+    feed.script.OnDirtyMixerTrack(3)
+    assert feed.call({"o": "changes", "raw": 1})["late"] == [["mixer:3", 900, "set mixer"]]
+
+
+def test_the_host_can_hold_the_feed_while_it_drives_fl_itself(feed):
+    """A plugin load goes through FL's own browser and menus and takes seconds."""
+    feed.call({"o": "changes", "hold": 20})
+    feed.now[0] += 6.0
+    feed.script.OnDirtyMixerTrack(3)
+    feed.script.OnRefresh(MIXER_CONTROLS | NAMES_FLAG)
+    assert feed.changes() == {"e": 0}
+    feed.call({"o": "changes", "hold": 1})  # done: a moment for FL's last reports
+    feed.now[0] += 0.5
+    feed.script.OnRefresh(PATTERNS)
+    assert feed.changes() == {"e": 0}
+    feed.now[0] += 1.0
+    feed.script.OnDirtyMixerTrack(4)
+    assert feed.changes() == {"e": 1, "mixer": [4]}
+    feed.call({"o": "changes", "hold": 9999})  # a host that dies must not blind the feed
+    feed.now[0] += 31
+    feed.script.OnDirtyMixerTrack(5)
+    assert feed.changes(1)["mixer"] == [5]
+
+
+def test_what_fl_reports_right_after_a_project_load_is_the_load(feed):
+    """Measured on FL Studio 25.2.5: names and channels are reported after a project opens."""
+    feed.script.OnProjectLoad(100)
+    feed.now[0] += 1.0
+    feed.script.OnRefresh(NAMES_FLAG)
+    feed.script.OnDirtyChannel(0, CE_RENAME)
+    assert feed.changes() == {"e": 1, "areas": ["project"]}
+    feed.now[0] += 5
+    feed.script.OnDirtyMixerTrack(2)
+    assert feed.changes(1) == {"e": 2, "mixer": [2]}
+
+
+def test_a_write_through_fls_own_windows_may_be_reported_later(feed):
+    """A browser step was reported 723 ms later, past the window of an ordinary write."""
+    feed.call({"o": "ui", "a": "win", "w": "mixer", "v": "show"})
+    feed.now[0] += 0.75
+    feed.script.OnRefresh(PATTERNS)
+    assert feed.changes() == {"e": 0}
+    feed.now[0] += 1.0
+    feed.script.OnRefresh(PATTERNS)
+    assert feed.changes() == {"e": 1, "areas": ["patterns"]}

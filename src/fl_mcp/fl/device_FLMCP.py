@@ -67,6 +67,7 @@ def OnInit():
     _rx["fid"] = -1
     _last["key"] = None
     _box["tried"] = False
+    _try(_feed_settle)
     print(
         "FL MCP v%d | input port %s | output linked: %s"
         % (VERSION, device.getPortNumber(), bool(device.isAssigned()))
@@ -359,6 +360,8 @@ def _save_undo(label):
 # while the script is not writing was done by hand in FL: a reader asks for it by epoch, so it
 # re-reads only that and never puts back a value the user just changed.
 _OWN_S = 0.6  # FL reports the script's own writes a moment after they are made
+_OWN_UI_S = 1.5  # ...and later when the write went through its browser or a window (723 ms seen)
+_OWN_LOAD_S = 3.0  # a project that was just opened reports names and channels for a while
 _BURST_S = 0.25  # reports closer together than this are one edit
 _CE_SELECT = getattr(midi, "CE_Select", 4)
 _PL_OK = getattr(midi, "PL_LoadOk", 100)
@@ -380,6 +383,8 @@ _FEED_AREAS = (
 )
 _feed = {"e": 0, "own": 0.0, "last": 0.0, "at": {}, "tempo": None, "seen": 0, "n": 0, "mine": 0}
 _feed["lag"] = 0.0  # the longest FL took to report one of the script's own writes
+_feed["op"] = ""  # the last request that wrote
+_feed["late"] = []  # reports taken for hand edits: [what, ms after the last write, that write]
 _READS = ("ping", "status", "summary", "list", "peaks", "probe", "diag", "api", "again", "changes")
 
 
@@ -396,10 +401,14 @@ def _is_read(req):
     return op == "param" and a in ("list", "info", "presets", "io", "enum")
 
 
-def _feed_own():
+def _feed_own(req=None):
     """The script is about to write, or just did: what FL reports next is its own doing."""
     if _clock is not None:
-        _feed["own"] = _clock() + _OWN_S
+        span = _OWN_UI_S if req is not None and req.get("o") == "ui" else _OWN_S
+        _feed["own"] = max(_feed["own"], _clock() + span)
+        _feed["wrote"] = _clock()
+    if req is not None:
+        _feed["op"] = ("%s %s" % (req.get("o"), req.get("a") or req.get("k") or "")).strip()
     _feed["tempo"] = _tempo()
 
 
@@ -408,15 +417,19 @@ def _feed_mark(area, index=None):
         return
     now = _clock()
     _feed["n"] += 1
+    wrote = _feed.get("wrote")
     if now < _feed["own"]:
         _feed["mine"] += 1
-        _feed["lag"] = max(_feed["lag"], now - (_feed["own"] - _OWN_S))
+        if wrote is not None:
+            _feed["lag"] = max(_feed["lag"], now - wrote)
         return
     if now - _feed["last"] > _BURST_S or not _feed["e"]:
         _feed["e"] += 1
     _feed["last"] = now
     key = area if index is None or index < 0 else "%s:%d" % (area, index)
     _feed["at"][key] = _feed["e"]
+    after = -1 if wrote is None or now - wrote > 60 else int(round((now - wrote) * 1000))
+    _feed["late"] = (_feed["late"] + [[key, after, _feed["op"]]])[-8:]
 
 
 def _feed_flags(flags):
@@ -440,16 +453,29 @@ def _project_loaded():
     """Another project is open: nothing recorded about the last one applies to it."""
     _journal["rows"] = []
     _journal["seen"] = None
-    _feed["own"] = 0.0
     _feed["e"] += 1
     _feed["at"] = {"project": _feed["e"]}
     _feed["tempo"] = _tempo()
+    _feed_settle()
+
+
+def _feed_settle():
+    """A project was opened, or FL just started: what it reports next is the load, not a hand."""
+    _feed["own"] = 0.0
     if _clock is not None:
         _feed["last"] = _clock()
+        _feed["own"] = _clock() + _OWN_LOAD_S
+        _feed["wrote"] = _clock()
+        _feed["op"] = "load"
 
 
 def _op_changes(r):
     """What was changed by hand in FL after epoch `since`: indexes where FL gave them."""
+    if r.get("hold") is not None and _clock is not None:
+        # the host is about to drive FL's own UI, or has finished: what FL reports is its doing
+        _feed["own"] = _clock() + min(max(float(r["hold"]), 0.0), 30.0)
+        _feed["wrote"] = _clock()
+        _feed["op"] = "host"
     _feed_tempo()
     since = int(r.get("since") or 0)
     idx = {"mixer": [], "channels": []}
@@ -475,6 +501,7 @@ def _op_changes(r):
         out["flags"] = _feed["seen"]
         out["clock"] = _clock is not None
         out["reports"] = [_feed["n"], _feed["mine"], round(_feed["lag"] * 1000)]
+        out["late"] = _feed["late"]
     return out
 
 
@@ -560,7 +587,7 @@ def _journaled(req):
     """Run a request and note it when it changed the project, so it can be taken back."""
     if _is_read(req):
         return _run(req)
-    _feed_own()
+    _feed_own(req)
     try:
         if req.get("o") in _QUIET or req.get("a") in ("undo", "redo"):
             return _run(req)
@@ -573,7 +600,7 @@ def _journaled(req):
         finally:  # a request that failed half way still has its first edits to take back
             _try(_journal_close, req, start)
     finally:
-        _feed_own()
+        _feed_own(req)
 
 
 def _journal_close(req, start):
@@ -1619,18 +1646,20 @@ def _op_preset(i, slot, glob, r):
     total = plugins.getPresetCount(i, slot, glob)
     if total <= 0:
         raise ValueError("this plugin has no internal presets")
+    names = [plugins.getName(i, slot, midi.FPN_Preset, k, glob) for k in range(total)]
+    here = _current_preset(i, slot, glob)
+    at = names.index(here) if here in names else None
     steps = r.get("d")
     if r.get("q"):
         want = _key(r["q"])
-        names = [(k, plugins.getName(i, slot, midi.FPN_Preset, k, glob)) for k in range(total)]
-        hits = [k for k, n in names if _key(n) == want] or [k for k, n in names if want in _key(n)]
+        hits = [k for k, n in enumerate(names) if _key(n) == want]
+        hits = hits or [k for k, n in enumerate(names) if want in _key(n)]
         if not hits:
             raise ValueError("no preset matches '%s' (list them with a=presets)" % r["q"])
-        here = _current_preset(i, slot, glob)
-        now = [k for k, n in names if n == here]
-        if not now:
+        if at is None and here:
             raise ValueError("cannot tell which preset is loaded; step with d instead")
-        steps = hits[0] - now[0]
+        # a plugin that names no preset yet takes its first step forward to the first one
+        steps = hits[0] - (-1 if at is None else at)
     steps = int(steps or 0)
     if abs(steps) > total:
         raise ValueError("at most %d steps" % total)
@@ -1639,7 +1668,13 @@ def _op_preset(i, slot, glob, r):
             plugins.nextPreset(i, slot, glob)
         else:
             plugins.prevPreset(i, slot, glob)
-    return {"preset": _current_preset(i, slot, glob), "count": total, "moved": steps}
+    # FL names the new preset on its next tick, so the answer takes the name from the list.
+    # With no preset named, a step forward starts before the first and a step back after the last.
+    if at is None and not here:
+        at = -1 if steps > 0 else 0
+    if steps and at is not None:
+        here = names[(at + steps) % total]
+    return {"preset": here, "count": total, "moved": steps}
 
 
 def _named_series(i, slot, glob, flag, cap):

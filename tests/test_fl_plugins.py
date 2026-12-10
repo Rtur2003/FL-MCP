@@ -176,6 +176,30 @@ def test_plugin_info_and_presets(rig):
     assert call(rig, a="preset", q="default")["moved"] == -2
 
 
+def test_a_plugin_that_names_no_preset_yet_can_still_be_stepped(rig):
+    """Measured on FL Studio 25.2.5: a plugin that was just loaded reports no preset name, a
+    step forward lands on the first preset and a step back on the last."""
+    rig.fake.preset_at[("m", 12, 0)] = -1
+    assert call(rig, a="presets")["cur"] == ""
+    got = call(rig, a="preset", q="gentle")
+    assert (got["preset"], got["moved"]) == ("Gentle", 2)
+    assert call(rig, a="presets")["cur"] == "Gentle"
+
+    rig.fake.preset_at[("m", 12, 0)] = -1
+    assert call(rig, a="preset", d=-1)["preset"] == "Hard"
+    assert call(rig, a="presets")["cur"] == "Hard"
+    rig.fake.preset_at[("m", 12, 0)] = -1
+    assert call(rig, a="preset", d=1)["preset"] == "Default"
+
+
+def test_the_preset_answer_names_the_new_preset_although_fl_reports_it_late(rig):
+    """FL still returns the old name inside the call that stepped the preset."""
+    assert call(rig, a="preset", d=2)["preset"] == "Hard"
+    assert rig.fake.preset_shown == {("m", 12, 0): 0}  # what FL would have said: Default
+    assert call(rig, a="presets")["cur"] == "Hard"
+    assert call(rig, a="preset", d=2)["preset"] == "Gentle"  # wraps past the last one
+
+
 def test_preset_errors(rig):
     with pytest.raises(FLError, match="no preset matches 'zzz'"):
         call(rig, a="preset", q="zzz")

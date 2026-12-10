@@ -1069,6 +1069,14 @@ async def fl_ui(
     return _out(out)
 
 
+def _hold_feed(seconds: float) -> None:
+    """Tell the change feed that FL's next reports come from this server driving its screen."""
+    try:
+        bridge.call({"o": "changes", "hold": seconds}, timeout=0.6)
+    except Exception:
+        pass
+
+
 async def fl_desk(
     action: Literal[
         "status",
@@ -1127,6 +1135,9 @@ async def fl_desk(
             return meta, png
         info: dict[str, Any] = {"did": action}
         restore_prev = d.backend.foreground() if action != "macro" else None
+        answers = macro not in ("launch", "dismiss")  # FL may not be there, or a dialog blocks it
+        if answers:
+            _hold_feed(8)  # what FL reports next is this tool's doing, not the user's hand
         try:
             if action in ("click", "double", "right", "drag", "scroll"):
                 if x is None or y is None:
@@ -1158,6 +1169,8 @@ async def fl_desk(
             png, _ = d.shot(full)
             return info, png
         finally:
+            if answers:
+                _hold_feed(1.5)
             if restore_prev is not None:
                 d._restore_if_polite(restore_prev)
 
