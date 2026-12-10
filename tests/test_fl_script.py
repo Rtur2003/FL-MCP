@@ -40,6 +40,21 @@ def test_list_mixer_skips_default_tracks_and_pages(fl):
     assert last["rows"][-1][0] == 125 and last["next"] is None
 
 
+def test_an_insert_a_channel_plays_into_is_listed_while_still_at_its_defaults(fl):
+    """A new project: every channel on its own insert, no insert renamed or moved yet."""
+    for chan, track in zip(fl.fake.chans, (1, 2, 5), strict=True):
+        chan["fx"] = track
+    rows = fl.call({"o": "list", "k": "mixer"})["rows"]
+    assert [(r[0], r[1]) for r in rows] == [
+        (0, "Master"),
+        (1, "Insert 1"),
+        (2, "Insert 2"),
+        (5, "Insert 5"),
+        (10, "Drums"),
+    ]
+    assert len(fl.call({"o": "list", "k": "mixer", "a": 1, "n": 200})["rows"]) == 126
+
+
 def test_list_patterns_and_playlist(fl):
     fl.fake.tlist[3]["name"] = "Drums"
     fl.fake.tlist[7]["mute"] = 1
