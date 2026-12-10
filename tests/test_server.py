@@ -710,3 +710,18 @@ async def test_status_include_bar_beat_transform_steps_param_cat_and_profiles(wi
     assert "read-only mode active" in err
     assert (await run("fl_status"))["bpm"] > 0
     monkeypatch.delenv("FL_MCP_READONLY", raising=False)
+
+
+async def test_a_parameter_the_tool_does_not_have_is_refused_by_name(wired):
+    """The SDK drops unknown arguments: `set=` in place of `settings=` then listed parameters
+    and changed nothing, with no sign of it."""
+    text = await run(
+        "fl_param",
+        {"target": "channel", "index": 0, "set": "Volume=0.5", "valeu": 1},
+        expect_error=True,
+    )
+    assert "fl_param has no parameter 'set', 'valeu'" in text
+    assert "Its parameters: target, index, slot, view, find, param, value, real, settings" in text
+    assert "errors.pydantic.dev" not in text
+    # a client's own bookkeeping field is let through
+    assert "bpm" in await run("fl_status", {"_note": "x"})
