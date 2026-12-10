@@ -554,6 +554,23 @@ def _act_session(
     return {**out, "result": res}
 
 
+def _act_listen(body: dict[str, Any], get_bridge: Any) -> dict[str, Any]:
+    """Play the project for a few seconds and measure what reaches the output device."""
+    from fl_mcp import listen
+
+    seconds = min(max(float(body.get("seconds") or 4), 1.0), 30.0)
+    heard = listen.hear(get_bridge().call, seconds)
+    if heard.get("silent"):
+        return {
+            "ok": False,
+            "action": "listen",
+            "error": str(heard.get("why") or "nothing was heard"),
+            "result": heard,
+        }
+    telemetry.update_snapshot(audio={**heard, "live": True})
+    return {"ok": True, "action": "listen", "result": heard}
+
+
 _HOST_ACTIONS = {
     "draft_mode": _act_draft,
     "draft_discard": _act_draft,
@@ -602,6 +619,8 @@ def dispatch_action(
             return _act_bridge(action, body, get_bridge, bridge_factory)
         if action in ("draft_apply", "checkpoint", "rollback"):
             return _act_session(action, body, get_bridge, bridge_factory)
+        if action == "listen":
+            return _act_listen(body, get_bridge)
         return {"ok": False, "action": action, "error": f"unknown action: {action}"}
     except (Exception, SystemExit) as exc:
         return {"ok": False, "action": action, "error": str(exc)}

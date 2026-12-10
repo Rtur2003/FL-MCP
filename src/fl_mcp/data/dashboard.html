@@ -1600,6 +1600,10 @@
         <div class="card">
           <h2>7-Band Spectrum (%) <span class="meta-note" id="audioMeta"></span></h2>
           <div class="bands" id="bandsBox"></div>
+          <div class="card-actions">
+            <button type="button" id="listenBtn" aria-describedby="listenNote">Listen for 4 s</button>
+            <span class="meta-note" id="listenNote">Plays the project and measures what reaches the output device.</span>
+          </div>
         </div>
         <div class="card">
           <h2>Loudness &amp; Dynamics</h2>
@@ -2228,11 +2232,13 @@
     function renderAudio(au) {
       if (!au) {
         $("audioMeta").textContent = "";
-        $("bandsBox").innerHTML = '<div class="empty">Run fl_audio to measure spectrum balance.</div>';
+        $("bandsBox").innerHTML = '<div class="empty">Nothing measured yet. Listen here, or run fl_audio on a render.</div>';
         $("audioStats").innerHTML = '<li class="empty">No audio measurement recorded.</li>';
         return;
       }
-      $("audioMeta").textContent = au.file ? esc(au.file) : "Measured";
+      $("audioMeta").textContent = au.live
+        ? `Heard live for ${Number(au.heard_s || 0).toFixed(1)} s on ${au.device || "the output device"}`
+        : (au.file ? au.file : "Measured");
       const keys = [["sub", "Sub"], ["bass", "Bass"], ["low_mid", "LowMid"], ["mid", "Mid"], ["high_mid", "HiMid"], ["high", "High"], ["air", "Air"]];
       const bandsDb = au.bands_db;
       let pcts;
@@ -2443,6 +2449,18 @@
       }
       if (ev.target.closest("#checkpointBtn")) {
         await runAction({ action: "checkpoint" }, "Checkpoint set");
+        return;
+      }
+      if (ev.target.closest("#listenBtn")) {
+        const btn = $("listenBtn");
+        btn.disabled = true;
+        btn.textContent = "Listening";
+        try {
+          await runAction({ action: "listen", seconds: 4 }, "Listen");
+        } finally {
+          btn.disabled = false;
+          btn.textContent = "Listen for 4 s";
+        }
         return;
       }
       if (ev.target.closest("#draftToggleBtn")) {
