@@ -50,6 +50,7 @@ from fl_mcp import (
 from fl_mcp.bridge import Bridge, FLError
 from fl_mcp.commerce import Gate, LicenseError, Spend
 from fl_mcp.music import GENRES, compose, theory
+from fl_mcp.music.genres import BASE_MIX
 from fl_mcp.paths import data_dir, notes_dir
 
 INSTRUCTIONS = (
@@ -1539,19 +1540,42 @@ async def fl_mix(
         return _out(peaks_out)
     _require_writable("balance mixer faders")
     goals: dict[int, float] = {}
+    roles: dict[int, str] = {}
+    source = "targets"
     if targets:
         try:
             goals = {int(k): float(v) for k, v in (p.split("=") for p in targets.split(","))}
         except ValueError:
             raise ToolError("targets look like '1=-8,2=-9'") from None
     else:
-        built = await _thread(produce.load_plan, plan or "")
         chans = await _thread(produce.rows, bridge.call, "channels")
-        mapping = await _thread(produce.mapping_for, built.id, [c[1] for c in chans])
-        for r, ch in mapping.items():
+        ch_names = [c[1] for c in chans]
+        try:
+            built = await _thread(produce.load_plan, plan or "")
+        except ToolError:
+            if plan:
+                raise
+            built = None
+        if built is None:  # a project nobody planned: its channel names say what plays where
+            found = [
+                (next(iter(produce.detect_roles([n])[0]), ""), i) for i, n in enumerate(ch_names)
+            ]
+            levels = {r: v[0] for r, v in BASE_MIX.items()}
+            source = "the channel names"
+        else:
+            mapping = await _thread(produce.mapping_for, built.id, ch_names)
+            found = list(mapping.items())
+            levels = {r: m.peak_db for r, m in built.mix.items()}
+            source = f"plan {built.id}"
+        for r, ch in found:
             track = chans[ch][7] if ch < len(chans) else 0
-            if track >= 1 and r in built.mix:
-                goals[track] = max(goals.get(track, -99.0), built.mix[r].peak_db)
+            if track >= 1 and r in levels and levels[r] > goals.get(track, -99.0):
+                goals[track], roles[track] = levels[r], r
+        if not goals and built is None and not any(r in levels for r, _ in found):
+            raise ToolError(
+                "no plan, and no channel name says what it plays (kick, snare, hat, bass, "
+                "chords, pad, lead ...): give targets='1=-8,2=-9'"
+            )
         if not goals:
             raise ToolError(
                 "no channel is routed to its own mixer track; route channels to inserts first"
@@ -1560,6 +1584,10 @@ async def fl_mix(
         report = await _thread(mixing.balance, bridge.call, goals, seconds, bar)
         bill.ok("mix.balance")
     report["names"] = {t: names.get(t, "") for t in report["peaks_db"]}
+    report["targets_db"] = goals
+    if roles:
+        report["roles"] = roles
+        report["from"] = source
     return _out(report)
 
 
