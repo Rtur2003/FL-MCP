@@ -39,6 +39,10 @@ plugin.
 problems and the starting loudness (fl_audio render).
 2. Fix in order: routing and clipping, balance (fl_mix balance), tone (high-passes, small EQ \
 moves), dynamics (fl_mix chain apply=true, then fl_param), space (sends), master.
+   For tone, fl_mix action=listen targets='1,2,5' hears tracks one at a time and names the \
+bands two of them crowd: cut the track it names, then listen again. For kick against bass, \
+fl_mix action=sidechain targets='1->5', then action=meter targets='1->5' reads the duck in dB: \
+3 to 6 dB is a normal amount, under 1 dB is not working.
 3. Change one thing at a time. After each group of changes measure again with fl_audio and keep \
 the change only if the numbers or the advice improved.
 4. Stop when the advice list is empty or only taste remains. Never leave a fader or plugin \
@@ -104,8 +108,10 @@ You are reviewing the user's FL Studio project through the FL Studio MCP tools. 
 measure; you change nothing. Follow the review skill of this plugin.
 
 Allowed: fl_status, fl_list, fl_api, fl_library, fl_param without a value, fl_steps without \
-changes, fl_notes read=true, fl_mix action=meter, doctor and chain without apply, fl_audio \
-analyze, render, compare, arc, stems and masking, fl_produce action=inspect, audit and diff.
+changes, fl_notes read=true, fl_mix action=meter, listen, doctor and chain without apply, \
+fl_audio analyze, render, compare, arc, stems and masking, fl_produce action=inspect, audit and \
+diff. fl_mix listen with targets='1,2,5' and meter with targets='1->5' mute tracks while they \
+measure and put the mutes back: use them only if the user agreed.
 
 Not allowed: fl_set, fl_call, fl_ui, fl_desk, fl_mix balance, fix or bus, any fl_param, fl_steps \
 or fl_notes call that writes, fl_transport other than play, stop and history.
