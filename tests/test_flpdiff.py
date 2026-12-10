@@ -75,6 +75,51 @@ def test_added_pattern_is_listed_as_added(tmp_path):
     }
 
 
+def _with_inserts(names: dict[int, str], count: int = 6):
+    """A mixer as FL saves it: one block per insert, a name event only where a name was set."""
+
+    def change(project: flp.Flp) -> None:
+        for ins in range(count):
+            if ins in names:
+                project.events.append(flp.Event(flp.INSERT_NAME, txt(names[ins])))
+            project.events.append(flp.Event(flp.INSERT_FLAGS, bytes(12)))
+            project.events.append(flp.Event(flp.INSERT_OUTPUT, bytes(4)))
+
+    return change
+
+
+def test_a_named_insert_keeps_its_number_when_the_ones_before_it_have_no_name(tmp_path):
+    """FL writes no name event for an unnamed insert: counting names would shift every bus."""
+    a = _write(tmp_path, "a.flp", _edit(template(), _with_inserts({1: "Piano", 4: "Room"})))
+    b = _write(
+        tmp_path, "b.flp", _edit(template(), _with_inserts({1: "Lead", 2: "Runs", 4: "Room"}))
+    )
+    assert flpdiff.diff(a, b)["mixer"] == {
+        "changed": [
+            {"i": 1, "what": {"name": ["Piano", "Lead"]}},
+            {"i": 2, "what": {"name": ["", "Runs"]}},
+        ]
+    }
+
+
+def test_renaming_an_insert_offline_reaches_the_insert_that_was_asked_for():
+    project = flp.Flp.parse(_edit(template(), _with_inserts({0: "Out", 4: "Room"})))
+    assert project.rename_insert(4, "Verb") and project.rename_insert(2, "Keys")
+    assert not project.rename_insert(6, "past the last insert")
+    saved = flp.Flp.parse(project.dumps())
+    assert {i: flp._text(ev.data) for i, ev in saved.insert_names().items()} == {
+        0: "Out",
+        2: "Keys",
+        4: "Verb",
+    }
+    ids = [ev.id for ev in saved.events if ev.id in (flp.INSERT_NAME, flp.INSERT_FLAGS)]
+    assert (
+        ids[:6]
+        == [flp.INSERT_NAME, flp.INSERT_FLAGS, flp.INSERT_FLAGS, flp.INSERT_NAME]
+        + [flp.INSERT_FLAGS] * 2
+    )  # the new name sits just before its own block, where FL puts it
+
+
 def test_mixer_level_change_is_reported_per_insert(tmp_path):
     a = _write(tmp_path, "a.flp", template())
     b = _write(tmp_path, "b.flp", _edit(template(), lambda p: p.set_mixer_fader(2, raw=6400)))

@@ -272,7 +272,7 @@ def _insert_default() -> dict[str, Any]:
 
 def _mixer(project: flp.Flp) -> dict[int, dict[str, Any]]:
     inserts: dict[int, dict[str, Any]] = {}
-    for ins, ev in enumerate(e for e in project.events if e.id == flp.INSERT_NAME):
+    for ins, ev in project.insert_names().items():
         inserts[ins] = {**_insert_default(), "name": flp._text(ev.data)}
     init = project.first(flp.INIT_EVENTS)
     data = init.data if init else b""

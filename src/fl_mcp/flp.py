@@ -22,6 +22,7 @@ PPQS = (24, 48, 72, 96, 120, 144, 168, 192, 384, 768, 960)
 TEMPO, VERSION = 156, 199
 NEW_CHAN, CHAN_TYPE, CHAN_NAME, PLUGIN_NAME, SAMPLE_PATH = 64, 21, 203, 201, 196
 INSERT_NAME = 204
+INSERT_OUTPUT, INSERT_FLAGS = 147, 236  # last and first event of a mixer insert's block
 PLUGIN_FLAGS, PLUGIN_PARAMS = 212, 213
 CHAN_ROUTE, CHAN_ROUTE_16, CHAN_COLOR, CHAN_LEVELS = 22, 104, 128, 219  # insert, RGB, pan/vol
 NEW_PAT, PAT_NAME, PAT_COLOR, AUTOMATION_DATA, NOTES, INIT_EVENTS = 65, 193, 150, 223, 224, 225
@@ -1001,12 +1002,33 @@ class Flp:
             arrangement=arrangement,
         )
 
+    def insert_names(self) -> dict[int, Event]:
+        """The name event of every named mixer insert (0 = Master).
+
+        FL writes a name only for an insert that has one, just before that insert's block, so
+        the insert number is the count of blocks that ended before it (584 names in 100 real
+        projects). A stream without insert blocks numbers its names in order."""
+        blocks = any(ev.id == INSERT_OUTPUT for ev in self.events)
+        out: dict[int, Event] = {}
+        at = 0
+        for ev in self.events:
+            if ev.id == INSERT_NAME:
+                out[at] = ev
+                at += 0 if blocks else 1
+            elif ev.id == INSERT_OUTPUT:
+                at += 1
+        return out
+
     def rename_insert(self, insert: int, name: str) -> bool:
         """Rename mixer insert (0 = Master, 1..N = Insert 1..N) via INSERT_NAME (event 204)."""
-        names = [ev for ev in self.events if ev.id == INSERT_NAME]
-        if not 0 <= insert < len(names):
+        ev = self.insert_names().get(insert)
+        if ev is not None:
+            ev.data, ev.raw = _utf16(name), None
+            return True
+        blocks = [i for i, e in enumerate(self.events) if e.id == INSERT_FLAGS]
+        if not 0 <= insert < len(blocks):
             return False
-        names[insert].data, names[insert].raw = _utf16(name), None
+        self.events.insert(blocks[insert], Event(INSERT_NAME, _utf16(name)))
         return True
 
     def patch_init_events(
