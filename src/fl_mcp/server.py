@@ -60,11 +60,13 @@ INSTRUCTIONS = (
     "FL's API cannot create channels or plugins or place playlist clips. To make music fast use "
     "fl_produce: one call builds a genre-aware song plan, writes drums into the Channel Rack and "
     "exports a MIDI file with everything (and a ready .flp when given a template project). fl_mix "
-    "measures and balances levels while the project plays. Melodies and chords reach the piano "
+    "measures while the project plays (peaks, loudness, each track alone, how far a sidechain "
+    "ducks) and balances levels. Melodies and chords reach the piano "
     "roll through fl_notes (the user runs Tools > Scripting > FL MCP once). Inspect with "
     "fl_status/fl_list, change with fl_set; use fl_api + fl_call only for anything else. Before "
     "a set of edits call fl_transport action=checkpoint: action=rollback takes the project back "
-    "to it. Before a task read its playbook: fl_api module=guide lists them (drums, bass, "
+    "to it; action=draft queues edits for the user to read first. After a change to the sound, "
+    "measure again. Before a task read its playbook: fl_api module=guide lists them (drums, bass, "
     "arrange, sound, vocal, mix, master, reference, deliver, review, safe)."
 )
 DESK_NOTE = (
