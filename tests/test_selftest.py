@@ -80,8 +80,18 @@ def test_rollback_check_changes_a_track_and_brings_it_back(fl, home):
     fl.fake.enable_history()
     check = by_name(selftest.run(fl.call))["rollback"]
     assert check["status"] == "ok", check
-    assert "1 restored values" in check["detail"]
+    assert "2 restored values brought all three back" in check["detail"]  # the name and the EQ
     assert fl.fake.tracks[10]["name"] == "Drums" and fl.fake.tracks[10]["vol"] == 0.8
+    assert fl.fake.mixer_getEqGain(10, 1, 1) == 0.0
+
+
+def test_rollback_check_names_an_eq_that_did_not_come_back(fl, home, monkeypatch):
+    """A controller script from before 0.6.0 does not keep EQ bands."""
+    fl.fake.enable_history()
+    monkeypatch.setattr(fl.script, "_keep_eq", lambda i, b, keys: None)
+    check = by_name(selftest.run(fl.call))["rollback"]
+    assert check["status"] == "fail" and "with its EQ at -3.0 dB" in check["detail"]
+    assert fl.fake.mixer_getEqGain(10, 1, 1) == pytest.approx(0.0, abs=0.06)  # put back
 
 
 def test_writes_are_put_back(fl, home):
