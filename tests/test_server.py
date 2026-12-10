@@ -720,8 +720,13 @@ async def test_a_parameter_the_tool_does_not_have_is_refused_by_name(wired):
         {"target": "channel", "index": 0, "set": "Volume=0.5", "valeu": 1},
         expect_error=True,
     )
-    assert "fl_param has no parameter 'set', 'valeu'" in text
+    assert "fl_param has no parameter 'set', 'valeu'. Did you mean settings, value?" in text
     assert "Its parameters: target, index, slot, view, find, param, value, real, settings" in text
     assert "errors.pydantic.dev" not in text
     # a client's own bookkeeping field is let through
     assert "bpm" in await run("fl_status", {"_note": "x"})
+    assert server._near("vol", ["volume", "pan"]) == "volume"
+    assert server._near("trck", ["track", "index"]) == "track"
+    assert server._near("zz", ["track", "index"]) is None
+    unknown = await run("fl_status", {"colour": 1}, expect_error=True)
+    assert "has no parameter 'colour'. Its parameters:" in unknown  # nothing near: no guess
