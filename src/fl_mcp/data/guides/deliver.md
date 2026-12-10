@@ -31,4 +31,4 @@ For a track built with `fl_produce action=score`, the command line makes the res
 
 ## Checks before you say it is done
 
-A list of files with their paths, format, length, loudness and true peak, the stems with their balance, and anything the user must still do by hand (naming, metadata, upload).
+`gates.ready` is true for the master file (`fl_audio action=analyze genre=<g>`). A list of files with their paths, format, length, loudness and true peak, the stems with their balance, and anything the user must still do by hand (naming, metadata, upload).

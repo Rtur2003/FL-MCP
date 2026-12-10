@@ -158,6 +158,68 @@ def test_quieter_than_the_target_says_to_raise_the_limiter_input(tmp_path):
     assert any("quieter than the -9.0 target" in t and "limiter" in t for t in advice)
 
 
+def test_a_clean_file_at_its_target_passes_every_gate(tmp_path):
+    rng = np.random.default_rng(11)
+    n = FS * 10
+    mid, side = rng.standard_normal(n), rng.standard_normal(n)
+    x = np.stack([mid + 0.2 * side, mid - 0.2 * side], axis=1)  # mostly centred, even level
+    x = (x / np.abs(x).max() * 0.5).astype("float32")
+    path = wav(tmp_path, x)
+    target = audio.loudness(x, FS)["lufs_i"]
+    out = audio.report(path, target_lufs=target)["gates"]
+    assert out == {
+        "ready": True,
+        "failed": [],
+        "passed": [
+            "loudness",
+            "true_peak",
+            "crest",
+            "mono",
+            "mono_loss",
+            "low_end",
+            "clipping",
+            "dc",
+            "integrity",
+        ],
+    }
+    # with no target chosen, loudness is not a gate; the rest still decide
+    free = audio.report(path)["gates"]
+    assert free["ready"] and free["not_checked"] == ["loudness: give target or genre"]
+    assert "loudness" not in free["passed"]
+
+
+def test_gates_name_what_fails_with_its_value_and_its_limit(tmp_path):
+    rng = np.random.default_rng(12)
+    n = FS * 8
+    left = rng.standard_normal(n)
+    x = np.stack([left, -left], axis=1) * 0.5  # out of phase, and over full scale
+    x = np.clip(x, -1.0, 1.0).astype("float32")
+    out = audio.report(wav(tmp_path, x), target_lufs=-14.0, ceiling_db=-1.0)["gates"]
+    failed = {f["gate"]: f for f in out["failed"]}
+    assert out["ready"] is False
+    assert set(failed) == {"loudness", "true_peak", "mono", "mono_loss", "low_end", "clipping"}
+    assert (
+        failed["true_peak"]["needs"] == "at or under -1.0 dBTP" and failed["true_peak"]["is"] > -1
+    )
+    assert failed["loudness"]["needs"] == "-14.0 LUFS, give or take 1"
+    assert failed["mono"]["is"] < 0 and failed["clipping"]["is"] > 0
+    assert out["passed"] == ["crest", "dc", "integrity"]
+
+
+def test_a_quiet_target_lets_dynamics_through_and_a_mono_file_skips_the_stereo_gates(tmp_path):
+    n = FS * 8
+    t = np.arange(n) / FS
+    hit = np.sin(2 * np.pi * 220 * t) * np.exp(-((t % 2.0) * 9))  # a pluck every two seconds
+    path = wav(tmp_path, (0.5 * hit).astype("float32").reshape(-1, 1), "pluck.wav")
+    got = audio.report(path)
+    assert got["crest_db"] > 16
+    crest = next(f for f in got["gates"]["failed"] if f["gate"] == "crest")
+    assert crest["needs"] == "6 to 16 dB"
+    quiet = audio.report(path, target_lufs=-18.0)["gates"]
+    assert "crest" in quiet["passed"]
+    assert "mono, mono_loss, low_end: the file is mono" in quiet["not_checked"]
+
+
 def test_comparing_with_a_reference_points_at_the_bands_that_differ(tmp_path):
     rng = np.random.default_rng(6)
     white = rng.standard_normal(FS * 10).astype("float64")

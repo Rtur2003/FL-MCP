@@ -265,6 +265,7 @@ def report(
         },
     }
     out["advice"] = advise(out, p, target_lufs, ceiling_db, fs)
+    out["gates"] = gates(out, p, target_lufs, ceiling_db)
     if integrity["abrupt_cuts"]:
         first_c = integrity["abrupt_cuts"][0]
         out["advice"].append(
@@ -336,6 +337,77 @@ def advise(
     if p["trail"] > 3 * fs:
         tips.append(f"{p['trail'] / fs:.1f} s of silence at the end")
     return tips
+
+
+def gates(
+    m: dict[str, Any], p: dict[str, Any], target: float | None, ceiling_db: float
+) -> dict[str, Any]:
+    """Whether a file can be released: every gate of the master playbook, passed or failed.
+
+    Advice says what could be better; a gate says what must hold. Loudness is a gate only
+    against a target somebody chose."""
+    passed: list[str] = []
+    failed: list[dict[str, Any]] = []
+    skipped: list[str] = []
+
+    def gate(name: str, ok: bool, now: Any, needs: str) -> None:
+        if ok:
+            passed.append(name)
+        else:
+            failed.append({"gate": name, "is": now, "needs": needs})
+
+    lufs = m.get("lufs_i")
+    if lufs is None:
+        failed.append({"gate": "loudness", "is": None, "needs": "sound above -70 LUFS"})
+    elif target is None:
+        skipped.append("loudness: give target or genre")
+    else:
+        gate("loudness", abs(lufs - target) <= 1.0, lufs, f"{target} LUFS, give or take 1")
+    gate(
+        "true_peak",
+        m["true_peak_db"] <= ceiling_db + 0.05,
+        m["true_peak_db"],
+        f"at or under {ceiling_db} dBTP",
+    )
+    quiet = target is not None and target <= -15.0  # ambient and cinematic targets keep dynamics
+    top = None if quiet else 16.0
+    crest = m["crest_db"]
+    gate(
+        "crest",
+        crest >= 6.0 and (top is None or crest <= top),
+        crest,
+        "6 dB or more" if top is None else "6 to 16 dB",
+    )
+    wide = m.get("stereo")
+    if wide:
+        gate("mono", wide["corr"] >= 0.2, wide["corr"], "correlation 0.2 or more")
+        gate(
+            "mono_loss",
+            wide["mono_loss_db"] >= -3.0,
+            wide["mono_loss_db"],
+            "no more than 3 dB lost in mono",
+        )
+        gate(
+            "low_end",
+            wide["low_side_db"] <= -14.0,
+            wide["low_side_db"],
+            "side under 120 Hz at or under -14 dB",
+        )
+    else:
+        skipped.append("mono, mono_loss, low_end: the file is mono")
+    gate("clipping", not p["clipped"], p["clipped"], "no samples flat at full scale")
+    gate("dc", p["dc"] <= 0.002, p["dc"], "DC offset 0.002 or less")
+    whole = m["integrity"]
+    gate(
+        "integrity",
+        bool(whole["ok"]),
+        f"{whole['abrupt_cuts']} cut notes, {whole['dropouts']} dropouts",
+        "no cut notes and no dropouts",
+    )
+    out: dict[str, Any] = {"ready": not failed, "failed": failed, "passed": passed}
+    if skipped:
+        out["not_checked"] = skipped
+    return out
 
 
 # what to do about a band: when the mix has more of it than the reference, when it has less
