@@ -16,7 +16,7 @@ A reference answers "how loud, how bright, how wide, how dynamic" with a record 
 
 ## Measure the project against it
 
-`fl_audio action=render`, then `fl_audio action=compare reference=<reference>`. It returns `loudness_diff_lu`, `width_diff_db` and `tonal`: the bands where the mix differs, each with a direction.
+`fl_audio action=render`, then `fl_audio action=compare reference=<reference>`. It returns `loudness_diff_lu`, `width_diff_db`, `crest_diff_db` and `tonal`: the bands where the mix differs, each with a direction. `moves` lists what to do about them in the order to do it: the three largest tonal differences, then width, then dynamics, and loudness last.
 
 Judge tone at equal loudness. A master is louder than a mix in progress, and louder always sounds brighter and fuller. Read the tonal list, not your impression of it.
 
@@ -35,7 +35,7 @@ Between renders, `fl_mix action=listen seconds=8 bar=<the chorus>` returns a `fi
 | quieter | the master limiter's input gain, last of all | the master playbook |
 | lower crest factor than the reference | less limiting or compression | `fl_param` on the master chain |
 
-One move, one render, one comparison. Two moves at once and nobody knows which one helped.
+Take the first entry of `moves`, make it, render and compare again: one move, one render, one comparison. Two moves at once and nobody knows which one helped.
 
 ## Sounds like the reference
 
