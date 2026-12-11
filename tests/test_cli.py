@@ -74,6 +74,12 @@ def test_cli_help_lists_commands(capsys):
     assert all(word in out for word in ("serve", "install", "doctor"))
 
 
+def test_cli_says_its_version(capsys):
+    with pytest.raises(SystemExit) as done:
+        cli.main(["--version"])
+    assert done.value.code == 0 and capsys.readouterr().out.strip() == f"fl-mcp {cli.__version__}"
+
+
 def test_doctor_reports_each_layer(monkeypatch, fl_home, capsys):
     from fl_mcp.bridge import SCRIPT_VERSION
     from tests.test_bridge import FakeMido
