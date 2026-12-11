@@ -580,6 +580,7 @@ def clients_sources() -> list[str]:
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="fl-mcp", description="MCP server for FL Studio.")
+    parser.add_argument("--version", action="version", version=f"fl-mcp {__version__}")
     sub = parser.add_subparsers(dest="cmd")
     serve_p = sub.add_parser("serve", help="run the MCP server (stdio default, or http/sse)")
     serve_p.add_argument(
