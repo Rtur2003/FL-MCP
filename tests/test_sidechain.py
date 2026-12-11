@@ -92,6 +92,7 @@ def test_the_route_the_input_and_the_settings(duck):
     duck.fake.mixer_setRouteToLevel(4, 5, 0.3)  # a real send: FL counts it as an input too
     duck.call({"o": "param", "t": "mixer", "i": 5, "s": 0, "a": "many", "set": [
         {"p": 8, "v": 0.2}, {"p": 9, "v": 0.8}, {"p": 0, "v": 0.45}]})  # fmt: skip
+    duck.fake.params[key][3][1] = 0.123456789  # a knob between the four places a reading has
     before = [row[1] for row in duck.fake.params[key]]
 
     out = duck.key(1, 5)

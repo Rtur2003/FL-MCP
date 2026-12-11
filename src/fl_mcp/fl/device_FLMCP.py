@@ -922,15 +922,15 @@ def _slot_max():
     return 10
 
 
-def _plain(v):
+def _plain(v, places=4):
     if v is None or isinstance(v, (bool, int, str)):
         return v
     if isinstance(v, float):
-        return round(v, 4)
+        return round(v, places)
     if isinstance(v, (list, tuple)):
-        return [_plain(x) for x in v]
+        return [_plain(x, places) for x in v]
     if isinstance(v, dict):
-        return dict((str(k), _plain(x)) for k, x in v.items())
+        return dict((str(k), _plain(x, places)) for k, x in v.items())
     return str(v)
 
 
@@ -2704,6 +2704,8 @@ def _arg(a):
 
 
 def _op_call(r):
+    # "x": values as FL holds them, for a caller that will write them back
+    places = 9 if r.get("x") else 4
     out = []
     for n, c in enumerate(r["c"]):
         name = str(c[0])
@@ -2714,10 +2716,10 @@ def _op_call(r):
             args = [_arg(a) for a in c[1:]]
             if name == "mixer.muteTrack" and args:
                 if len(args) == 2 and args[1] in (0, 1):
-                    out.append(_plain(_mute_track(args[0], args[1])))  # so that it lands
+                    out.append(_plain(_mute_track(args[0], args[1]), places))  # so that it lands
                     continue
                 _mutes.pop(args[0], None)  # a toggle: what was written before no longer holds
-            out.append(_plain(getattr(_MODS[mod], fn)(*args)))
+            out.append(_plain(getattr(_MODS[mod], fn)(*args), places))
             if name == "general.saveUndo":
                 _journal["saves"] += 1
         except Exception as exc:
