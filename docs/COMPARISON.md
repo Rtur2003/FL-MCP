@@ -130,8 +130,8 @@ SyncFL documents WAV inspection and editing, which is why its chop row reads "pa
 - **A sidechain that is finished, not only routed.** FL's API has no call that chooses a
   plugin's sidechain input. `fl_mix action=sidechain targets='1->5'` makes the route, sets the
   input of the Fruity Limiter on the ducked track through a preset file and keeps the
-  limiter's settings; the result was read on FL's own meter (a hat peaked 4.4 dB lower while
-  the kick played).
+  limiter's settings; the result was read on FL's own meter (a hat peaked 7.4 dB lower while
+  the kick played, 7.3 dB on the master's linear peak).
 - **Playbooks a tool-only client can read.** 17 procedures reach any client through
   `fl_api module=guide`, and a test fails when one names a tool, action or parameter that does
   not exist.
