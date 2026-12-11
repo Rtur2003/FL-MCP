@@ -98,6 +98,10 @@ reachable by keyboard with a visible focus ring, no decoration that carries no i
       was set, lists what it left alone, and reads a peak again after pulling its fader down.
 - [x] **The duck, measured**: `fl_mix action=meter targets='1->5'` plays the bars twice, once
       with the trigger muted, and reads the difference on FL's meter.
+- [x] **Peaks in dBFS, faders and EQ by FL's own laws**: FL's track meter answers on a display
+      scale and its master shows a write a tick late. Both were measured on FL Studio 25.2.5
+      (`docs/FL_STUDIO_NOTES.md`), so a peak is a true level, a fader move reads as the same
+      move, and a level or an EQ band on the master lands where it was asked.
 - [x] **Sidechain in one call**: `fl_mix action=sidechain targets='1->5'` keys the Fruity
       Limiter on track 5 from track 1. The API has no call for the input, so a preset file
       carries it; the limiter's settings are read before and written back after.
