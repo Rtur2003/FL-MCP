@@ -1,6 +1,8 @@
 """Fast production end to end: plan -> live delivery into the (fake) FL project, MIDI, mixing."""
 
 import json
+import os
+import time
 
 import mido
 import pytest
@@ -93,6 +95,11 @@ def test_plans_are_stored_and_found(folder):
     produce.save_plan(a)
     produce.save_plan(b)
     assert produce.load_plan().id == b.id and produce.load_plan(a.id).to_json() == a.to_json()
+    # the plan saved last is the latest, also when the clock did not move between two saves
+    ahead = time.time_ns() + 10**10
+    os.utime(produce.plans_dir() / f"{b.id}.json", ns=(ahead, ahead))
+    produce.save_plan(a)
+    assert produce.load_plan().id == a.id
     for bad, message in (("../x", "bad plan id"), ("trap-ff", "unknown plan")):
         with pytest.raises(ValueError, match=message):
             produce.load_plan(bad)

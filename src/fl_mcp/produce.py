@@ -53,7 +53,11 @@ def save_plan(plan: Plan) -> Path:
     tmp = path.with_suffix(".tmp")
     tmp.write_text(plan.to_json(), encoding="utf-8")
     os.replace(tmp, path)
-    for old in sorted(folder.glob("*.json"), key=lambda p: p.stat().st_mtime)[:-30]:
+    others = [p for p in folder.glob("*.json") if p != path]
+    newest = max((p.stat().st_mtime_ns for p in others), default=0)
+    if path.stat().st_mtime_ns <= newest:  # two saves within one tick of the clock
+        os.utime(path, ns=(newest + 1_000_000, newest + 1_000_000))
+    for old in sorted(others, key=lambda p: p.stat().st_mtime_ns)[:-29]:
         old.unlink(missing_ok=True)
         old.with_suffix(".live").unlink(missing_ok=True)
     return path
@@ -67,7 +71,7 @@ def load_plan(plan_id: str = "") -> Plan:
         path = folder / f"{plan_id}.json"
     else:
         found = (
-            sorted(folder.glob("*.json"), key=lambda p: p.stat().st_mtime)
+            sorted(folder.glob("*.json"), key=lambda p: p.stat().st_mtime_ns)
             if folder.is_dir()
             else []
         )
