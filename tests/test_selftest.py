@@ -169,10 +169,42 @@ def test_late_reads_check_the_master_level_and_a_quick_mute(fl, home, monkeypatc
         getter = lambda: fl.script.mixer.getTrackVolume(i, 1)  # noqa: E731
         return fl.script._solve(setter, getter, getter() + r["d"], 0.05) + (getter() + r["d"],)
 
-    monkeypatch.setattr(fl.script, "_gain_track", search)
-    check = by_name(selftest.run(fl.call))["late reads"]
+    with monkeypatch.context() as patched:
+        patched.setattr(fl.script, "_gain_track", search)
+        check = by_name(selftest.run(fl.call))["late reads"]
     assert check["status"] == "fail" and "asked for the master 1 dB lower" in check["detail"]
     assert fl.fake.tracks[0]["vol"] == 0.8  # set back
+
+
+def test_late_reads_move_the_masters_eq_where_a_rollback_is_exact(fl, home, monkeypatch):
+    """The master's EQ reads back late too. Without FL's undo history the band is left alone
+    (the test above); with it the band is moved, read and rolled back."""
+    monkeypatch.setattr(selftest.time, "sleep", lambda _: None)
+    middle = {"g": 0.5, "f": 0.5, "w": 0.5}
+    fl.fake.eq[(0, 1)] = dict(middle)
+    fl.fake.enable_history()
+    check = by_name(selftest.run(fl.call))["late reads"]
+    assert check["status"] == "ok", check
+    assert "master EQ band 2 at 2500 Hz -2.0 dB and back, track 10" in check["detail"]
+    assert fl.fake.eq[(0, 1)] == middle
+
+    # a script that searches the band by reading it back ends at one end, and is rolled back
+    def search_db(i, b, db):
+        setter = lambda x: fl.script.mixer.setEqGain(i, b, x)  # noqa: E731
+        getter = lambda: fl.script.mixer.getEqGain(i, b, 1)  # noqa: E731
+        return fl.script._solve(setter, getter, db, 0.05)[1]
+
+    with monkeypatch.context() as patched:
+        patched.setattr(fl.script, "_eq_db", search_db)
+        check = by_name(selftest.run(fl.call))["late reads"]
+    assert check["status"] == "fail" and "asked for the master's EQ band 2" in check["detail"]
+    assert fl.fake.eq[(0, 1)] == middle
+
+    # an older script does not journal EQ moves: its band is not touched
+    monkeypatch.setattr(fl.script, "VERSION", 8)
+    monkeypatch.setattr(selftest, "SCRIPT_VERSION", 8)
+    check = by_name(selftest.run(fl.call))["late reads"]
+    assert check["status"] == "ok" and "EQ" not in check["detail"]
 
 
 def test_late_reads_put_the_mute_back_when_a_request_fails(fl, home, monkeypatch):

@@ -218,11 +218,12 @@ class Run:
         )
 
     def late_reads(self) -> str:
-        """The two places where FL shows a write late: the master's fader and a mixer mute.
+        """The places where FL shows a write late: the master's fader and EQ, and a mixer mute.
 
-        The master's fader reads back a tick late, so a level in dB there cannot be found by
-        reading it back; a mixer mute shows 20 to 70 ms after the write, so a mute and its
-        undo in one moment used to leave the track muted (measured on FL Studio 25.2.5)."""
+        The master's fader and EQ read back a tick late, so a level in dB or a band there
+        cannot be found by reading it back; a mixer mute shows 20 to 70 ms after the write, so
+        a mute and its undo in one moment used to leave the track muted (measured on FL Studio
+        25.2.5)."""
         index = self.ctx.get("wrote") or 1
         read = {
             "o": "call",
@@ -249,6 +250,9 @@ class Run:
                     "fl-mcp install)"
                 )
             parts.append(f"master {db:.1f} -> {now:.1f} -> {db:.1f} dB")
+        band = self.master_band()
+        if band:
+            parts.append(band)
         back = {"o": "set", "k": "mixer", "i": index, "p": {"mute": muted}}
         try:
             self.call({"o": "set", "k": "mixer", "i": index, "p": {"mute": 1 - muted}})
@@ -268,6 +272,47 @@ class Run:
             )
         parts.append(f"track {index} muted and unmuted at once, left as it was")
         return ", ".join(parts)
+
+    def master_band(self) -> str:
+        """Move the middle band of the master's EQ, read it a moment later, roll it back.
+
+        Only where the rollback is exact: a script that journals EQ moves (version 9) on an
+        FL that reports its undo history. An older script would leave the band where it put
+        it."""
+        if (self.ctx.get("ping") or {}).get("ver", 0) < 9:
+            return ""
+        read = {"o": "call", "c": [["mixer.getEqFrequency", 0, 1, 1], ["mixer.getEqGain", 0, 1, 1]]}
+        try:
+            hz, db = self.call(read)
+            mark = self.call({"o": "undo", "a": "mark"})["mark"]
+        except Exception:
+            return ""
+        if not (isinstance(hz, int | float) and isinstance(db, int | float)):
+            return ""
+        want_hz = 2500.0 if abs(hz - 2500.0) > 250.0 else 1000.0
+        want_db = db - 2.0 if db > -15.0 else db + 2.0
+        try:
+            self.call({"o": "eq", "i": 0, "b": 1, "f": want_hz, "g": want_db})
+            time.sleep(0.1)
+            now_hz, now_db = self.call(read)
+        finally:
+            self.call({"o": "undo", "a": "to", "n": mark})
+        time.sleep(0.3)
+        self.call(read)  # after an undo the master's first read is still the old one
+        left_hz, left_db = self.call(read)
+        if not (_near(left_hz, hz, 0.01) and _near(left_db, db, 0.01)):
+            self.call({"o": "eq", "i": 0, "b": 1, "f": hz, "g": db})
+            raise RuntimeError(
+                f"the rollback left the master's EQ band 2 at {left_hz} Hz {left_db} dB; it "
+                f"is set back to {hz} Hz {db} dB"
+            )
+        if not (_near(now_hz, want_hz, want_hz * 0.02) and _near(now_db, want_db, 0.2)):
+            raise RuntimeError(
+                f"asked for the master's EQ band 2 at {want_hz:.0f} Hz {want_db:+.1f} dB, FL "
+                f"reports {now_hz} Hz {now_db} dB; it is rolled back (reinstall the script: "
+                "fl-mcp install)"
+            )
+        return f"master EQ band 2 at {want_hz:.0f} Hz {want_db:+.1f} dB and back"
 
     def feed_mark(self) -> None:
         """Where the change feed stands before this run writes anything."""
