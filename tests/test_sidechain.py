@@ -226,6 +226,17 @@ def playing_loop(fake, dip=0.5, kick=0.8):
     fake.peak_fn = peak
 
 
+def steady_clock(monkeypatch):
+    """The duck measured on a clock that moves with the readings, not with the machine: a
+    slow sleep must not decide how many bars a pass covers."""
+    real, now = sidechain.depth, iter(range(10**7))
+    monkeypatch.setattr(
+        sidechain,
+        "depth",
+        lambda *a, **kw: real(*a, sleep=lambda s: None, clock=lambda: next(now) / 100, **kw),
+    )
+
+
 def measure(duck, *args, **kw):
     now = iter(range(10**6))
     return sidechain.depth(
@@ -339,6 +350,7 @@ def test_a_reading_at_the_meters_floor_is_not_a_duck():
 
 async def test_fl_mix_meter_measures_the_duck_from_a_client(duck, monkeypatch):
     monkeypatch.setattr(server, "bridge", duck.bridge)
+    steady_clock(monkeypatch)
     playing_loop(duck.fake)
     async with Client(server.mcp) as client:
 

@@ -10,7 +10,7 @@ import anyio
 import pytest
 
 from fl_mcp import dashboard, draft, guides, sidechain
-from tests.test_sidechain import add_limiter, playing_loop
+from tests.test_sidechain import add_limiter, playing_loop, steady_clock
 
 
 @pytest.fixture
@@ -233,6 +233,7 @@ def test_the_studio_sets_and_removes_a_sidechain(studio, tmp_path, monkeypatch):
     assert same["ok"] is False and "two different insert tracks" in same["error"]
 
     playing_loop(studio.fake)
+    steady_clock(monkeypatch)
     dip = studio.act(action="sidechain", source=1, target=5, measure=True, seconds=1)
     assert dip["ok"] and dip["result"]["duck"]["depth_db"] == 6.0
     assert studio.fake.tracks[1]["mute"] == 0 and studio.fake.keyed[key] == 0  # only measured
