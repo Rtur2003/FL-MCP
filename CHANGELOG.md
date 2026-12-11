@@ -30,7 +30,7 @@ All notable changes to FL-MCP are documented here. The format follows
 - **The mix doctor names the next measurement**: when two or more tracks play, `fl_mix(action="doctor")` returns `next` with the `listen` call for the loudest ones, because peaks cannot show two tracks in one band. Its chain findings call an unnamed insert by its part.
 - **The server's instructions** tell every client that `fl_mix` hears each track alone and measures a duck, that `fl_transport(action="draft")` queues edits for the user to read, and to measure again after a change to the sound.
 - **`fl-mcp --version`** prints the installed version.
-- **`fl-mcp selftest` checks the two places where FL shows a write late**: a level in dB on the master must land, and a mute and unmute of one track at once must leave it as it was (`late reads`).
+- **`fl-mcp selftest` checks the places where FL shows a write late** (`late reads`): a level in dB on the master must land, a band of the master's EQ must land (moved and rolled back, where the rollback is exact), and a mute and unmute of one track at once must leave it as it was.
 - **`fl-mcp selftest`'s rollback check covers a mixer EQ band** beside the level and the name: FL's undo takes back the level, the journal the other two.
 - **`fl-mcp doctor`** says whether listening can work here, and when draft mode is on and how many edits wait.
 - **`docs/ROADMAP.md`**: what the project is for, the rules the bridge and the Studio window are built by, and what each release up to 1.0.0 adds.
