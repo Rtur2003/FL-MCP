@@ -217,6 +217,52 @@ class Run:
             f"{back['restored']} restored values brought all three back"
         )
 
+    def late_reads(self) -> str:
+        """The two places where FL shows a write late: the master's fader and a mixer mute.
+
+        The master's fader reads back a tick late, so a level in dB there cannot be found by
+        reading it back; a mixer mute shows 20 to 70 ms after the write, so a mute and its
+        undo in one moment used to leave the track muted (measured on FL Studio 25.2.5)."""
+        index = self.ctx.get("wrote") or 1
+        read = {
+            "o": "call",
+            "c": [
+                ["mixer.getTrackVolume", 0],
+                ["mixer.getTrackVolume", 0, 1],
+                ["mixer.isTrackMuted", index],
+            ],
+        }
+        vol, db, muted = self.call(read)
+        muted = int(bool(muted))
+        parts = []
+        if isinstance(db, (int, float)) and db > -40.0:
+            try:
+                self.call({"o": "gain", "t": "mixer", "i": 0, "d": -1.0})
+                time.sleep(0.1)
+                now = self.call(read)[1]
+            finally:
+                self.call({"o": "set", "k": "mixer", "i": 0, "p": {"volume": vol}})
+            if not _near(now, db - 1.0, 0.1):
+                raise RuntimeError(
+                    f"asked for the master 1 dB lower ({db - 1.0:.1f} dB), FL reports "
+                    f"{now:.1f} dB; it is set back to {db:.1f} dB (reinstall the script: "
+                    "fl-mcp install)"
+                )
+            parts.append(f"master {db:.1f} -> {now:.1f} -> {db:.1f} dB")
+        self.call({"o": "set", "k": "mixer", "i": index, "p": {"mute": 1 - muted}})
+        self.call({"o": "set", "k": "mixer", "i": index, "p": {"mute": muted}})
+        time.sleep(0.4)  # past the time FL takes to show a mute, and the script's second write
+        now = int(bool(self.call(read)[2]))
+        if now != muted:
+            self.call({"o": "set", "k": "mixer", "i": index, "p": {"mute": muted}})
+            raise RuntimeError(
+                f"a mute and its undo in one moment left track {index} "
+                f"{'muted' if now else 'unmuted'}; it is set back (reinstall the script: "
+                "fl-mcp install)"
+            )
+        parts.append(f"track {index} muted and unmuted at once, left as it was")
+        return ", ".join(parts)
+
     def feed_mark(self) -> None:
         """Where the change feed stands before this run writes anything."""
         try:
@@ -390,6 +436,7 @@ def run(call: Call, deep: str | None = None) -> dict[str, Any]:
             "mixer write",
             "tempo write",
             "rollback",
+            "late reads",
             "change feed",
             "plugin params",
         ):
@@ -402,6 +449,7 @@ def run(call: Call, deep: str | None = None) -> dict[str, Any]:
         t.check("mixer write", t.mixer_write if "mixer" in t.ctx else _skip("lists failed"))
         t.check("tempo write", t.tempo_write)
         t.check("rollback", t.rollback)
+        t.check("late reads", t.late_reads)
         t.check("change feed", t.change_feed)
         t.check("plugin params", t.plugin_params if "plugins" in t.ctx else _skip("lists failed"))
         t.check("plugin real units", t.plugin_units)
