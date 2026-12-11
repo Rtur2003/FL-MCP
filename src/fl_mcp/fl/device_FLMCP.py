@@ -630,6 +630,7 @@ def _journaled(req):
         _journal_sync()  # what was done in FL itself since the last request
         start = _journal["seen"]
         _journal["old"] = []
+        _late.clear()
         _journal["saves"] = 0
         try:
             return _run(req)
@@ -652,8 +653,13 @@ def _journal_close(req, start):
         _journal_add(_label(req), before, max(now[0], before), old)
 
 
+_late = {}  # (kind, index, name) -> what this request wrote where FL reads it back late
+
+
 def _value_now(item):
     k, i, name, was = item[:4]
+    if (k, i, name) in _late:
+        return _late[(k, i, name)]
     if k == "steps":
         return _read_steps(i, name, was)
     if k == "eq":
@@ -1235,6 +1241,7 @@ def _op_set(r):
         if i == 0:  # the master reads these back a tick late: answer what was written
             for name, col in (("volume", "vol"), ("pan", "pan"), ("stereo", "stereo")):
                 if props.get(name) is not None:
+                    _late[("mixer", 0, name)] = float(props[name])
                     out[col] = _r(float(props[name]))
     return out
 
@@ -2090,7 +2097,7 @@ def _fader_db(v):
     return 20.0 * math.log10(gain) if gain > 1e-6 else -120.0
 
 
-def _by_law(setter, getter, raw, v, target, tol, shown):
+def _by_law(setter, getter, raw, v, target, tol, shown, key=None):
     """Write v, where FL's own law puts `target`, and return (v, what it reads in real units).
 
     The master shows a write to its fader or EQ only in the next request: a search by
@@ -2100,6 +2107,8 @@ def _by_law(setter, getter, raw, v, target, tol, shown):
     was = raw()
     setter(v)
     if abs(v - was) < 1e-4 or abs(raw() - v) > 1e-4:
+        if key is not None:
+            _late[key] = v  # the journal's "after", for a redo
         return v, shown
     got = getter()
     if abs(got - target) > tol and 0.0 < v < 1.0:
@@ -2127,16 +2136,18 @@ def _eq_hz(i, b, hz):
     if math is None:
         return _solve(setter, getter, hz, hz * 0.01)[1]
     v = max(0.0, min(1.0, math.log(1.0 + (hz - 10.0) / 159.9) / math.log(101.0)))
-    shown = 10.0 + 159.9 * (101.0**v - 1.0)
-    return _by_law(setter, getter, lambda: mixer.getEqFrequency(i, b), v, hz, hz * 0.01, shown)[1]
+    shown, key = 10.0 + 159.9 * (101.0**v - 1.0), ("eq", i, "f%d" % b)
+    raw = _EQ_READ["f"]
+    return _by_law(setter, getter, lambda: raw(i, b), v, hz, hz * 0.01, shown, key)[1]
 
 
 def _eq_db(i, b, db):
     """A band's gain. FL's law: 18 dB either side of the middle, in a straight line."""
     setter, getter = lambda x: mixer.setEqGain(i, b, x), lambda: mixer.getEqGain(i, b, 1)
     v = max(0.0, min(1.0, 0.5 + db / 36.0))
-    shown = (v - 0.5) * 36.0
-    return _by_law(setter, getter, lambda: mixer.getEqGain(i, b), v, db, 0.05, shown)[1]
+    shown, key = (v - 0.5) * 36.0, ("eq", i, "g%d" % b)
+    raw = _EQ_READ["g"]
+    return _by_law(setter, getter, lambda: raw(i, b), v, db, 0.05, shown, key)[1]
 
 
 def _op_gain(r):
@@ -2182,6 +2193,7 @@ def _op_eq(r):
         mixer.setEqBandwidth(i, b, _num(r["w"], 0, 1, "bandwidth"))
     out["w"] = _r(mixer.getEqBandwidth(i, b))
     if i == 0 and r.get("w") is not None:  # the master shows it in the next request
+        _late[("eq", 0, "w%d" % b)] = float(r["w"])
         out["w"] = _r(float(r["w"]))
     return out
 
