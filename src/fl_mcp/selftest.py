@@ -227,6 +227,7 @@ class Run:
         index = self.ctx.get("wrote") or 1
         read = {
             "o": "call",
+            "x": 1,  # the fader as FL holds it: a reading rounded to four places is a step off
             "c": [
                 ["mixer.getTrackVolume", 0],
                 ["mixer.getTrackVolume", 0, 1],

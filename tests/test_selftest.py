@@ -176,6 +176,15 @@ def test_late_reads_check_the_master_level_and_a_quick_mute(fl, home, monkeypatc
     assert fl.fake.tracks[0]["vol"] == 0.8  # set back
 
 
+def test_late_reads_leave_the_master_on_the_fader_step_it_was_on(fl, home, monkeypatch):
+    """FL holds a fader in steps of 1/16000, finer than the four places of a reading."""
+    monkeypatch.setattr(selftest.time, "sleep", lambda _: None)
+    fl.fake.tracks[0]["vol"] = 0.7124375
+    check = by_name(selftest.run(fl.call))["late reads"]
+    assert check["status"] == "ok" and "master -2.5 -> -3.5 -> -2.5 dB" in check["detail"]
+    assert fl.fake.tracks[0]["vol"] == 0.7124375
+
+
 def test_late_reads_move_the_masters_eq_where_a_rollback_is_exact(fl, home, monkeypatch):
     """The master's EQ reads back late too. Without FL's undo history the band is left alone
     (the test above); with it the band is moved, read and rolled back."""
