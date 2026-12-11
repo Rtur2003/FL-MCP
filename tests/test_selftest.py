@@ -150,7 +150,29 @@ def test_a_failed_write_still_restores_what_it_touched(fl, home):
         checks["mixer write"]["status"] == "fail"
         and "FL refused" in checks["mixer write"]["detail"]
     )
-    assert len(seen) == 2  # the put-back still happened
+    assert seen[:2] == [{"volume": 0.5}, {"volume": 0.8}]  # the put-back still happened
+
+
+def test_late_reads_check_the_master_level_and_a_quick_mute(fl, home, monkeypatch):
+    """The master's fader reads back a tick late and a mixer mute shows late: both must land."""
+    monkeypatch.setattr(selftest.time, "sleep", lambda _: None)
+    check = by_name(selftest.run(fl.call))["late reads"]
+    assert check["status"] == "ok", check
+    assert check["detail"] == (
+        "master 0.0 -> -1.0 -> 0.0 dB, track 10 muted and unmuted at once, left as it was"
+    )
+    assert fl.fake.tracks[0]["vol"] == 0.8 and fl.fake.tracks[10]["mute"] == 0
+
+    # a script that searches the master's fader by reading it back ends at one end
+    def search(i, r):
+        setter = lambda x: fl.script.mixer.setTrackVolume(i, x)  # noqa: E731
+        getter = lambda: fl.script.mixer.getTrackVolume(i, 1)  # noqa: E731
+        return fl.script._solve(setter, getter, getter() + r["d"], 0.05) + (getter() + r["d"],)
+
+    monkeypatch.setattr(fl.script, "_gain_track", search)
+    check = by_name(selftest.run(fl.call))["late reads"]
+    assert check["status"] == "fail" and "asked for the master 1 dB lower" in check["detail"]
+    assert fl.fake.tracks[0]["vol"] == 0.8  # set back
 
 
 def test_the_report_reads_as_text_and_is_saved_as_json(fl, home):
@@ -210,4 +232,4 @@ def test_stuck_mixer_write_reports_automation_and_restores(fl, home, monkeypatch
     checks = by_name(selftest.run(stuck))
     assert checks["mixer write"]["status"] == "fail"
     assert "automation" in checks["mixer write"]["detail"]
-    assert len(seen) == 2
+    assert seen[:2] == [{"volume": 0.5}, {"volume": 0.8}]
