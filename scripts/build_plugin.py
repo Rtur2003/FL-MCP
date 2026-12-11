@@ -39,7 +39,9 @@ plugin.
 problems and the starting loudness (fl_audio render).
 2. Fix in order: routing and clipping, balance (fl_mix balance), tone (high-passes, small EQ \
 moves), dynamics (fl_mix chain apply=true, then fl_param), space (sends), master.
-   For tone, fl_mix action=listen targets='1,2,5' hears tracks one at a time and names the \
+   fl_mix action=fix does the safe part in one call and lists in kept what it left alone \
+because somebody had set it. For tone, the doctor's next line gives the listen call for the \
+loudest tracks: fl_mix action=listen targets='1,2,5' hears tracks one at a time and names the \
 bands two of them crowd; apply=true cuts the track it names and measures the cut. For kick \
 against bass, fl_mix action=sidechain targets='1->5', then action=meter targets='1->5' reads \
 the duck in dB: 3 to 6 dB is a normal amount, under 1 dB is not working.
@@ -90,9 +92,11 @@ and report it: a master does not fix a mix.
 2. fl_transport action=checkpoint, then measure: fl_audio action=render genre=<the genre>.
 3. One change per render, on the master chain only: tone with a gentle EQ, then the limiter's \
 input gain by the loudness error, ceiling at the target's true peak.
-4. Check every gate after each render: true peak, loudness within 1 LU, crest factor, stereo \
-correlation, mono loss, low-end side energy, integrity.
-5. Stop after the gates pass, or after three rounds. Never push a failing gate to hit a number.
+4. Read gates in every render's analysis: gates.failed names each gate that fails, with its \
+value and what it needs (true peak, loudness within 1 LU, crest factor, stereo correlation, \
+mono loss, low-end side energy, clipping, integrity).
+5. Stop when gates.ready is true, or after three rounds. Never push a failing gate to hit a \
+number.
 
 Report a table of every gate before and after, the limiter values set, the file measured, and \
 any gate that still fails with the reason.
