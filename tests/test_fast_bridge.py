@@ -439,6 +439,20 @@ def test_rollback_restores_the_mixer_eq(fl):
     assert {k: dict(v) for k, v in fl.fake.eq.items()} == cut
 
 
+def test_a_master_eq_move_is_rolled_back_and_redone(fl):
+    """The master shows a write to its EQ only in the next request, so the journal keeps what
+    the script wrote, not what FL still showed when the request ended."""
+    fl.fake.enable_history()
+    fl.call({"o": "undo", "a": "mark"})
+    fl.call({"o": "eq", "i": 0, "b": 1, "f": 2500, "g": -3.0, "w": 0.4})
+    cut = dict(fl.fake.eq[(0, 1)])
+    assert cut == pytest.approx({"g": 0.41667, "f": 0.60838, "w": 0.4}, abs=1e-4)
+    assert fl.call({"o": "undo", "a": "to"})["restored"] == 3
+    assert fl.fake.eq[(0, 1)] == {"g": 0.5, "f": 0.5, "w": 0.5}
+    fl.call({"o": "undo", "a": "forward"})
+    assert fl.fake.eq[(0, 1)] == cut
+
+
 def test_undo_and_redo_take_a_step_count(fl):
     fl.fake.enable_history()
     for vol in (0.7, 0.6, 0.5):
