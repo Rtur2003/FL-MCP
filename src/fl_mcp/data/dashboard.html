@@ -2369,7 +2369,7 @@
     function fixForPeople(fix) {
       // the fixes are written for an AI client and name its tools
       return String(fix)
-        .replace(/^name it: fl_set kind=mixer name$/, "name it in the mixer")
+        .replace(/^name it: fl_set kind=mixer name.*$/, "name it in the mixer, or let Fix what is safe name it after its channel")
         .replace(/ \(fl_[^)]*\)/g, "");
     }
 
@@ -2392,6 +2392,7 @@
       count(r.panned, "track panned", "tracks panned");
       count(r.eq, "track cleaned with the mixer EQ", "tracks cleaned with the mixer EQ");
       count(r.attenuated, "clipping fader pulled down", "clipping faders pulled down");
+      count(r.named, "insert named after its channel", "inserts named after their channels");
       const made = parts.length ? `${parts.join(", ")}.` : "Nothing needed changing.";
       const kept = r.kept?.length ? ` ${r.kept.length} ${r.kept.length === 1 ? "setting" : "settings"} made by hand left alone.` : "";
       const undo = parts.length ? " Roll back on the Session tab to take it back." : "";

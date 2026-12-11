@@ -200,10 +200,14 @@ async def test_the_fixer_leaves_what_was_set_by_hand(studio):
     assert [2, "clap", "low-shelf 110Hz -4dB, mud 320Hz -1.5dB"] in out["eq"]
     assert [3, "bass", "mud 260Hz -1.5dB"] in out["eq"]
     assert "peaks_db" not in out  # no fader moved, so nothing to read again
+    # inserts nobody named take the name of the channel they carry; Kick and Bass keep theirs
+    # (insert 4 carries three channels, so no one name is right for it)
+    assert out["named"] == [[2, "Clap"]] and f.tracks[2]["name"] == "Clap"
+    assert f.tracks[3]["name"] == "Bass" and f.tracks[4]["name"] == "Insert 4"
 
     again = await run({"action": "fix", "seconds": 1})  # everything is in place already
     assert again["applied_ops"] == 0 and again["panned"] == [] and again["eq"] == []
-    assert again["kept"] == kept
+    assert again["kept"] == kept and again["named"] == []
 
 
 async def test_the_fixer_reads_a_peak_again_after_pulling_its_fader_down(studio):
@@ -214,7 +218,8 @@ async def test_the_fixer_reads_a_peak_again_after_pulling_its_fader_down(studio)
 
     f.peak_fn = peak
     out = await run({"action": "fix", "seconds": 1})
-    assert out["attenuated"] == [[2, "Insert 2", -3.1]]
+    part = next(c["name"] for c in f.chans if c["fx"] == 2)
+    assert out["attenuated"] == [[2, part, -3.1]] and [2, part] in out["named"]
     assert out["peaks_db"]["2"] == pytest.approx(-1.5, abs=0.2) and out["clipping"] == []
 
     f.peak_fn = lambda i: 1.2 if i == 2 else 0.0  # a clip the fader does not reach

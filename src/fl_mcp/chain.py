@@ -225,7 +225,7 @@ def doctor(
                 "info",
                 t,
                 f"{label} carries signal but has the default name",
-                "name it: fl_set kind=mixer name",
+                "name it: fl_set kind=mixer name (fl_mix action=fix names it after its channel)",
             )
     straight = [c[1] for c in chans if c[7] == 0 and c[2] != "automation"]
     if len(straight) > 1:
