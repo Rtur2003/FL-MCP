@@ -423,6 +423,17 @@ def test_eq_sets_real_frequency_and_gain(fl):
     assert abs(r["f"] - 250) <= 2.6 and abs(r["g"] + 3) <= 0.05
     r = fl.call({"o": "eq", "i": 5, "b": 0, "g": 2.5, "w": 0.3})
     assert "f" not in r and r["w"] == 0.3 and abs(r["g"] - 2.5) <= 0.05
+    # FL's own laws put the band there in one write: 2500 Hz and -3 dB, as on FL Studio
+    r = fl.call({"o": "eq", "i": 5, "b": 1, "f": 2500, "g": -3})
+    assert r["f"] == 2500.0 and r["g"] == -3.0
+    assert fl.fake.eq[(5, 1)] == pytest.approx({"g": 0.41667, "f": 0.60838, "w": 0.5}, abs=1e-4)
+    # the master shows a write to its EQ only in the next request: no search by read-back
+    r = fl.call({"o": "eq", "i": 0, "b": 1, "f": 2500, "g": -3, "w": 0.4})
+    assert r == {"b": 1, "f": 2500.0, "g": -3.0, "w": 0.4}
+    assert fl.fake.eq[(0, 1)] == pytest.approx({"g": 0.41667, "f": 0.60838, "w": 0.4}, abs=1e-4)
+    assert fl.call({"o": "eq", "i": 0, "b": 1})["w"] == 0.4
+    top = fl.call({"o": "eq", "i": 0, "b": 2, "f": 20000, "g": 24})  # past the band's range
+    assert top["f"] == 16000.0 and top["g"] == 18.0
     for bad in ({"i": 5, "b": 3}, {"i": 5, "b": 0, "f": 5}, {"i": 5, "b": 0, "g": 99}):
         with pytest.raises(FLError):
             fl.call({"o": "eq", **bad})

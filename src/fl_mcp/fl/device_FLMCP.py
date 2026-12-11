@@ -2090,13 +2090,26 @@ def _fader_db(v):
     return 20.0 * math.log10(gain) if gain > 1e-6 else -120.0
 
 
-def _gain_track(i, r):
-    """A mixer fader by FL's law, checked against FL where FL reads the write back.
+def _by_law(setter, getter, raw, v, target, tol, shown):
+    """Write v, where FL's own law puts `target`, and return (v, what it reads in real units).
 
-    The master's fader reads back a tick late: a search by read-back saw the old level at
-    every step and ended at silence or at the top."""
+    The master shows a write to its fader or EQ only in the next request: a search by
+    read-back saw the old value at every step and ended at one end. Where FL does not show
+    the write yet, `shown` (the law's value for v) is the answer; where it shows a value
+    that is not the target, this FL has another law and the search runs."""
+    was = raw()
+    setter(v)
+    if abs(v - was) < 1e-4 or abs(raw() - v) > 1e-4:
+        return v, shown
+    got = getter()
+    if abs(got - target) > tol and 0.0 < v < 1.0:
+        return _solve(setter, getter, target, tol)
+    return v, got
+
+
+def _gain_track(i, r):
+    """A mixer fader by FL's law, checked against FL where FL reads the write back."""
     setter, getter = lambda x: mixer.setTrackVolume(i, x), lambda: mixer.getTrackVolume(i, 1)
-    was = mixer.getTrackVolume(i)
     if r.get("db") is not None:
         db = _num(r["db"], -90, 12, "db")
     else:
@@ -2104,13 +2117,26 @@ def _gain_track(i, r):
     if math is None:
         return _solve(setter, getter, db, 0.05) + (db,)
     v = _fader_for(db)
-    setter(v)
-    if abs(v - was) < 1e-4 or abs(mixer.getTrackVolume(i) - v) > 1e-4:
-        return v, _fader_db(v), db  # nothing to read back yet: the law stands
-    got = getter()
-    if abs(got - db) > 0.05 and 0.0 < v < 1.0:  # another law on this FL: search for it
-        v, got = _solve(setter, getter, db, 0.05)
-    return v, got, db
+    at = _by_law(setter, getter, lambda: mixer.getTrackVolume(i), v, db, 0.05, _fader_db(v))
+    return at + (db,)
+
+
+def _eq_hz(i, b, hz):
+    """A band's frequency. FL's law on 25.2.5: hz = 10 + 159.9 * (101^v - 1), 16 kHz at 1."""
+    setter, getter = lambda x: mixer.setEqFrequency(i, b, x), lambda: mixer.getEqFrequency(i, b, 1)
+    if math is None:
+        return _solve(setter, getter, hz, hz * 0.01)[1]
+    v = max(0.0, min(1.0, math.log(1.0 + (hz - 10.0) / 159.9) / math.log(101.0)))
+    shown = 10.0 + 159.9 * (101.0**v - 1.0)
+    return _by_law(setter, getter, lambda: mixer.getEqFrequency(i, b), v, hz, hz * 0.01, shown)[1]
+
+
+def _eq_db(i, b, db):
+    """A band's gain. FL's law: 18 dB either side of the middle, in a straight line."""
+    setter, getter = lambda x: mixer.setEqGain(i, b, x), lambda: mixer.getEqGain(i, b, 1)
+    v = max(0.0, min(1.0, 0.5 + db / 36.0))
+    shown = (v - 0.5) * 36.0
+    return _by_law(setter, getter, lambda: mixer.getEqGain(i, b), v, db, 0.05, shown)[1]
 
 
 def _op_gain(r):
@@ -2149,23 +2175,14 @@ def _op_eq(r):
         _keep_eq(i, b, keys)
     out = {"b": b}
     if r.get("f") is not None:
-        hz = _num(r["f"], 20, 20000, "frequency")
-        _, got = _solve(
-            lambda x: mixer.setEqFrequency(i, b, x),
-            lambda: mixer.getEqFrequency(i, b, 1),
-            hz,
-            hz * 0.01,
-        )
-        out["f"] = round(got, 1)
+        out["f"] = round(_eq_hz(i, b, _num(r["f"], 20, 20000, "frequency")), 1)
     if r.get("g") is not None:
-        db = _num(r["g"], -24, 24, "gain")
-        _, got = _solve(
-            lambda x: mixer.setEqGain(i, b, x), lambda: mixer.getEqGain(i, b, 1), db, 0.05
-        )
-        out["g"] = _db(got)
+        out["g"] = _db(_eq_db(i, b, _num(r["g"], -24, 24, "gain")))
     if r.get("w") is not None:
         mixer.setEqBandwidth(i, b, _num(r["w"], 0, 1, "bandwidth"))
     out["w"] = _r(mixer.getEqBandwidth(i, b))
+    if i == 0 and r.get("w") is not None:  # the master shows it in the next request
+        out["w"] = _r(float(r["w"]))
     return out
 
 
