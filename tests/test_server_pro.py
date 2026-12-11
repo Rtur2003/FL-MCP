@@ -133,6 +133,7 @@ async def test_mix_meter_and_balance(studio, monkeypatch):
     f.peaks = {0: 0.8, 1: 0.9, 3: 0.2}
     meter = await run("fl_mix", {"seconds": 1})
     assert meter["cols"] == ["track", "name", "peak_db", "active"]
+    assert "dBFS" in meter["note"] and "short hit" in meter["note"]
     row = next(r for r in meter["rows"] if r[0] == 1)
     assert row[1] == "Kick" and row[2] == -0.9
     base = {1: 0.9, 3: 0.28}

@@ -1537,7 +1537,11 @@ async def fl_mix(
             "clipping": [t for t, v in result.items() if v["clips"]],
         }
         telemetry.update_snapshot(peaks=peaks_out)
-        return _out(peaks_out)
+        note = (
+            "peak_db is dBFS from FL's track meters: exact for a sustained sound and for the "
+            "master, 1 to 3 dB low for a short hit (snare, clap, hat)"
+        )
+        return _out({**peaks_out, "note": note})
     _require_writable("balance mixer faders")
     goals: dict[int, float] = {}
     roles: dict[int, str] = {}
