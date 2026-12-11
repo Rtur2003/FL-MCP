@@ -117,6 +117,7 @@ class FakeFL:
         self.peaks, self.markers, self.auditioned, self.undo_points = {}, [], [], []
         self.late_master = True  # as on FL Studio: the master's fader reads back a tick late
         self.master_fader_shown = None
+        self.master_eq_shown = {}
         self.eq = {}
         self.step_limit = 1024
         self.params = {
@@ -910,19 +911,30 @@ class FakeFL:
     def _eq(self, index, band):
         return self.eq.setdefault((index, band), {"g": 0.5, "f": 0.5, "w": 0.5})
 
+    def _eq_shown(self, index, band, key):
+        """What FL reads back: the master shows a write only in the next tick."""
+        held = self.master_eq_shown.get((band, key)) if index == 0 else None
+        return self._eq(index, band)[key] if held is None else held
+
+    def _eq_write(self, index, band, key, value):
+        if index == 0 and self.late_master:
+            self.master_eq_shown.setdefault((band, key), self._eq(index, band)[key])
+        self._eq(index, band)[key] = value
+
     def mixer_getEqGain(self, index, band, mode):
-        v = self._eq(index, band)["g"]
+        v = self._eq_shown(index, band, "g")
         return (v - 0.5) * 36 if mode == 1 else v
 
     def mixer_setEqGain(self, index, band, value):
-        self._eq(index, band)["g"] = value
+        self._eq_write(index, band, "g", value)
 
     def mixer_getEqFrequency(self, index, band, mode):
-        v = self._eq(index, band)["f"]
-        return 20 * 1000**v if mode == 1 else v
+        # FL's law, measured on 25.2.5: 10 Hz at 0, 1457 Hz in the middle, 16 kHz at 1
+        v = self._eq_shown(index, band, "f")
+        return 10 + 159.9 * (101**v - 1) if mode == 1 else v
 
     def mixer_setEqFrequency(self, index, band, value):
-        self._eq(index, band)["f"] = value
+        self._eq_write(index, band, "f", value)
 
     def mixer_getEqBandwidth(self, index, band):
         return self._eq(index, band)["w"]
@@ -1030,6 +1042,7 @@ class FakeFL:
         if self.playing and self.tick_step:
             self.ticks = (self.ticks + self.tick_step) % self.loop_ticks
         self.master_fader_shown = None
+        self.master_eq_shown.clear()
         self.preset_shown.clear()
         due, self.preset_due = self.preset_due, []
         for key in due:
