@@ -393,6 +393,23 @@ def test_a_mute_fl_lost_is_written_again(fl, monkeypatch):
     script.OnIdle()
     assert fl.call({"o": "undo", "a": "to"})["restored"] == 0 and fake.tracks[3]["mute"] == 0
 
+    # a mute sent as a plain call (hearing tracks one at a time does) lands the same way
+    fl.call({"o": "call", "c": [["mixer.muteTrack", 4, 1]]})
+    now[0] += 0.03
+    fl.call({"o": "call", "c": [["mixer.muteTrack", 4, 0]]})
+    fl_cycle()
+    assert fake.tracks[4]["mute"] == 1
+    now[0] += 0.2
+    script.OnIdle()
+    fl_cycle()
+    assert fake.tracks[4]["mute"] == 0
+
+    # a mute still waiting does not follow the user into the next project
+    fl.call({"o": "set", "k": "mixer", "i": 5, "p": {"mute": 1}})
+    assert 5 in script._mutes
+    script.OnProjectLoad(script._PL_OK)
+    assert script._mutes == {}
+
 
 def test_rollback_restores_the_step_grid(fl):
     fl.fake.enable_history()

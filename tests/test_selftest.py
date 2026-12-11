@@ -175,6 +175,22 @@ def test_late_reads_check_the_master_level_and_a_quick_mute(fl, home, monkeypatc
     assert fl.fake.tracks[0]["vol"] == 0.8  # set back
 
 
+def test_late_reads_put_the_mute_back_when_a_request_fails(fl, home, monkeypatch):
+    monkeypatch.setattr(selftest.time, "sleep", lambda _: None)
+    mutes = []
+
+    def flaky(req):
+        if req["o"] == "set" and "mute" in req.get("p", {}):
+            mutes.append(req["p"]["mute"])
+            if len(mutes) == 2:
+                raise FLError("FL did not answer")
+        return fl.call(req)
+
+    check = by_name(selftest.run(flaky))["late reads"]
+    assert check["status"] == "fail" and "FL did not answer" in check["detail"]
+    assert mutes == [1, 0, 0] and fl.fake.tracks[10]["mute"] == 0
+
+
 def test_the_report_reads_as_text_and_is_saved_as_json(fl, home):
     report = selftest.run(fl.call)
     text = selftest.render_text(report)
