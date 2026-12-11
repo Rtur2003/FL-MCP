@@ -269,6 +269,9 @@ def _db(value: float) -> float:
     return 20.0 * math.log10(max(value, 1e-6))
 
 
+# a trigger whose loudest reading is under this (dBFS) may never have reached the compressor
+QUIET_DB = -30.0
+
 # the limiter's release and the meter's fall from the keyed pass would read as a duck
 SETTLE_S = 0.3
 
@@ -379,11 +382,17 @@ def depth(
         out["max_db"] = round(max(loud), 1)
         if quiet:
             out["between_db"] = round(statistics.median(quiet), 1)
+        out["source_db"] = round(_db(top), 1)
         if out["depth_db"] < 1.0:
             note = (
                 f"track {target} does not duck with track {source}: set the input with fl_mix "
                 "action=sidechain, then lower Comp threshold or raise Comp ratio with fl_param"
             )
+            if out["source_db"] < QUIET_DB:
+                note += (
+                    f"; track {source} only reached {out['source_db']} dBFS in these bars, "
+                    "which may be under the threshold: measure from a bar where it is loud"
+                )
         else:
             note = (
                 f"track {target} is {out['depth_db']} dB lower while track {source} is loud "

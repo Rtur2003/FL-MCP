@@ -271,6 +271,14 @@ def test_a_duck_that_is_not_there_is_said_so(duck, monkeypatch):
     monkeypatch.setattr(duck.script.mixer, "getRouteToLevel", strict)
     out = measure(duck, 1, 5)
     assert out["duck"]["depth_db"] == 0.0 and "does not duck with track 1" in out["note"]
+    assert out["duck"]["source_db"] == -1.9 and "only reached" not in out["note"]
+
+    playing_loop(duck.fake, dip=1.0, kick=0.02)  # a trigger too quiet to key anything
+    out = measure(duck, 1, 5)
+    assert out["duck"]["depth_db"] == 0.0 and out["duck"]["source_db"] == pytest.approx(
+        -34, abs=0.1
+    )
+    assert "track 1 only reached" in out["note"] and "a bar where it is loud" in out["note"]
 
     duck.fake.mixer_setRouteTo(1, 5, True, True)
     duck.fake.mixer_setRouteToLevel(1, 5, 0.4)
