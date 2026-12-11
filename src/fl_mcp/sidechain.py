@@ -113,6 +113,7 @@ def _values(call: Call, ref: dict[str, Any]) -> list[float]:
     got = call(
         {
             "o": "call",
+            "x": 1,  # as FL holds them: they are written back after the preset
             "c": [["plugins.getParamValue", p, track, slot, False] for p in range(PARAMS)],
         }
     )
@@ -161,7 +162,7 @@ def _put_back(
     """Write back the parameters the preset replaced. True when all of them read as before."""
     for _ in range(3):
         now = _values(call, ref)
-        moved = [{"p": p, "v": v} for p, v in enumerate(before) if v != now[p]]
+        moved = [{"p": p, "v": v} for p, v in enumerate(before) if abs(v - now[p]) > 1e-6]
         if not moved:
             return True
         call({**ref, "a": "many", "set": moved})

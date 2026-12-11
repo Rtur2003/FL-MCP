@@ -277,6 +277,11 @@ def test_call_runs_allowlisted_api_with_constants(fl):
     )
     assert r == ["Drums", 3, 0] and fl.fake.metro
 
+    # a reading is rounded to four places; "x" asks for the value as FL holds it
+    fl.fake.tracks[3]["vol"] = 0.123456789
+    read = {"o": "call", "c": [["mixer.getTrackVolume", 3]]}
+    assert fl.call(read) == [0.1235] and fl.call({**read, "x": 1}) == [0.123456789]
+
 
 def test_call_enforces_the_allowlist(fl):
     for name in ("device.midiOutMsg", "os.system", "mixer._x", "mixer", "midi.FPT_Play", "..x"):
