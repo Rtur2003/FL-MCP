@@ -1,5 +1,6 @@
 """Plan delivery: live into a running FL Studio, or as a MIDI file. Also plan storage."""
 
+import contextlib
 import json
 import os
 import re
@@ -56,7 +57,8 @@ def save_plan(plan: Plan) -> Path:
     others = [p for p in folder.glob("*.json") if p != path]
     newest = max((p.stat().st_mtime_ns for p in others), default=0)
     if path.stat().st_mtime_ns <= newest:  # two saves within one tick of the clock
-        os.utime(path, ns=(newest + 1_000_000, newest + 1_000_000))
+        with contextlib.suppress(OSError):  # the plan is saved either way
+            os.utime(path, ns=(newest + 1_000_000, newest + 1_000_000))
     for old in sorted(others, key=lambda p: p.stat().st_mtime_ns)[:-29]:
         old.unlink(missing_ok=True)
         old.with_suffix(".live").unlink(missing_ok=True)
