@@ -487,6 +487,7 @@ def _project_loaded():
     """Another project is open: nothing recorded about the last one applies to it."""
     _journal["rows"] = []
     _journal["seen"] = None
+    _mutes.clear()  # a mute still waiting belongs to the project that was closed
     _feed["e"] += 1
     _feed["at"] = {"project": _feed["e"]}
     _feed["tempo"] = _tempo()
@@ -1241,7 +1242,6 @@ def _op_set(r):
         if i == 0:  # the master reads these back a tick late: answer what was written
             for name, col in (("volume", "vol"), ("pan", "pan"), ("stereo", "stereo")):
                 if props.get(name) is not None:
-                    _late[("mixer", 0, name)] = float(props[name])
                     out[col] = _r(float(props[name]))
     return out
 
@@ -2711,7 +2711,13 @@ def _op_call(r):
         if mod not in _MODS or not fn or fn.startswith("_"):
             raise ValueError("call %d: %s is not allowed" % (n, name))
         try:
-            out.append(_plain(getattr(_MODS[mod], fn)(*[_arg(a) for a in c[1:]])))
+            args = [_arg(a) for a in c[1:]]
+            if name == "mixer.muteTrack" and args:
+                if len(args) == 2 and args[1] in (0, 1):
+                    out.append(_plain(_mute_track(args[0], args[1])))  # so that it lands
+                    continue
+                _mutes.pop(args[0], None)  # a toggle: what was written before no longer holds
+            out.append(_plain(getattr(_MODS[mod], fn)(*args)))
             if name == "general.saveUndo":
                 _journal["saves"] += 1
         except Exception as exc:

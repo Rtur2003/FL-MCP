@@ -249,8 +249,14 @@ class Run:
                     "fl-mcp install)"
                 )
             parts.append(f"master {db:.1f} -> {now:.1f} -> {db:.1f} dB")
-        self.call({"o": "set", "k": "mixer", "i": index, "p": {"mute": 1 - muted}})
-        self.call({"o": "set", "k": "mixer", "i": index, "p": {"mute": muted}})
+        back = {"o": "set", "k": "mixer", "i": index, "p": {"mute": muted}}
+        try:
+            self.call({"o": "set", "k": "mixer", "i": index, "p": {"mute": 1 - muted}})
+            self.call(back)
+        except Exception:
+            time.sleep(0.2)
+            self.call(back)  # the track must not stay flipped because a request failed
+            raise
         time.sleep(0.4)  # past the time FL takes to show a mute, and the script's second write
         now = int(bool(self.call(read)[2]))
         if now != muted:
