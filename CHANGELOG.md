@@ -61,6 +61,8 @@ All notable changes to FL-MCP are documented here. The format follows
 ### Known limits
 - Sidechain in one call is for Fruity Limiter only; the sidechain input of another compressor is still chosen in its own window. FL numbers a track's sidechain inputs by source track, lowest first, so a route added or removed afterwards can move the number to another track: repeat the call after changing what is routed into the track.
 - A capture from the output device is not a render: anything else that plays is in it, and its level follows the system's volume for FL Studio.
+- A mixer track's peak is read from FL's meter, which shows a short hit (snare, clap, hat) 1 to 3 dB under its true peak. The master and a sustained sound read to a tenth of a dB.
+- FL's meter scale, fader law and mixer EQ laws were measured on FL Studio 25.2.5 (Windows). A build that changes one of them will read or set levels off by the difference until it is measured again; `docs/FL_STUDIO_NOTES.md` has the method.
 
 ## [0.5.0] - 2026-12-10
 
