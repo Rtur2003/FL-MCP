@@ -139,11 +139,12 @@ def fix_mix(
     plan_id: str | None = None,
     style: str | None = None,
 ) -> dict[str, Any]:
-    """One-call cleanup: pan spread by role, mud cuts on the mixer EQ and clip protection.
+    """One-call cleanup: pan spread by role, mud cuts on the mixer EQ, names and clip protection.
 
     It writes only where nothing was set: a track somebody panned keeps its place (kick, bass and
-    snare go back to the centre), and an EQ band that already holds a move keeps it. A second
-    call therefore changes nothing."""
+    snare go back to the centre), an EQ band that already holds a move keeps it, and only an
+    insert still called "Insert N" is named, after the one channel it carries. A second call
+    therefore changes nothing."""
     from fl_mcp import chain, plugins_kb
     from fl_mcp.produce import detect_roles, mapping_for, rows, send
 
@@ -184,6 +185,7 @@ def fix_mix(
         "panned": [],
         "eq": [],
         "kept": [],
+        "named": [],
         "attenuated": [],
         "warnings": [],
     }
@@ -238,6 +240,16 @@ def fix_mix(
             done.append(text)
         if done:
             summary["eq"].append([track, role, ", ".join(done)])
+
+    feeds: dict[int, list[str]] = {}
+    for c in chans:
+        if c[2] != "automation" and int(c[7]) >= 1:
+            feeds.setdefault(int(c[7]), []).append(str(c[1]).strip())
+    for track, parts in sorted(feeds.items()):
+        if names.get(track) == f"Insert {track}" and len(parts) == 1 and parts[0]:
+            ops.append({"o": "set", "k": "mixer", "i": track, "p": {"name": parts[0]}})
+            summary["named"].append([track, parts[0]])
+            names[track] = parts[0]
 
     # Quick clip safety check if audio is playing
     used = [r[0] for r in mixer if r[0] > 0]
