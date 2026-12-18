@@ -273,7 +273,19 @@ def test_setup_installs_checks_and_shows_what_is_left(monkeypatch, fl_home, tmp_
     assert info.value.code == 1
     assert "[ok] scripts" in out and "[!!] midi port" in out and "[ok] desktop" in out
     assert "Options > MIDI Settings" in out and "mcpServers" in out and "No answer" in out
+    assert "--from" not in out  # the command that is installed, not a package to look up
     assert (tmp_path / "data" / "desktop.on").is_file()
+
+
+def test_config_registers_the_command_that_is_installed(capsys):
+    """fl-mcp is not on the package index: a lookup by name there finds nothing."""
+    with pytest.raises(SystemExit) as done:
+        cli.main(["config", "cursor"])
+    out = capsys.readouterr().out
+    assert done.value.code == 0 and "fl-studio" in out and "--from" not in out
+    with pytest.raises(SystemExit):
+        cli.main(["config", "cursor", "--source", "git"])
+    assert "fl-mcp[audio] @ git+https://github.com/Rtur2003/FL-MCP" in capsys.readouterr().out
 
 
 def test_setup_without_fl_data_says_so(monkeypatch, tmp_path, capsys):

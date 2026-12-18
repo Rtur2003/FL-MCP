@@ -632,7 +632,7 @@ def main(argv: list[str] | None = None) -> None:
         "config", help="print or write the config that registers this server with a client"
     )
     conf.add_argument("client", nargs="?", choices=[*sorted(clients_names()), "all"])
-    conf.add_argument("--source", choices=clients_sources(), default="pypi")
+    conf.add_argument("--source", choices=clients_sources(), default="auto")
     conf.add_argument("--no-audio", action="store_true", help="leave out the audio extra")
     conf.add_argument(
         "--write", action="store_true", help="write the registration directly to the client config"
@@ -656,7 +656,7 @@ def main(argv: list[str] | None = None) -> None:
     setup.add_argument(
         "--client", choices=[*sorted(clients_names()), "all"], default="claude-desktop"
     )
-    setup.add_argument("--source", choices=clients_sources(), default="pypi")
+    setup.add_argument("--source", choices=clients_sources(), default="auto")
     setup.add_argument("--no-audio", action="store_true", help="leave out the audio extra")
     setup.add_argument(
         "--transport", choices=["stdio", "http"], default="stdio", help="client transport mode"
