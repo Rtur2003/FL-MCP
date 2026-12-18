@@ -5,6 +5,12 @@ All notable changes to FL-MCP are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- **`fl-mcp config` and `fl-mcp setup` register a command that starts**: both defaulted to `--source pypi`, which asks uv for `fl-mcp` from the package index, where it is not published, so the client could not start the server. They now default to `--source auto` (the `fl-mcp` command that is installed), as `fl-mcp onboard` and the Studio already did. The README's example for Claude Code uses the git address.
+
+### Changed
+- **The support link is where people meet the project**: the top of the README, `fl-mcp --help`, the end of `fl-mcp install` and of a `fl-mcp setup` that reaches FL Studio, the Studio's status bar and the release notes. FL-MCP stays free and MIT licensed.
+
 ## [0.6.0] - 2026-12-11
 
 ### Added

@@ -4,6 +4,8 @@ MCP server for **FL Studio**. Any MCP client that can start a local server (Clau
 
 ![FL-MCP writes a drum pattern, names and colours mixer tracks, plays, then rolls everything back in FL Studio 2025](docs/assets/fl-mcp-rollback-demo.gif)
 
+> **Free, and built by one person.** FL-MCP is MIT licensed and every release is checked against a running FL Studio. If it saves you time, [sponsor the work](https://github.com/sponsors/Rtur2003), one time or monthly.
+
 - **Local.** The server runs on your machine and talks to FL Studio through a virtual MIDI port. No cloud is involved in controlling FL.
 - **14 tools, about 4k tokens** for the whole list (a test holds the line). Flat schemas (no `$ref`/`anyOf`/`title`) and plain JSON results, so small and strict models can use them. An opt-in 15th tool, `fl_desk`, adds screen and keyboard control.
 - **Beyond the API.** Where FL's scripting API stops (load a plugin, write notes, export audio, create channels), a ladder of other routes takes over: FL's own UI driven from inside FL, generated `.flp` projects, FL's command-line render, and the desktop. See `docs/CAPABILITIES.md`.
@@ -58,7 +60,7 @@ fl-mcp setup --write
 **5. Add to your client:** `fl-mcp config <client|all> [--write]` prints or writes the config for `claude-desktop`, `claude-code`, `cursor`, `vscode`, `windsurf`, `gemini`, `antigravity`, `codex`, `cline`, `roo-code`, `zed`, and `opencode` (`--source auto|pypi|git|local`, `--transport http|stdio`). Or use `fl-mcp onboard` to auto-configure scripts, virtual MIDI, FL F10 bindings, daemon, and detected clients together. For example:
 
 ```bash
-claude mcp add fl-studio -- uvx --from "fl-mcp[audio]" fl-mcp
+claude mcp add fl-studio -- uvx --from "fl-mcp[audio] @ git+https://github.com/Rtur2003/FL-MCP" fl-mcp
 ```
 
 Claude Desktop can instead install the `.mcpb` extension (`python packaging/build_mcpb.py` builds it); full release bundles (wheel, sdist, `.mcpb`, Claude Code plugin zip, standalone FL scripts bundle, `SHA256SUMS.txt`) are built via `python packaging/build_release.py` or automatically when a `v*` tag is pushed.

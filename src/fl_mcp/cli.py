@@ -20,6 +20,12 @@ def _disk_script_version(path: Path) -> int | None:
         return None
 
 
+SUPPORT = (
+    "FL-MCP is free and MIT licensed. If it saves you time, support the work: "
+    "https://github.com/sponsors/Rtur2003"
+)
+
+
 def _doctor() -> int:
     from fl_mcp.bridge import SCRIPT_VERSION, Bridge, FLError, match_port
     from fl_mcp.install import diagnose_fl_midi, find_loopmidi, targets
@@ -449,6 +455,7 @@ def _setup(args: argparse.Namespace) -> int:
     try:
         Bridge().call({"o": "ping"})
         print("FL Studio answers. Run `fl-mcp selftest` to check every feature.")
+        print(SUPPORT)
         return 0
     except FLError as exc:
         print(
@@ -579,7 +586,9 @@ def clients_sources() -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(prog="fl-mcp", description="MCP server for FL Studio.")
+    parser = argparse.ArgumentParser(
+        prog="fl-mcp", description="MCP server for FL Studio.", epilog=SUPPORT
+    )
     parser.add_argument("--version", action="version", version=f"fl-mcp {__version__}")
     sub = parser.add_subparsers(dest="cmd")
     serve_p = sub.add_parser("serve", help="run the MCP server (stdio default, or http/sse)")
@@ -623,7 +632,7 @@ def main(argv: list[str] | None = None) -> None:
         "config", help="print or write the config that registers this server with a client"
     )
     conf.add_argument("client", nargs="?", choices=[*sorted(clients_names()), "all"])
-    conf.add_argument("--source", choices=clients_sources(), default="pypi")
+    conf.add_argument("--source", choices=clients_sources(), default="auto")
     conf.add_argument("--no-audio", action="store_true", help="leave out the audio extra")
     conf.add_argument(
         "--write", action="store_true", help="write the registration directly to the client config"
@@ -647,7 +656,7 @@ def main(argv: list[str] | None = None) -> None:
     setup.add_argument(
         "--client", choices=[*sorted(clients_names()), "all"], default="claude-desktop"
     )
-    setup.add_argument("--source", choices=clients_sources(), default="pypi")
+    setup.add_argument("--source", choices=clients_sources(), default="auto")
     setup.add_argument("--no-audio", action="store_true", help="leave out the audio extra")
     setup.add_argument(
         "--transport", choices=["stdio", "http"], default="stdio", help="client transport mode"
@@ -849,6 +858,7 @@ def main(argv: list[str] | None = None) -> None:
         for path in install(args.fl_dir, args.notes_dir):
             print(f"installed {path}")
         print("Restart FL Studio (or reload the script), then see README step 3.")
+        print(SUPPORT)
     elif args.cmd == "doctor":
         raise SystemExit(_doctor())
     elif args.cmd == "selftest":
