@@ -5,6 +5,9 @@ All notable changes to FL-MCP are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- **The support link is where people meet the project**: the top of the README, `fl-mcp --help`, the end of `fl-mcp install` and of a `fl-mcp setup` that reaches FL Studio, the Studio's status bar and the release notes. FL-MCP stays free and MIT licensed.
+
 ## [0.6.0] - 2026-12-11
 
 ### Added

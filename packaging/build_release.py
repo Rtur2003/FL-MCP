@@ -366,6 +366,10 @@ def extract_release_notes(version: str = __version__) -> str:
         f"- `fl-studio-claude-plugin-{version}.zip`: Claude Code plugin & marketplace\n"
         f"- `fl-mcp-fl-scripts-{version}.zip`: Standalone FL scripts & installer\n"
         "- `SHA256SUMS.txt`: SHA-256 verification checksums\n"
+        "\n## Support\n\n"
+        "FL-MCP is free and MIT licensed, and every release is checked against a running "
+        "FL Studio. If it saves you time, [sponsor the work]"
+        "(https://github.com/sponsors/Rtur2003), one time or monthly.\n"
     )
     return header
 

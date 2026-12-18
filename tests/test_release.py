@@ -38,6 +38,7 @@ def test_build_release_creates_valid_bundles_and_checksums(tmp_path):
     assert {mcpb.name, plugin_zip.name, scripts_zip.name, notes.name, checksums.name}.issubset(
         names
     )
+    assert "https://github.com/sponsors/Rtur2003" in notes.read_text(encoding="utf-8")
 
     with zipfile.ZipFile(mcpb) as zf:
         znames = set(zf.namelist())
