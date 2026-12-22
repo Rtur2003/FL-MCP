@@ -37,7 +37,7 @@ The scripting API is the main door. Because it is limited, there are more (the *
 
 ## The controller script
 
-`src/fl_mcp/fl/device_FLMCP.py` runs inside FL on FL's embedded Python, so it avoids newer syntax. It understands 22 operations (`SCRIPT_VERSION = 10`): `ping status list set tr steps param roll call gain eq peaks markers note grid batch ui probe diag summary clip link`. Dynamic insert/slot bounds query `mixer.getTrackCount()` (supporting up to 500 inserts) and 10–25 FX slots per track.
+`src/fl_mcp/fl/device_FLMCP.py` runs inside FL on FL's embedded Python, so it avoids newer syntax. It understands 22 operations (`SCRIPT_VERSION = 11`): `ping status list set tr steps param roll call gain eq peaks markers note grid batch ui probe diag summary clip link`. Dynamic insert/slot bounds query `mixer.getTrackCount()` (supporting up to 500 inserts) and 10–25 FX slots per track.
 
 - **Allowlist.** `call` reaches the allowlisted FL API modules `transport mixer channels patterns playlist plugins ui general arrangement` (`link` exposes curated `device.{findEventID,linkToLastTweaked,getLinkedParamName,forwardMIDICC}` and `plugins.getPadInfo`); arguments named like `midi.NAME` resolve to constants. There is no `exec`, `eval`, file or network access.
 - **Rounding.** Floats in an answer are rounded to four places to keep frames short. A `call` with `"x": 1` returns them to nine, for a caller that will write a value back: FL holds a fader in steps of 1/16000 and a plugin parameter finer than four places, so a rounded reading written back is not a restore. Rollback does not depend on this: the journal lives in the script and keeps exact values.

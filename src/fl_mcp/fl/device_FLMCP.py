@@ -45,7 +45,7 @@ import plugins
 import transport
 import ui
 
-VERSION = 10
+VERSION = 11
 PROTO = 1
 
 _REC_PLUG_MUTE = getattr(midi, "REC_Plug_Mute", 536878848)
