@@ -62,6 +62,7 @@ UNITS = {
     "bpm": ("bpm", 1.0),
 }
 _UNIT_KEYS = sorted(UNITS, key=len, reverse=True)
+_INFINITE = re.compile(r"(?<![a-z])inf(?![a-z])|infinity|\u221e")
 _FIRST_NUMBER = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)")
 
 
@@ -71,7 +72,7 @@ def parse_value(text: str) -> tuple[float, str] | None:
     if not s:
         return None
     low = s.lower()
-    if "inf" in low or "\u221e" in s:
+    if _INFINITE.search(low):
         return (-120.0 if "-" in low else 120.0), "db"
     found = _FIRST_NUMBER.search(s)
     if found is None:

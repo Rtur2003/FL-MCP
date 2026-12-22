@@ -45,7 +45,7 @@ import plugins
 import transport
 import ui
 
-VERSION = 9
+VERSION = 10
 PROTO = 1
 
 _REC_PLUG_MUTE = getattr(midi, "REC_Plug_Mute", 536878848)
@@ -330,7 +330,7 @@ def _idx(v, lo, hi, what):
 
 def _num(v, lo, hi, what):
     v = float(v)
-    if v < lo or v > hi:
+    if not lo <= v <= hi:  # also when it is not a number at all (NaN)
         raise ValueError("%s %s out of range %s..%s" % (what, v, lo, hi))
     return v
 
@@ -665,6 +665,8 @@ def _value_now(item):
         return _read_steps(i, name, was)
     if k == "eq":
         return _try(_EQ_READ[name[0]], i, int(name[1]))
+    if k == "tempo":
+        return _tempo()
     return _try(_GETTERS[k][name], i)
 
 
@@ -735,6 +737,11 @@ def _put_value(k, i, name, val):
         if _try(_EQ_READ[name[0]], i, int(name[1])) == val:
             return 0
         _try(_EQ_WRITE[name[0]], i, int(name[1]), val)
+        return 1
+    if k == "tempo":
+        if _tempo() == val:
+            return 0
+        _set_tempo(val)
         return 1
     if _try(_GETTERS[k][name], i) == val:
         return 0
@@ -1159,6 +1166,15 @@ _SETTERS = {
     },
 }
 
+# what a set can refuse, tried on every value before the first one is written
+_CHECKS = {
+    "color": _col,
+    "volume": lambda v: _num(v, 0, 1, "volume"),
+    "pan": lambda v: _num(v, -1, 1, "pan"),
+    "stereo": lambda v: _num(v, -1, 1, "stereo"),
+    "fx": lambda v: _idx(v, 0, _insert_max(), "fx"),
+}
+
 _DEFAULT_NAME = {"mixer": "Insert %d", "pattern": "Pattern %d", "playlist": "Track %d"}
 
 # what a set overwrites and FL's own undo does not bring back
@@ -1229,6 +1245,9 @@ def _op_set(r):
         raise ValueError(
             "not settable on %s: %s (allowed: %s)" % (k, ", ".join(bad), ", ".join(sorted(spec)))
         )
+    for name in props:
+        if name in _CHECKS:
+            _CHECKS[name](props[name])
     _save_undo("FL MCP: set %s %d" % (k, i))
     _keep_old(k, i, props)
     _route(i, send, level)
@@ -1301,6 +1320,14 @@ def _op_status(r):
     return d
 
 
+def _set_tempo(bpm):
+    fn = getattr(mixer, "setCurrentTempo", None)
+    if fn is None or _try(fn, float(bpm)) is None:
+        general.processRECEvent(
+            midi.REC_Tempo, int(round(bpm * 1000)), midi.REC_Control | midi.REC_UpdateControl
+        )
+
+
 def _op_tr(r):
     a, v = r.get("a"), r.get("v")
     if a == "play":
@@ -1326,13 +1353,10 @@ def _op_tr(r):
             transport.globalTransport(midi.FPT_Metronome, 1)
     elif a == "tempo":
         bpm = _num(v, 10, 522, "tempo")
-        fn = getattr(mixer, "setCurrentTempo", None)
-        if fn is not None and _try(fn, float(bpm)) is not None:
-            pass
-        else:
-            general.processRECEvent(
-                midi.REC_Tempo, int(round(bpm * 1000)), midi.REC_Control | midi.REC_UpdateControl
-            )
+        was = _tempo()
+        if was:
+            _journal["old"].append(["tempo", 0, "bpm", was])  # FL's undo does not keep it
+        _set_tempo(bpm)
     elif a == "position":
         bar = _num(v, 1, 100000, "bar")
         transport.setSongPos(int(round((bar - 1) * general.getRecPPB())), midi.SONGLENGTH_ABSTICKS)
@@ -1361,13 +1385,12 @@ def _op_steps(r):
     pat = patterns.patternNumber()
     n = _idx(r.get("n") or 16, 1, 256, "length")
     touched = list(r.get("off") or ()) + list(r.get("on") or ())
+    lit = [s for s in range(512) if channels.getGridBit(c, s, True)] if r.get("clear") else []
     if touched or r.get("clear"):  # a read leaves FL's undo history alone
         _save_undo("FL MCP: steps ch %d" % c)
-        _keep_steps(c, (list(range(n)) if r.get("clear") else []) + touched)
-    if r.get("clear"):
-        for s in range(n):
-            if channels.getGridBit(c, s, True):
-                channels.setGridBit(c, s, False, True)
+        _keep_steps(c, lit + touched)
+    for s in lit:
+        channels.setGridBit(c, s, False, True)
     for s in r.get("off") or ():
         channels.setGridBit(c, _idx(s, 0, 511, "step"), False, True)
     vel, pit = r.get("vel"), r.get("pit")
@@ -1438,13 +1461,20 @@ def _scan_number(s):
     return None
 
 
+def _infinite(low):
+    """Whether a value text says infinity ('-inf dB'), and not 'Info' or 'Infinite'."""
+    i = low.find("inf")
+    alone = i >= 0 and not low[max(0, i - 1) : i].isalpha() and not low[i + 3 : i + 4].isalpha()
+    return alone or "infinity" in low or "\u221e" in low
+
+
 def _parse_text(text):
     """A plugin's value text as (number, unit): '2.5 kHz' -> (2500.0, 'hz')."""
     s = str(text).strip()
     if not s:
         return None
     low = s.lower()
-    if "inf" in low or "\u221e" in s:
+    if _infinite(low):
         return (-120.0 if "-" in low else 120.0), "db"
     got = _scan_number(s)
     if got is None:

@@ -44,9 +44,11 @@ def test_the_host_and_the_script_read_value_text_the_same_way(fl):
     texts = [
         "-6.0 dB", "+3.5dB", "2.50 kHz", "440 Hz", "120 ms", "0.50 s", ".5 s", "35%", "4.0:1",
         "L 50%", "R 30%", "-inf dB", "12 st", "0.50", "Off", "", "1.5 oct", "-0.5", "x2", "120 BPM",
+        "Info", "Infinite", "+Infinity", "\u221e", "Reinforced 3", "Gain -INF",
     ]  # fmt: skip
     for text in texts:
         assert units.parse_value(text) == fl.script._parse_text(text), text
+    assert units.parse_value("Infinite") is None and units.parse_value("-inf dB") == (-120.0, "db")
 
 
 def test_instruments_are_recognised_by_name():

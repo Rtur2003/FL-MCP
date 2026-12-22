@@ -309,6 +309,21 @@ def test_midi_export_and_chapters(tmp_path):
     assert set(files) == {"Pno I", "FULL_SUITE"}
     assert Path(files["Pno I"]).name == "Pno_I.mid"
 
+    note = [[0, 1, 60, 80]]
+    same = deliver.export_channel_midis(
+        {"Lead/1": note, "Lead_1": note, "lead 1": note, "FULL_SUITE": note}, tmp_path / "same"
+    )
+    assert [Path(p).name for p in same.values()] == [
+        "Lead_1.mid", "Lead_1_2.mid", "lead_1_3.mid", "FULL_SUITE_2.mid", "FULL_SUITE.mid",
+    ]  # fmt: skip
+    for bad in ({"bpm": 0}, {"bpm": float("nan")}):
+        with pytest.raises(ValueError, match="bpm must be above 0"):
+            deliver.write_midi(note, tmp_path / "x.mid", **bad)
+    with pytest.raises(ValueError, match="not an event"):
+        deliver.write_midi([[float("nan"), 1, 60, 80]], tmp_path / "x.mid")
+    with pytest.raises(ValueError, match="time in seconds"):
+        deliver.youtube_chapters([[float("nan"), "A"], [30, "B"], [60, "C"]], 100)
+
     ch = deliver.youtube_chapters([[0, "A"], [30, "B"], [35, "Tiny"], [90, "C"]], 200)
     assert ch["text"] == "00:00 A\n00:35 Tiny\n01:30 C" and ch["valid"] is True
     assert any("merged into 'A'" in note for note in ch["issues"])

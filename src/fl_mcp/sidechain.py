@@ -213,22 +213,25 @@ def key(
         )
     ref = {"o": "param", "t": "mixer", "i": target, "s": slot}
     feeds, route, moved = _feeds(call, ref), "kept", []
+    n = sorted({*feeds, source}).index(source) + 1 if source else 0
+    ensure_preset(n, where)  # first: when the file cannot be written, nothing has changed yet
     if source and source not in feeds:
         moved = [t for t in feeds if t > source]
         _route(call, source, target, True)
         feeds, route = _feeds(call, ref), "made at level 0"
         if source not in feeds:
             raise ValueError(f"FL Studio did not route track {source} to track {target}")
-    n = feeds.index(source) + 1 if source else 0
-    ensure_preset(n, where)
-    before = _values(call, ref)
-    if abs(before[_MARK] - mark(n)) < 4e-5:
-        # the mark must not read as arrived before the preset has: move it off first
-        call({**ref, "a": "many", "set": [{"p": _MARK, "v": _BANK[_MARK] / 10000}]})
+        n = feeds.index(source) + 1
+    before: list[float] = []
     try:
+        before = _values(call, ref)
+        if abs(before[_MARK] - mark(n)) < 4e-5:
+            # the mark must not read as arrived before the preset has: move it off first
+            call({**ref, "a": "many", "set": [{"p": _MARK, "v": _BANK[_MARK] / 10000}]})
         _load(call, ref, n, sleep)
     except Exception:
-        _put_back(call, ref, before, sleep)
+        if before:
+            _put_back(call, ref, before, sleep)
         if route != "kept":
             _route(call, source, target, False)
         raise

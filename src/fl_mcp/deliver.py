@@ -6,6 +6,7 @@ Ported from the D:\\FL `senses_deliver.py` delivery packager so any score JSON (
 
 from __future__ import annotations
 
+import math
 import shutil
 import subprocess
 from collections.abc import Mapping, Sequence
@@ -20,6 +21,8 @@ _MIN_CHAPTERS = 3
 
 def write_midi(events: Sequence[Sequence[Any]], out_mid: str | Path, *, bpm: float = 120.0) -> Path:
     """Write `[start_sec, dur_sec, pitch, vel]` events as a single-track Standard MIDI File."""
+    if not (math.isfinite(bpm) and bpm > 0):
+        raise ValueError(f"bpm must be above 0, not {bpm}")
     tpb = 480
     ticks_per_sec = tpb * bpm / 60.0
     mid = mido.MidiFile(ticks_per_beat=tpb)
@@ -29,6 +32,8 @@ def write_midi(events: Sequence[Sequence[Any]], out_mid: str | Path, *, bpm: flo
     msgs: list[tuple[int, int, mido.Message]] = []
     for row in events:
         t, d, p, v = row[:4]
+        if not all(math.isfinite(float(x)) for x in (t, d, p, v)):
+            raise ValueError(f"not an event of start, length, pitch and velocity: {row!r}")
         t0 = max(0, round(float(t) * ticks_per_sec))
         t1 = max(t0 + 20, round((float(t) + float(d)) * ticks_per_sec))
         note = max(0, min(127, int(p)))
@@ -55,20 +60,30 @@ def export_channel_midis(
     combined: str | None = "FULL_SUITE",
     bpm: float = 120.0,
 ) -> dict[str, str]:
-    """One `.mid` per non-empty channel plus an optional combined file; returns name -> path."""
+    """One `.mid` per non-empty channel plus an optional combined file; returns name -> path.
+
+    Channels whose names make the same file name get a number: Lead_1.mid, Lead_1_2.mid."""
     folder = Path(out_dir).expanduser()
     skipped = {s.lower() for s in skip}
     written: dict[str, str] = {}
     everything: list[Sequence[Any]] = []
+    taken = {combined.lower()} if combined else set()
     for name, events in channels.items():
         if not events or name.lower() in skipped:
             continue
         safe = "".join(ch if ch.isalnum() or ch in "-_." else "_" for ch in name) or "channel"
-        written[name] = str(write_midi(events, folder / f"{safe}.mid", bpm=bpm))
+        stem, n = safe, 1
+        while stem.lower() in taken:
+            n += 1
+            stem = f"{safe}_{n}"
+        taken.add(stem.lower())
+        written[name] = str(write_midi(events, folder / f"{stem}.mid", bpm=bpm))
         everything.extend(events)
     if combined and everything:
         everything.sort(key=lambda r: (float(r[0]), int(r[2])))
-        written[combined] = str(write_midi(everything, folder / f"{combined}.mid", bpm=bpm))
+        written[combined if combined not in written else f"{combined} (all channels)"] = str(
+            write_midi(everything, folder / f"{combined}.mid", bpm=bpm)
+        )
     return written
 
 
@@ -87,6 +102,8 @@ def youtube_chapters(
     The first chapter is forced to 00:00, chapters shorter than 10 s merge into the previous
     one, and at least three chapters are needed (otherwise `valid` is false with `issues`).
     """
+    if not all(math.isfinite(float(t)) for t, _ in sections):
+        raise ValueError("a section starts at a time in seconds")
     ordered = sorted((max(0.0, float(t)), str(name)) for t, name in sections)
     issues: list[str] = []
     if not ordered:

@@ -16,6 +16,11 @@ All notable changes to FL-MCP are documented here. The format follows
 - **`fl-mcp service stop` could end another program.** After a crash or a restart of the computer the service's process number can belong to something else; the service is now recognised by when it was started.
 - **A second `fl-mcp config --write` replaced the backup of the user's own file.** The first copy stays as `.bak`, later ones are `.bak2`, `.bak3`. A config with comments in it is left as it is, and the message shows the entry to add.
 - **`fl-mcp install` changed loopMIDI's settings and started it with Windows**, though it says that it only copies two scripts. It only copies now; `fl-mcp onboard` still sets the port up, and no longer closes a loopMIDI that has other ports open.
+- **Rollback takes a tempo change back**, and a set with one bad value writes none of them (controller script `v10`: run `fl-mcp install` and restart FL Studio once). `fl_steps clear` empties the whole pattern, not only its first 16 steps, and a value that is no number is refused instead of written.
+- **A note the piano roll script could not read emptied the roll** when the queue was to replace what is there. Every note is read before the first one is removed.
+- **A sidechain preset that could not be written left its new route behind** in the mixer. The file is written first now.
+- **`fl-mcp deliver` lost MIDI files when two channel names gave the same file name** (`Lead/1` and `Lead_1`); the second one gets a number.
+- **Value texts such as `Info` and `Infinite` were read as 120 dB.**
 - **`fl_set stereo` ran the wrong way.** FL's own scale for a mixer track's stereo separation has mono at 1 and the side signal doubled at -1, and the tool passed the number on as it was: `stereo=-1` on a bass, which makes it mono in a score, widened it. Now 1 is wide and -1 mono in both. `fl_call` still speaks FL's scale.
 - **The tests wrote into the user's `~/.fl-mcp` and could reach an open FL Studio.** On Windows most of them replaced the traffic log and some the Studio's snapshot, and several opened the real MIDI port. Every test now gets its own home folder and no MIDI ports.
 

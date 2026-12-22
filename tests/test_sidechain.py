@@ -164,6 +164,15 @@ def test_the_list_is_walked_when_fl_does_not_name_the_current_preset(duck, monke
     assert duck.fake.params[key][8][1] == 0.3
 
 
+def test_a_preset_that_cannot_be_written_changes_nothing(duck, tmp_path):
+    add_limiter(duck.fake)
+    blocked = tmp_path / "file"
+    blocked.write_text("not a folder")
+    with pytest.raises(OSError):
+        duck.key(1, 5, where=blocked)
+    assert 5 not in duck.fake.tracks[1]["routes"]
+
+
 def test_a_preset_fl_does_not_list_changes_nothing(duck):
     key = add_limiter(duck.fake, presets=("Default",))
     duck.fake.params[key][8][1] = 0.3
