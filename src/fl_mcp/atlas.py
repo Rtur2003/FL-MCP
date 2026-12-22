@@ -92,7 +92,6 @@ _FOLDER = {
 }
 _SAME = {
     "ambience": "ambient",
-    "autotune": "tune",
     "equalizer": "eq",
     "equaliser": "eq",
     "loudness": "loud",

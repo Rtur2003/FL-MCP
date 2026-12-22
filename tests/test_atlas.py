@@ -192,6 +192,14 @@ def test_the_job_that_is_asked_for_comes_before_a_word_in_the_name(base):
     assert "Frequency Shifter" not in names("eq")  # 'eq' is only inside its name
 
 
+def test_autotune_is_no_tuner(base):
+    for name in ("Newtone", "Pitcher", "Tuner"):
+        add(base, f"Effects/Fruity/{name}")
+    for asked in ("autotune", "Auto-Tune"):
+        assert names(asked) == ["Newtone", "Pitcher"]
+    assert names("tuner")[0] == "Tuner"
+
+
 def test_words_no_plugin_answers_are_named_as_they_were_asked(base):
     assert atlas.search("transparent mastering limiter")["no_plugin_for"] == ["transparent"]
     out = atlas.search("dynamic eq")
