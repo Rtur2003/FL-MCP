@@ -131,7 +131,7 @@ With `cut`, `plan_cuts()` turns each track's worst collision into one move on th
 
 ## Self-test and setup
 
-`fl-mcp selftest` runs `selftest.py` against the FL that is running: link and script version, status, every list, a small write and put-back of one mixer volume and the tempo, a rollback, the change feed (the writes of the checks before it must not come back as edits made by hand), a plugin parameter solved to its own displayed text and restored, presets, windows, the browser, draft mode, the playbooks, a third of a second recorded from the output device, and what the audio, render and desktop layers have. The result is a JSON report. `fl-mcp setup` installs the scripts, checks the MIDI port and prints the client text from `clients.py`.
+`fl-mcp selftest` runs `selftest.py` against the FL that is running: link and script version, status, every list, a small write and put-back of one mixer volume and the tempo, a rollback, the change feed (the writes of the checks before it must not come back as edits made by hand), the mixer's fader and EQ curves on an unused insert, the scale of the track meter while something plays, a plugin parameter solved to its own displayed text and restored, presets, windows, the browser, draft mode, the playbooks, a third of a second recorded from the output device, and what the audio, render and desktop layers have. The result is a JSON report. `fl-mcp setup` installs the scripts, checks the MIDI port and prints the client text from `clients.py`.
 
 ## Testing
 
