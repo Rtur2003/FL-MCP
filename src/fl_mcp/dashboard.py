@@ -831,6 +831,7 @@ def make_handler(bridge_factory: Any = Bridge) -> type[BaseHTTPRequestHandler]:
                 return {}
 
         def do_POST(self) -> None:
+            body = self._read_json_body()  # unread, it would reset the connection before the answer
             if self._refused():
                 return
             parsed = urlparse(self.path)
@@ -841,7 +842,7 @@ def make_handler(bridge_factory: Any = Bridge) -> type[BaseHTTPRequestHandler]:
                 port_num = int(getattr(self.server, "server_port", 8765))
                 self._send_json(
                     dispatch_action(
-                        self._read_json_body(),
+                        body,
                         bridge_factory=bridge_factory,
                         http_port=port_num,
                     )

@@ -166,9 +166,38 @@ def test_processes_that_stage_at_once_lose_nothing(tmp_path):
     )
     env = {**os.environ, "FL_MCP_DIR": str(tmp_path)}
     procs = [subprocess.Popen([sys.executable, "-c", code], env=env) for _ in range(4)]
-    assert [p.wait(timeout=60) for p in procs] == [0, 0, 0, 0]
+    assert [p.wait(timeout=240) for p in procs] == [0, 0, 0, 0]
     queue = json.loads((tmp_path / "draft.json").read_text(encoding="utf-8"))["queue"]
     assert sorted(e["n"] for e in queue) == list(range(1, 101))
+
+
+def test_a_queue_that_cannot_be_read_for_a_moment_is_not_an_empty_one(wired, monkeypatch):
+    draft.add("fl_set", {"kind": "mixer", "index": 1}, "edit")
+    monkeypatch.setattr(draft, "_CACHE", None)
+    real, refusals = {n: getattr(draft.Path, n) for n in ("stat", "read_text")}, []
+
+    def refusing(name, times):
+        def call(self, *args, **kw):
+            if self.name == "draft.json" and refusals.count(name) < times:
+                refusals.append(name)
+                raise PermissionError(13, "in use by another program")
+            return real[name](self, *args, **kw)
+
+        return call
+
+    for name in real:
+        monkeypatch.setattr(draft.Path, name, refusing(name, 2))
+    draft.add("fl_set", {"kind": "mixer", "index": 2}, "edit")
+    assert sorted(set(refusals)) == ["read_text", "stat"]
+    assert [e["n"] for e in draft.pending()] == [1, 2]
+    # still refused: an error, and nothing on the disk has changed
+    monkeypatch.setattr(draft, "patiently", lambda action: action())
+    monkeypatch.setattr(draft, "_CACHE", None)
+    refusals.clear()
+    with pytest.raises(PermissionError):
+        draft.add("fl_set", {"kind": "mixer", "index": 3}, "edit")
+    refusals.extend(["stat"] * 2 + ["read_text"] * 2)
+    assert [e["n"] for e in draft.pending()] == [1, 2]
 
 
 async def test_discard_drops_the_queue_and_history_shows_it(wired):

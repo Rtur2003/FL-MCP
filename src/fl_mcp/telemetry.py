@@ -91,14 +91,7 @@ def _append(event: dict[str, Any]) -> None:
                 tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
                 try:
                     tmp.write_text(trimmed, encoding="utf-8")
-                    for attempt in range(3):
-                        try:
-                            os.replace(tmp, path)
-                            break
-                        except PermissionError:
-                            if attempt == 2:
-                                raise
-                            time.sleep(0.02 * (attempt + 1))
+                    paths.patiently(lambda: os.replace(tmp, path), 0.2)
                 finally:
                     tmp.unlink(missing_ok=True)
         except OSError:
@@ -202,7 +195,7 @@ def update_snapshot(**sections: Any) -> None:
                     json.dumps(cur, ensure_ascii=False, separators=(",", ":")),
                     encoding="utf-8",
                 )
-                os.replace(tmp, path)
+                paths.patiently(lambda: os.replace(tmp, path), 0.2)
             finally:
                 tmp.unlink(missing_ok=True)
         except OSError:

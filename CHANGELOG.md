@@ -16,6 +16,7 @@ All notable changes to FL-MCP are documented here. The format follows
 - **`fl-mcp service stop` could end another program.** After a crash or a restart of the computer the service's process number can belong to something else; the service is now recognised by when it was started.
 - **A second `fl-mcp config --write` replaced the backup of the user's own file.** The first copy stays as `.bak`, later ones are `.bak2`, `.bak3`. A config with comments in it is left as it is, and the message shows the entry to add.
 - **`fl-mcp install` changed loopMIDI's settings and started it with Windows**, though it says that it only copies two scripts. It only copies now; `fl-mcp onboard` still sets the port up, and no longer closes a loopMIDI that has other ports open.
+- **A staged edit could be lost on Windows** when another client or a virus scanner had the queue's file open in that moment. FL-MCP waits for the file now, and a queue that cannot be read is an error, not an empty queue.
 - **Rollback takes a tempo change back**, and a set with one bad value writes none of them (controller script `v10`: run `fl-mcp install` and restart FL Studio once). `fl_steps clear` empties the whole pattern, not only its first 16 steps, and a value that is no number is refused instead of written.
 - **A note the piano roll script could not read emptied the roll** when the queue was to replace what is there. Every note is read before the first one is removed.
 - **A sidechain preset that could not be written left its new route behind** in the mixer. The file is written first now.
