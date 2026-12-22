@@ -1,0 +1,26 @@
+"""FL-MCP swing and velocity variation. The same notes always get the same result."""
+
+import flpianoroll as flp
+
+
+def createDialog():
+    form = flp.ScriptDialog(
+        "FL-MCP Humanize & Micro-Swing",
+        "Push every second 1/16 back and vary the velocities a little. "
+        "Works on the selected notes, or on all of them without a selection.",
+    )
+    form.AddInputKnobInt("Swing (% of a 1/16)", 20, 0, 50)
+    form.AddInputKnobInt("Velocity Variation (%)", 8, 0, 25)
+    return form
+
+
+def apply(form):
+    sixteenth = max(1, flp.score.PPQ // 4)
+    swing = sixteenth * round(form.GetInputValue("Swing (% of a 1/16)")) // 100
+    amount = float(form.GetInputValue("Velocity Variation (%)")) / 100.0
+    notes = [flp.score.getNote(i) for i in range(flp.score.noteCount)]
+    for i, n in enumerate([n for n in notes if n.selected] or notes):
+        if int(round(n.time / float(sixteenth))) % 2 == 1:
+            n.time = n.time + swing
+        spread = (((i * 73 + n.number * 19) % 21) - 10) / 10.0
+        n.velocity = max(0.01, min(1.0, n.velocity * (1.0 + spread * amount)))

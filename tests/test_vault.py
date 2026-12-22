@@ -71,6 +71,7 @@ def test_vault_status_download_and_library_autodiscovery(tmp_path, monkeypatch):
             fake_blobs[u] = blob
     for sf in cat["soundfonts"]:
         blob = b"RIFF" + b"\x00" * 1_050_000
+        sf["sha256"] = hashlib.sha256(blob).hexdigest()
         for u in sf["urls"]:
             fake_blobs[u] = blob
 
@@ -91,7 +92,7 @@ def test_vault_status_download_and_library_autodiscovery(tmp_path, monkeypatch):
     def fake_fetcher(url: str) -> bytes:
         if url in fake_blobs:
             return fake_blobs[url]
-        if "/contents/" in url or url.endswith("/contents"):
+        if "/contents" in url:
             return json.dumps(
                 [{"name": "Kick_01.wav", "download_url": "https://example.test/Kick_01.wav"}]
             ).encode("utf-8")
@@ -105,9 +106,9 @@ def test_vault_status_download_and_library_autodiscovery(tmp_path, monkeypatch):
     assert st1["summary"]["samples_count"] >= 12
     assert st1["summary"]["irs_count"] >= 1
     assert st1["summary"]["midi_count"] == 12
-    assert st1["summary"]["scores_count"] >= 6
+    assert st1["summary"]["scores_count"] == 24
     assert st1["summary"]["templates_count"] >= 1
-    assert st1["summary"]["pyscripts_count"] >= 1
+    assert st1["summary"]["pyscripts_count"] == 5
     assert st1["summary"]["ready"] is True
 
     # Verify library.sample_roots() and _scan_soundfonts_on_disk() automatically find vault assets
@@ -138,6 +139,15 @@ def test_install_rules_is_idempotent(tmp_path):
     assert actions2 == {"agents": "updated", "claude": "updated", "cursor": "updated"}
     text = (ws / "AGENTS.md").read_text(encoding="utf-8")
     assert text.count(vault.RULE_BEGIN) == 1
+
+    # a file from an earlier version carries the Cursor header several times
+    cursor = ws / ".cursor" / "rules" / "fl-mcp.mdc"
+    text = cursor.read_text(encoding="utf-8")
+    assert text.count("alwaysApply: true") == 1
+    header = text[: text.index(vault.RULE_BEGIN)]
+    cursor.write_text(header * 2 + text, encoding="utf-8")
+    vault.install_rules(ws)
+    assert cursor.read_text(encoding="utf-8") == text
 
 
 async def test_mcp_vault_and_rulebook_resources():
