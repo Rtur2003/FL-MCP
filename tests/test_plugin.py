@@ -87,7 +87,7 @@ def test_the_mcp_config_only_uses_declared_options_and_real_env_names():
     used = set()
     for name, value in server_config["env"].items():
         used |= set(re.findall(r"\$\{user_config\.(\w+)\}", value))
-        assert name in {"FL_MCP_LICENSE", "FL_MCP_DESKTOP", "FL_MCP_PORT"}
+        assert name in {"FL_MCP_DESKTOP", "FL_MCP_PORT"}  # free: it asks for no licence
     assert used <= set(plugin["userConfig"]) and server_config["command"] == "uvx"
     assert server_config["args"][-1] == "fl-mcp"
 

@@ -19,7 +19,7 @@ The skills are generated from the playbooks packaged with the server
 
 The first start downloads the Python packages (numpy and scipy for the audio tools take a
 minute). Warm the cache once so the client does not time out waiting:
-`uvx --from "fl-mcp[audio] @ git+https://github.com/Rtur2003/FL-MCP" fl-mcp doctor`, or set
+`uvx --python 3.12 --from "fl-mcp[audio] @ https://github.com/Rtur2003/FL-MCP/archive/main.zip" fl-mcp doctor`, or set
 `MCP_TIMEOUT=120000` for Claude Code.
 
 FL Studio itself needs a one-time setup (virtual MIDI port, controller script): run

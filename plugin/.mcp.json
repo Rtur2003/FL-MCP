@@ -3,12 +3,13 @@
     "fl-studio": {
       "command": "uvx",
       "args": [
+        "--python",
+        "3.12",
         "--from",
-        "fl-mcp[audio] @ git+https://github.com/Rtur2003/FL-MCP",
+        "fl-mcp[audio] @ https://github.com/Rtur2003/FL-MCP/archive/main.zip",
         "fl-mcp"
       ],
       "env": {
-        "FL_MCP_LICENSE": "${user_config.license_key}",
         "FL_MCP_DESKTOP": "${user_config.desktop}",
         "FL_MCP_PORT": "${user_config.port}"
       }

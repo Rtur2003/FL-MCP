@@ -37,15 +37,17 @@ def missing() -> str | None:
     """Why listening cannot work here, or None when it can."""
     import importlib.util
 
+    from fl_mcp import clients
+
     if not audio.available():
         return (
             "listening needs numpy, scipy and soundfile: install fl-mcp with the listen extra "
-            "(uv tool install 'fl-mcp[listen]')"
+            f"({clients.install_command('audio,listen')})"
         )
     if importlib.util.find_spec("soundcard") is None:
         return (
             "listening needs the soundcard package: install fl-mcp with the listen extra "
-            "(uv tool install 'fl-mcp[listen]')"
+            f"({clients.install_command('audio,listen')})"
         )
     if sys.platform == "darwin" and not os.environ.get(DEVICE_ENV):
         return (

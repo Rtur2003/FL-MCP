@@ -89,7 +89,7 @@ def test_what_is_missing_names_the_extra_or_the_platform(monkeypatch):
     monkeypatch.setattr(
         importlib.util, "find_spec", lambda name, *a: None if name == "soundcard" else real(name)
     )
-    assert "fl-mcp[listen]" in listen.missing()
+    assert "fl-mcp[audio,listen] @ https" in listen.missing()
     monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a: object())
     monkeypatch.setattr(listen.sys, "platform", "darwin")
     monkeypatch.delenv(listen.DEVICE_ENV, raising=False)

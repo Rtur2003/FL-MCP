@@ -6,6 +6,7 @@ All notable changes to FL-MCP are documented here. The format follows
 ## [Unreleased]
 
 ### Security
+- **The README and `fl-mcp config` sent people to a package that is not ours.** They named `fl-mcp` on PyPI, where nobody has registered it: the command failed, and whoever registers the name would have had their code run on our users' computers. `fl-mcp setup --write` wrote that command into the client's settings. A client now gets the `fl-mcp` that is installed, and every other command names this project's own archive on GitHub. If you set a client up with 0.6.0, run `fl-mcp config <client> --write` once more. `--source pypi` is gone.
 - **The Studio's web server answered requests that came from any web page.** While the Studio or the background service ran, a page open in the browser could send it commands: turn on desktop control, write client configs and rule files, start FL Studio, stop the service. With a domain pointed at 127.0.0.1 it could read the Studio's state and traffic log as well. The server now refuses a request whose `Origin` or `Host` is not its own, and no other site can show the Studio in a frame. Programs on the computer work as before. A service opened to the network with `--host` answers to IP addresses and to this computer's name; other names go in `FL_MCP_ALLOWED_HOSTS`. Everyone who uses the Studio window or `fl-mcp service` should update.
 
 ### Added
@@ -13,6 +14,8 @@ All notable changes to FL-MCP are documented here. The format follows
 - **`fl-mcp selftest` checks the scale of FL's track meter** (`meter scale`): while the project plays, or with `--deep`, which plays it for 4 to 12 seconds 12 dB lower and puts the master and the song position back, meter values are compared with FL's linear peak. It does not play while FL is set to record, and a difference has to show in two takes before it counts as a failure.
 
 ### Fixed
+- **The install failed where the newest Python is 3.13 or later**: `python-rtmidi` has ready-made files up to 3.12 and asked for a C++ compiler. Every command now names Python 3.12, which uv fetches by itself, and none needs Git any more.
+- **The free build talked about licences**: `login`, `logout` and `account` were in the help, and the Claude Code plugin and the `.mcpb` asked for a licence key. FL-MCP is free and asks for nothing.
 - **Two AI clients at once got each other's answers.** Each client starts a server process of its own, and nothing kept them apart on the MIDI port: with three of them asking at the same time, 381 of 568 calls failed and 4 came back with another call's answer (measured on FL Studio 25.2.5). They take turns now, and the same test gives 363 right answers of 363. Update every client: an older version does not wait for the others.
 - **The Studio's Auto-Setup turned desktop control on without a word.** It leaves it as it is now, and the page says what the button does.
 - **The Studio could register an AI client at an address that was gone when its window closed**, when port 8765 was taken and the window ran on another one. It writes the background service's address, and starts the service when it is not running.

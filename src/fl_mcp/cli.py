@@ -579,9 +579,11 @@ def clients_sources() -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> None:
+    from fl_mcp.commerce.gate import service_url
+
     parser = argparse.ArgumentParser(prog="fl-mcp", description="MCP server for FL Studio.")
     parser.add_argument("--version", action="version", version=f"fl-mcp {__version__}")
-    sub = parser.add_subparsers(dest="cmd")
+    sub = parser.add_subparsers(dest="cmd", metavar="command")
     serve_p = sub.add_parser("serve", help="run the MCP server (stdio default, or http/sse)")
     serve_p.add_argument(
         "--transport", choices=["stdio", "streamable-http", "sse"], default="stdio"
@@ -597,12 +599,19 @@ def main(argv: list[str] | None = None) -> None:
     inst.add_argument("--fl-dir", help="FL Studio user data folder (contains Settings)")
     inst.add_argument("--notes-dir", help="folder shared with the piano roll script")
     sub.add_parser("doctor", help="check MIDI ports, installed scripts and the FL Studio link")
-    login = sub.add_parser("login", help="sign this computer in with a licence key")
+    # without a licence service there is nothing to sign in to: these stay out of the help
+    paid = bool(service_url())
+    login = sub.add_parser(
+        "login", **({"help": "sign this computer in with a licence key"} if paid else {})
+    )
     login.add_argument("key", nargs="?", help="asked for (hidden) when left out")
     login.add_argument("--name", help="how this computer is listed; default: its host name")
     login.add_argument("--replace", help="sign out another computer (name or id) to free a seat")
-    sub.add_parser("logout", help="sign this computer out and free its seat")
-    sub.add_parser("account", help="show plan, credits and prices")
+    for name, what in (
+        ("logout", "sign this computer out and free its seat"),
+        ("account", "show plan, credits and prices"),
+    ):
+        sub.add_parser(name, **({"help": what} if paid else {}))
     test = sub.add_parser("selftest", help="check every feature against the running FL Studio")
     test.add_argument("--json", action="store_true", help="print the report as JSON")
     test.add_argument(
@@ -623,7 +632,7 @@ def main(argv: list[str] | None = None) -> None:
         "config", help="print or write the config that registers this server with a client"
     )
     conf.add_argument("client", nargs="?", choices=[*sorted(clients_names()), "all"])
-    conf.add_argument("--source", choices=clients_sources(), default="pypi")
+    conf.add_argument("--source", choices=clients_sources(), default="auto")
     conf.add_argument("--no-audio", action="store_true", help="leave out the audio extra")
     conf.add_argument(
         "--write", action="store_true", help="write the registration directly to the client config"
@@ -647,7 +656,7 @@ def main(argv: list[str] | None = None) -> None:
     setup.add_argument(
         "--client", choices=[*sorted(clients_names()), "all"], default="claude-desktop"
     )
-    setup.add_argument("--source", choices=clients_sources(), default="pypi")
+    setup.add_argument("--source", choices=clients_sources(), default="auto")
     setup.add_argument("--no-audio", action="store_true", help="leave out the audio extra")
     setup.add_argument(
         "--transport", choices=["stdio", "http"], default="stdio", help="client transport mode"

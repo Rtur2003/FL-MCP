@@ -17,26 +17,29 @@ MCP server for **FL Studio**. Any MCP client that can start a local server (Clau
 - **Reads projects without FL.** `fl_produce action=audit` checks a `.flp` for missing samples, empty patterns, unrouted channels and an empty playlist; `action=diff` compares two versions of a project. 239 real projects audit in 4 seconds.
 - **Reversible.** Every edit is journaled. `fl_transport action=checkpoint` marks a point and `rollback` returns to it, restoring the names, colours, mutes, step sequencer grids and mixer EQ bands that FL's own undo leaves behind.
 - **Audio, not only notes.** `fl_audio action=chop` slices a loop by transients or grid, re-orders it, and stutters, gates, tape-stops, stretches, pumps and sweeps it, then hands the slices back as notes on sampler channels. A project built that way matches the engine sample for sample in an FL Studio render.
-- Windows and macOS, FL Studio 2024+ (scripting API 33+). Python 3.10-3.12 (`python-rtmidi` has no wheels for 3.13+; `uv` picks a matching Python for you).
+- Windows and macOS, FL Studio 2024+ (scripting API 33+). Python 3.10-3.12 (`python-rtmidi` has no wheels for 3.13+; the commands below have `uv` fetch 3.12).
 
 > **Status.** Verified live against **FL Studio 2025 (`Producer Edition v25.2.5 [build 5319]`, API 40)** on Windows 11 (`fl-mcp selftest --deep`: 26/26 checks passing), as well as against a stateful fake FL built on the official API stubs, real FL Studio project files (`.flp`), and the ITU-R BS.1770 reference loudness filter. After setup run `fl-mcp selftest`: it checks every layer against your FL, puts back what it touched, and saves a report you can send with an issue.
 
 ## Setup
 
-**Quickest zero-touch setup (`fl-mcp onboard`):**
+**Quickest setup** (needs [uv](https://docs.astral.sh/uv/): `winget install astral-sh.uv` on Windows, `brew install uv` on macOS):
 
 ```bash
-fl-mcp onboard --install-midi --desktop
+uv tool install --python 3.12 "fl-mcp[audio] @ https://github.com/Rtur2003/FL-MCP/archive/main.zip"
+fl-mcp onboard --install-midi
 ```
+
+Close FL Studio first. Add `--desktop` to turn the opt-in screen and keyboard control on as well.
 
 `fl-mcp onboard` installs the FL Studio controller & piano roll scripts (FL 20–26+), ensures the virtual MIDI port (`loopMIDI` on Windows / CoreMIDI IAC on macOS), pairs FL Studio's F10 MIDI settings automatically in Registry on Windows (when FL is closed), starts the persistent background Studio + HTTP MCP daemon, and registers detected AI clients across **12 clients** (`claude-desktop`, `claude-code`, `cursor`, `vscode`, `windsurf`, `gemini`, `antigravity`, `codex`, `cline`, `roo-code`, `zed`, `opencode`). Use `fl-mcp config <client|all> --write --transport http` or Studio's **One-Click Auto-Setup** button for individual control.
 
 **Manual setup steps:**
 
-**1. Install** (needs [uv](https://docs.astral.sh/uv/)):
+**1. Install:**
 
 ```bash
-uv tool install "fl-mcp[audio] @ git+https://github.com/Rtur2003/FL-MCP"
+uv tool install --python 3.12 "fl-mcp[audio] @ https://github.com/Rtur2003/FL-MCP/archive/main.zip"
 fl-mcp setup --write
 ```
 
@@ -55,10 +58,10 @@ fl-mcp setup --write
 
 **4. Check:** `fl-mcp doctor` (each layer in one line), then `fl-mcp selftest` (every feature, with a report; `--deep` also loads a plugin through FL's browser and undoes it, and plays the project for some seconds).
 
-**5. Add to your client:** `fl-mcp config <client|all> [--write]` prints or writes the config for `claude-desktop`, `claude-code`, `cursor`, `vscode`, `windsurf`, `gemini`, `antigravity`, `codex`, `cline`, `roo-code`, `zed`, and `opencode` (`--source auto|pypi|git|local`, `--transport http|stdio`). Or use `fl-mcp onboard` to auto-configure scripts, virtual MIDI, FL F10 bindings, daemon, and detected clients together. For example:
+**5. Add to your client:** `fl-mcp config <client|all> [--write]` prints or writes the config for `claude-desktop`, `claude-code`, `cursor`, `vscode`, `windsurf`, `gemini`, `antigravity`, `codex`, `cline`, `roo-code`, `zed`, and `opencode` (`--source auto|git|local`, `--transport http|stdio`). Or use `fl-mcp onboard` to auto-configure scripts, virtual MIDI, FL F10 bindings, daemon, and detected clients together. For example:
 
 ```bash
-claude mcp add fl-studio -- uvx --from "fl-mcp[audio]" fl-mcp
+claude mcp add --scope user fl-studio -- uvx --python 3.12 --from "fl-mcp[audio] @ https://github.com/Rtur2003/FL-MCP/archive/main.zip" fl-mcp
 ```
 
 Claude Desktop can instead install the `.mcpb` extension (`python packaging/build_mcpb.py` builds it); full release bundles (wheel, sdist, `.mcpb`, Claude Code plugin zip, standalone FL scripts bundle, `SHA256SUMS.txt`) are built via `python packaging/build_release.py` or automatically when a `v*` tag is pushed.
