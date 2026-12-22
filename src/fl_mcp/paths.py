@@ -1,7 +1,25 @@
 import os
 import re
 import sys
+import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import TypeVar
+
+T = TypeVar("T")
+
+
+def patiently(action: Callable[[], T], wait: float = 1.0) -> T:
+    """Run a file operation, again while Windows refuses it because another program (a second
+    server, the Studio, a virus scanner) has the file open at that moment."""
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            return action()
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.01)
 
 
 def context_dir() -> Path:

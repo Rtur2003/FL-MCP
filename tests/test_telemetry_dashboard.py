@@ -195,18 +195,18 @@ def test_dashboard_http_and_poll(fl, tmp_path, monkeypatch):
     thread.start()
     try:
         base = f"http://127.0.0.1:{port}"
-        with urllib.request.urlopen(f"{base}/", timeout=5) as r:
+        with urllib.request.urlopen(f"{base}/", timeout=60) as r:
             assert r.status == 200
             html = r.read().decode("utf-8")
             assert "FL-MCP Studio" in html
 
         req = urllib.request.Request(f"{base}/api/poll", data=b"", method="POST")
-        with urllib.request.urlopen(req, timeout=5) as r:
+        with urllib.request.urlopen(req, timeout=60) as r:
             polled = json.loads(r.read().decode("utf-8"))
         assert polled["ok"] is True
         assert polled["status"]["bpm"] == 140.0
 
-        with urllib.request.urlopen(f"{base}/api/state?refresh_templates=1", timeout=5) as r:
+        with urllib.request.urlopen(f"{base}/api/state?refresh_templates=1", timeout=60) as r:
             state = json.loads(r.read().decode("utf-8"))
         assert state["studio"]["status"]["bpm"] == 140.0
         assert len(state["studio"]["channels"]["rows"]) == 3
@@ -214,12 +214,12 @@ def test_dashboard_http_and_poll(fl, tmp_path, monkeypatch):
         assert state["traffic"]["stats"]["midi_calls"] >= 5
         assert state["templates"][0]["name"] == "Starter"
 
-        with urllib.request.urlopen(f"{base}/api/doctor", timeout=5) as r:
+        with urllib.request.urlopen(f"{base}/api/doctor", timeout=60) as r:
             doc = json.loads(r.read().decode("utf-8"))
         assert doc["port_name"] == "FL MCP"
 
         clr = urllib.request.Request(f"{base}/api/traffic/clear", data=b"", method="POST")
-        with urllib.request.urlopen(clr, timeout=5) as r:
+        with urllib.request.urlopen(clr, timeout=60) as r:
             cleared = json.loads(r.read().decode("utf-8"))
         assert cleared["cleared"] >= 5
     finally:

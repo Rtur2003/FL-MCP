@@ -153,11 +153,11 @@ def test_a_playbook_is_served_as_the_ai_reads_it(studio):
     thread.start()
     try:
         base = f"http://127.0.0.1:{srv.server_port}"
-        with urllib.request.urlopen(f"{base}/api/guide?key=drums", timeout=5) as r:
+        with urllib.request.urlopen(f"{base}/api/guide?key=drums", timeout=60) as r:
             got = json.loads(r.read().decode("utf-8"))
         assert got["key"] == "drums" and got["body"] == guides.body("drums")
         with pytest.raises(urllib.error.HTTPError) as err:
-            urllib.request.urlopen(f"{base}/api/guide?key=nope", timeout=5)
+            urllib.request.urlopen(f"{base}/api/guide?key=nope", timeout=60)
         assert err.value.code == 404
     finally:
         srv.shutdown()

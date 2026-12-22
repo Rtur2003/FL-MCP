@@ -14,7 +14,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from fl_mcp.paths import data_dir
+from fl_mcp.paths import data_dir, patiently
 
 MAX_PENDING = 200
 CLAIM_S = 300.0  # an apply that has not finished after this long is taken for dead
@@ -89,15 +89,16 @@ def _load() -> dict[str, Any]:
     global _CACHE
     path = _path()
     try:
-        st = path.stat()
+        st = patiently(path.stat)
         stamp = (st.st_mtime_ns, st.st_size)
-    except OSError:
+    except FileNotFoundError:
         return {"on": False, "queue": [], "serial": 0, "applying": None}
     if _CACHE and _CACHE[0] == stamp:
         return _CACHE[1]
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        # a file that cannot be read is not an empty queue: the next save would drop every edit
+        raw = json.loads(patiently(lambda: path.read_text(encoding="utf-8")))
+    except ValueError:
         raw = {}
     queue = raw.get("queue") if isinstance(raw, dict) else None
     state = {
@@ -116,7 +117,7 @@ def _save(state: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(f".{os.getpid()}.tmp")
     tmp.write_text(json.dumps(state, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, path)
+    patiently(lambda: os.replace(tmp, path))
     _CACHE = None
 
 

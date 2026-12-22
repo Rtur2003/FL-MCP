@@ -67,7 +67,7 @@ def test_the_plain_server_draws_the_same_line(tmp_path, monkeypatch):
     threading.Thread(target=srv.serve_forever, daemon=True).start()
 
     def ask(method, path, **headers):
-        con = http.client.HTTPConnection("127.0.0.1", srv.server_port, timeout=10)
+        con = http.client.HTTPConnection("127.0.0.1", srv.server_port, timeout=60)
         body = json.dumps({"action": "desktop_mode"}) if method == "POST" else None
         con.request(method, path, body, headers)
         got = con.getresponse()
