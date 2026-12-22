@@ -20,6 +20,12 @@ def amplitude(meter_value: float) -> float:
     return max(0.0, math.expm1(METER_K * float(meter_value)) / math.expm1(METER_K))
 
 
+def fader_db(position: float) -> float:
+    """What a mixer fader at this position (0 to 1) does to the level, by FL's own curve."""
+    gain = (11 ** (position / 0.8) - 1) / 10
+    return 20 * math.log10(gain) if gain > 1e-6 else -120.0
+
+
 def to_db(x: float) -> float:
     return round(20 * math.log10(max(x, 1e-6)), 1)
 
