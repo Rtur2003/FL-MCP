@@ -3,6 +3,7 @@
 import http.client
 import json
 import os
+import socket
 import subprocess
 import sys
 import threading
@@ -102,12 +103,44 @@ def test_a_server_opened_to_the_network_answers_addresses_but_not_domains(monkey
     assert status("192.168.1.5:8765", bound="127.0.0.1") == 421
 
 
-def test_an_mcp_client_in_a_local_page_still_connects():
-    headers = {"host": "127.0.0.1:8765", "origin": "http://localhost:6274"}
-    assert localonly.refusal("/mcp", headers, "127.0.0.1") is None
-    assert localonly.refusal("/api/action", headers, "127.0.0.1")[0] == 403
-    headers["origin"] = "https://example.com"
-    assert localonly.refusal("/mcp", headers, "127.0.0.1")[0] == 403
+def test_mcp_is_guarded_by_the_same_rule(studio, monkeypatch):
+    hello = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-03-26",
+            "capabilities": {},
+            "clientInfo": {"name": "test", "version": "1"},
+        },
+    }
+
+    def status(**headers):
+        accept = {"Accept": "application/json, text/event-stream"}
+        return studio.post("/mcp", json=hello, headers={**accept, **headers}).status_code
+
+    assert status() == 200
+    for origin in ("https://example.com", "http://localhost:6274"):
+        assert status(Origin=origin) == 403
+    assert status(Host="fl.lan") == 421
+    monkeypatch.setenv("FL_MCP_ALLOWED_HOSTS", "fl.lan")  # a proxy in front of the service
+    assert status(Host="fl.lan") == 200
+
+
+def test_a_huge_body_from_another_page_is_not_read(tmp_path, monkeypatch):
+    monkeypatch.setenv("FL_MCP_DIR", str(tmp_path / "data"))
+    srv = dashboard.start_server("127.0.0.1", 0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        with socket.create_connection(("127.0.0.1", srv.server_port), timeout=60) as con:
+            con.sendall(
+                b"POST /api/action HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://a.b\r\n"
+                b"Content-Length: 5000000000\r\n\r\n{"
+            )
+            assert b" 403 " in con.recv(200)  # it does not wait for the rest
+    finally:
+        srv.shutdown()
+        srv.server_close()
 
 
 def test_stopping_the_service_spares_a_program_that_got_its_number(tmp_path, monkeypatch):

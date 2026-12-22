@@ -40,14 +40,14 @@ def is_loopback(name: str) -> bool:
 
 
 def _own_name(name: str, bound: str) -> bool:
-    if is_loopback(name):
+    listed = os.environ.get("FL_MCP_ALLOWED_HOSTS", "").lower().replace(",", " ").split()
+    if is_loopback(name) or name in listed:
         return True
     if is_loopback(bound):
         return False
     # Bound to the network on purpose: any address will do, because rebinding needs a domain.
     here = socket.gethostname().lower()
-    extra = os.environ.get("FL_MCP_ALLOWED_HOSTS", "").lower().replace(",", " ").split()
-    return _ip(name) is not None or name in {here, f"{here}.local", "host.docker.internal", *extra}
+    return _ip(name) is not None or name in {here, f"{here}.local", "host.docker.internal"}
 
 
 def refusal(path: str, headers: Mapping[str, str], bound: str) -> tuple[int, str] | None:
@@ -64,10 +64,7 @@ def refusal(path: str, headers: Mapping[str, str], bound: str) -> tuple[int, str
         except ValueError:
             netloc = ""
         if netloc.lower() != host.lower():
-            # MCP clients that run as a local web page, such as the MCP Inspector
-            mcp = path in ("/mcp", "/sse") or path.startswith("/messages/")
-            if not (mcp and is_loopback(_hostname(netloc))):
-                return 403, "requests from other web pages are refused"
+            return 403, "requests from other web pages are refused"
     elif path.startswith("/api/") and headers.get("sec-fetch-site") in ("cross-site", "same-site"):
         return 403, "requests from other web pages are refused"
     return None
