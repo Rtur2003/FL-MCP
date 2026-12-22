@@ -100,6 +100,7 @@ Index = Annotated[int, Field(ge=0)]
 Genre = Literal[tuple(GENRES)]  # type: ignore[valid-type]
 _PROBE_CACHE: dict[tuple[Any, ...], dict[str, Any]] = {}
 _FEED: dict[str, int | None] = {"epoch": None}  # the last change epoch this process has read
+_FEED_SILENT = {"until": 0.0}
 
 
 def _is_readonly() -> bool:
@@ -254,6 +255,18 @@ def _as_json(value: Any) -> Any:
     return json.dumps(value, ensure_ascii=False) if isinstance(value, list | dict) else value
 
 
+async def _open_project() -> str:
+    """The name of the project FL has open; "" for one without a name or while FL is silent."""
+    if time.monotonic() < _FEED_SILENT["until"]:
+        return ""  # staging does not wait for FL again with every edit
+    try:
+        status = await _fl({"o": "status"})
+    except ToolError:
+        _FEED_SILENT["until"] = time.monotonic() + 60
+        return ""
+    return notebook.project(await _thread(notebook.find_title, status))
+
+
 async def _notebook(text: str) -> dict[str, Any]:
     title = await _thread(notebook.find_title, await _fl({"o": "status"}))
     if not text.strip():
@@ -315,11 +328,13 @@ async def fl_transport(
     if action == "note":
         return _out(await _notebook(text or ""))
     if action == "apply":
-        return _out(await _apply_staged())
+        return _out(await _apply_staged(anyway=bool(value)))
     if action in ("history", "checkpoint", "rollback"):
         act = {"history": "list", "checkpoint": "mark", "rollback": "to"}[action]
         req: dict[str, Any] = {"o": "undo", "a": act}
         if action == "rollback" and value is not None:
+            if value != int(value):
+                raise ToolError(f"rollback needs the number of an entry, got {value:g}")
             req["n"] = int(value)
         res = await _fl(req)
         if action == "history" and isinstance(res, dict) and draft.pending():
@@ -434,7 +449,7 @@ async def fl_steps(
         raw_grid = grid.strip()
         if "*" in raw_grid:
             base_g, _, rep_s = raw_grid.rpartition("*")
-            if rep_s.strip().isdigit():
+            if rep_s.strip().isdecimal():
                 reps = max(1, min(16, int(rep_s.strip())))
                 raw_grid = base_g * reps
         clean = re.sub(r"[\s|-]+", "", raw_grid).lower()
@@ -479,6 +494,8 @@ def _note(row: list[Any]) -> list[Any]:
         raise ToolError("each note is [midi_note, start_beat, length_beats, velocity?, extra?]")
     pitch, start, length = row[:3]
     raw_vel = row[3] if len(row) >= 4 else 100
+    if not math.isfinite(raw_vel):
+        raise ToolError(f"velocity must be 1-127, got {raw_vel}")
     if isinstance(raw_vel, float) and 0.0 < raw_vel <= 1.0:
         velocity = max(1, round(raw_vel * 127))
     else:
@@ -775,7 +792,7 @@ async def fl_param(
         if value is not None and real is not None:
             raise ToolError("give value or real, not both")
         item = {"r": real} if real is not None else {"v": 1.0 if value is None else value}
-        item["p"] = int(param) if param.strip().isdigit() else param
+        item["p"] = int(param) if param.strip().isdecimal() else param
         _require_writable("execute 'param'")
         out = await _thread(knobs.write, bridge.call, where, [item])
         out["param"] = out.pop("params")[0]
@@ -790,7 +807,7 @@ async def fl_param(
             raise ToolError("view='enum' needs param: a name or index")
         req.update(
             a="enum",
-            p=int(param) if param.strip().isdigit() else param,
+            p=int(param) if param.strip().isdecimal() else param,
             n=min(limit, 65),
         )
     elif p_key in ("fl:mix", "fl:mute", "fl:slots") or view != "params":
@@ -798,7 +815,7 @@ async def fl_param(
         req.update(a=act, st=start, n=limit)
     elif param is not None:
         raw_p = param.strip()
-        if raw_p.isdigit():
+        if raw_p.isdecimal():
             req.update(a="list", f=find, st=int(raw_p), n=1)
         else:
             req.update(a="list", f=find or raw_p, st=start, n=limit)
@@ -1383,7 +1400,7 @@ async def _thread(fn: Any, *args: Any, **kwargs: Any) -> Any:
 
 
 def _find_pattern(plan: Any, ref: str) -> int:
-    if ref.isdigit() and int(ref) < len(plan.patterns):
+    if ref.isdecimal() and int(ref) < len(plan.patterns):
         return int(ref)
     for i, pat in enumerate(plan.patterns):
         if pat.name.lower() == ref.lower():
@@ -1871,7 +1888,7 @@ _STAGEABLE = (
 )  # fmt: skip
 
 
-def _stage(fn: Any, kwargs: dict[str, Any], why: str) -> str:
+def _stage(fn: Any, kwargs: dict[str, Any], why: str, project: str = "") -> str:
     """Queue a whole tool call instead of running it; only arguments that differ from the
     tool's defaults are kept."""
     params = inspect.signature(fn).parameters
@@ -1879,7 +1896,7 @@ def _stage(fn: Any, kwargs: dict[str, Any], why: str) -> str:
     if fn.__name__ not in _STAGEABLE:
         raise ToolError(f"draft mode is on: cannot {why}")
     try:
-        entry = draft.add(fn.__name__, args, why)
+        entry = draft.add(fn.__name__, args, why, project)
     except (TypeError, ValueError) as exc:
         raise ToolError(str(exc)) from None
     return _out(
@@ -1903,18 +1920,27 @@ def _brief_result(res: Any) -> Any:
         return text
 
 
-async def _apply_staged() -> dict[str, Any]:
+async def _apply_staged(anyway: bool = False) -> dict[str, Any]:
     """Run the staged tool calls in order under one checkpoint. Stops at the first failure and
-    leaves that call and the ones after it staged."""
+    leaves that call and the ones after it staged. Edits staged for another project than the open
+    one run only with `anyway`."""
     if not draft.pending():
         raise ToolError("nothing is staged")
     _require_writable("apply staged edits", stage=False)
+    here = "" if anyway else await _open_project()
+    others = {e["project"] for e in draft.pending() if e.get("project")} - {here}
+    if here and others:
+        raise ToolError(
+            f"staged for '{sorted(others)[0]}', but '{here}' is open now: open that project, or "
+            "fl_transport action=apply value=1 runs the edits here, action=discard drops them"
+        )
     try:
-        queue = draft.claim()
+        claim, queue = draft.claim()
     except draft.Busy as exc:
         raise ToolError(str(exc)) from None
     done: list[dict[str, Any]] = []
     failed: dict[str, Any] | None = None
+    dropped = 0
     token = _APPLYING.set(True)
     marked = True
     try:
@@ -1925,6 +1951,9 @@ async def _apply_staged() -> dict[str, Any]:
                 raise
             marked = False  # an FL build without an undo history still gets its edits
         for entry in queue:
+            if entry.get("n") not in {e.get("n") for e in draft.pending()}:
+                dropped += 1  # discarded since this apply began
+                continue
             name, call = str(entry.get("tool")), draft.describe(entry)
             try:
                 if name not in _STAGEABLE:
@@ -1936,7 +1965,7 @@ async def _apply_staged() -> dict[str, Any]:
             done.append({"n": entry.get("n"), "call": call, "result": _brief_result(res)})
     finally:
         _APPLYING.reset(token)
-        draft.release([d["n"] for d in done])
+        draft.release(claim, [d["n"] for d in done])
     out: dict[str, Any] = {
         "applied": len(done),
         "results": done,
@@ -1945,6 +1974,8 @@ async def _apply_staged() -> dict[str, Any]:
         if marked
         else "no checkpoint: this FL Studio does not report its undo history",
     }
+    if dropped:
+        out["discarded"] = dropped
     if failed:
         out["failed"] = failed
         out["note"] = "stopped at the first failure; that call and the later ones are still staged"
@@ -1962,7 +1993,7 @@ def _tracked(fn: Any) -> Any:
             try:
                 res = await fn(*args, **kwargs)
             except draft.Staged as held:
-                res = _stage(fn, kwargs, str(held))
+                res = _stage(fn, kwargs, str(held), await _open_project())
         except Exception as exc:
             telemetry.record_mcp(
                 tool=name,

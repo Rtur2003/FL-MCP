@@ -198,6 +198,8 @@ async def test_what_is_no_number_is_refused(tool, args):
     for note in ([60, math.nan, 1], [60, 0, math.inf]):
         with pytest.raises(ToolError, match="start must be"):
             server._note(note)
+    with pytest.raises(ToolError, match="velocity must be"):
+        server._note([60, 0, 1, math.nan])
 
 
 async def test_a_plugin_that_shows_a_new_value_late_is_read_again(wired, monkeypatch):

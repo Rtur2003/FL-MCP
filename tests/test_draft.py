@@ -117,11 +117,11 @@ async def test_a_second_apply_is_refused_while_one_runs(wired):
     """Two clients share the queue: the same staged call must not reach FL twice."""
     draft.set_on(True)
     await run("fl_transport", {"action": "tempo", "value": 150})
-    draft.claim()  # another client is in the middle of applying
+    theirs, _ = draft.claim()  # another client is in the middle of applying
     text = await run("fl_transport", {"action": "apply"}, expect_error=True)
     assert "another client started applying" in text and wired.fake.bpm != 150.0
     assert len(draft.pending()) == 1
-    draft.release([])
+    draft.release(theirs, [])
     assert (await run("fl_transport", {"action": "apply"}))["applied"] == 1
     assert wired.fake.bpm == 150.0 and draft.pending() == []
 
@@ -134,10 +134,62 @@ async def test_a_claim_left_by_a_crash_ends_on_discard_or_with_time(wired, monke
         draft.claim()
     real = draft.time.time
     monkeypatch.setattr(draft.time, "time", lambda: real() + draft.CLAIM_S + 1)
-    assert len(draft.claim()) == 1  # the old claim is too old to be alive
+    assert len(draft.claim()[1]) == 1  # the old claim is too old to be alive
     monkeypatch.setattr(draft.time, "time", real)
     assert await run("fl_transport", {"action": "discard"}) == {"discarded": 1, "draft": True}
-    assert draft.claim() == []
+    assert draft.claim()[1] == []
+
+
+async def test_a_discard_during_an_apply_stops_it_and_its_end_frees_nobody_else(wired, monkeypatch):
+    draft.set_on(True)
+    for bpm in (150, 160):
+        await run("fl_transport", {"action": "tempo", "value": bpm})
+    theirs, real = [], server.fl_transport
+
+    async def discarded(**args):
+        out = await real(**args)
+        draft.drop()
+        draft.add("fl_transport", {"action": "tempo", "value": 170}, "edit")
+        theirs.append(draft.claim())
+        return out
+
+    monkeypatch.setitem(server.__dict__, "fl_transport", discarded)
+    done = await server._apply_staged()
+    assert (done["applied"], done["discarded"]) == (1, 1) and wired.fake.bpm == 150.0
+    assert [e["n"] for e in theirs[0][1]] == [3]
+    with pytest.raises(draft.Busy):
+        draft.claim()
+    draft.release(theirs[0][0], [3])
+    assert draft.claim()[1] == []
+
+
+async def test_edits_staged_for_another_project_wait_for_it(wired, monkeypatch):
+    names = ["First - FL Studio 2025"]
+    monkeypatch.setitem(server._FEED_SILENT, "until", 0.0)
+    monkeypatch.setattr(server.notebook, "find_title", lambda status: names[0])
+    draft.set_on(True)
+    await run("fl_transport", {"action": "tempo", "value": 150})
+    names[0] = "Second - FL Studio 2025"
+    said = await run("fl_transport", {"action": "apply"}, expect_error=True)
+    assert "staged for 'First', but 'Second' is open" in said and wired.fake.bpm != 150.0
+    assert len(draft.pending()) == 1
+    assert (await run("fl_transport", {"action": "apply", "value": 1}))["applied"] == 1
+    assert wired.fake.bpm == 150.0
+
+
+async def test_staging_does_not_wait_for_a_silent_fl_twice(wired, monkeypatch):
+    asked = []
+
+    def silent(req, *args, **kwargs):
+        asked.append(req)
+        raise server.FLError("no answer")
+
+    monkeypatch.setitem(server._FEED_SILENT, "until", 0.0)
+    monkeypatch.setattr(server.bridge, "call", silent)
+    draft.set_on(True)
+    for bpm in (150, 160):
+        assert "staged" in await run("fl_transport", {"action": "tempo", "value": bpm})
+    assert len(asked) == 1 and "project" not in draft.pending()[0]
 
 
 async def test_apply_reports_a_call_that_fails_in_an_unexpected_way(wired, monkeypatch):
@@ -152,7 +204,7 @@ async def test_apply_reports_a_call_that_fails_in_an_unexpected_way(wired, monke
     done = await run("fl_transport", {"action": "apply"})
     assert done["applied"] == 0 and done["failed"]["error"] == "disk went away"
     assert [e["n"] for e in draft.pending()] == [1, 2]
-    assert len(draft.claim()) == 2  # the failed apply gave its claim back
+    assert len(draft.claim()[1]) == 2  # the failed apply gave its claim back
 
 
 def test_processes_that_stage_at_once_lose_nothing(tmp_path):
@@ -191,7 +243,7 @@ async def test_a_damaged_queue_lets_no_edit_through_until_a_new_one_is_begun(wir
 
 def test_an_apply_ends_even_when_the_file_is_held_for_a_while(wired, monkeypatch):
     draft.add("fl_set", {"kind": "mixer", "index": 1}, "edit")
-    draft.claim()
+    mine, _ = draft.claim()
     begin, real = time.monotonic(), os.replace
 
     def held(a, b):
@@ -200,8 +252,8 @@ def test_an_apply_ends_even_when_the_file_is_held_for_a_while(wired, monkeypatch
         real(a, b)
 
     monkeypatch.setattr(draft.os, "replace", held)
-    draft.release([1])
-    assert draft.pending() == [] and draft.claim() == []
+    draft.release(mine, [1])
+    assert draft.pending() == [] and draft.claim()[1] == []
 
 
 def test_a_queue_somebody_holds_is_not_written_over(wired, monkeypatch):

@@ -41,6 +41,8 @@ All notable changes to FL-MCP are documented here. The format follows
 - **`fl_notes(clear="queue")`** left the notes in the copy inside the piano roll script, so the next run wrote them.
 - **Two notes with the same pitch, start and colour in one call** become one in FL; the answer says how many in `joined`.
 - **Two scores or arrangements built within one second** had the same file name, and the second replaced the first. A score file saved with a byte order mark is read.
+- **Staged edits ran in whatever project was open** when they were applied. They are refused in another project than the one they were staged for; `fl_transport(action="apply", value=1)` runs them all the same.
+- **Discarding staged edits while they were being applied** dropped them from the list, but they still ran, and a third client could apply another client's edits a second time.
 - **Edits made by hand in FL** were never reported when FL did not answer at that moment. The next `fl_status` asks again.
 - A clip shorter than 0.4 s is called too short for a loudness instead of silent. Long files need less memory, and their tempo is found faster.
 
