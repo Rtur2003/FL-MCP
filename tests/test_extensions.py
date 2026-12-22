@@ -541,6 +541,8 @@ def test_clients_install_json_toml_backup_and_cli(monkeypatch, tmp_path):
         assert parsed_toml["mcp_servers"]["fl-studio"] == {
             "command": sys.executable,
             "args": ["-m", "fl_mcp"],
+            "startup_timeout_sec": 120,
+            "tool_timeout_sec": 960,
         }
 
     # Malformed config refuses cleanly without overwriting
@@ -796,8 +798,94 @@ name = "x"
     new = clients._merge_codex_toml(old, "fl-studio", "uvx", ["fl-mcp"])
     assert clients._tomllib().loads(new) == {
         "profiles": [{"name": "x"}],
-        "mcp_servers": {"fl-studio": {"command": "uvx", "args": ["fl-mcp"]}},
+        "mcp_servers": {
+            "fl-studio": {"command": "uvx", "args": ["fl-mcp"], **clients._CODEX_TIMES}
+        },
     }
+
+
+def test_registering_again_keeps_what_the_user_set(tmp_path):
+    old = """model = "x"
+
+[mcp_servers.fl-studio]
+command = "old"
+args = []
+tool_timeout_sec = 30.5
+enabled_tools = ["fl_status"]
+
+[mcp_servers.fl-studio.env]
+FL_MCP_PORT = "Müzik 😀"
+"""
+    new = clients._merge_codex_toml(old, "fl-studio", "uvx", ["fl-mcp"])
+    entry = clients._tomllib().loads(new)["mcp_servers"]["fl-studio"]
+    assert entry == {
+        "command": "uvx",
+        "args": ["fl-mcp"],
+        "startup_timeout_sec": 120,
+        "tool_timeout_sec": 30.5,
+        "enabled_tools": ["fl_status"],
+        "env": {"FL_MCP_PORT": "Müzik 😀"},
+    }
+    assert clients._merge_codex_toml(new, "fl-studio", "uvx", ["fl-mcp"]) == new
+    # a server that is reached by address has no variables
+    http = clients._merge_codex_toml(new, "fl-studio", transport="http", url="http://x/mcp")
+    entry = clients._tomllib().loads(http)["mcp_servers"]["fl-studio"]
+    assert entry["url"] == "http://x/mcp" and entry["enabled_tools"] == ["fl_status"]
+    assert "env" not in entry and "command" not in entry
+
+    cfg = tmp_path / ".cursor" / "mcp.json"
+    cfg.parent.mkdir()
+    mine = {"command": "old", "args": [], "env": {"FL_MCP_PORT": "A"}, "disabled": True}
+    cfg.write_text(json.dumps({"mcpServers": {"fl-studio": mine}}), encoding="utf-8")
+    clients.install_client("cursor", source="local", project=tmp_path)
+    entry = json.loads(cfg.read_text(encoding="utf-8"))["mcpServers"]["fl-studio"]
+    assert entry["command"] == sys.executable
+    assert entry["env"] == {"FL_MCP_PORT": "A"} and entry["disabled"] is True
+
+
+def test_claude_code_is_registered_again_with_the_same_settings(monkeypatch, tmp_path):
+    cfg = tmp_path / ".claude.json"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr(shutil, "which", lambda name: "claude" if name == "claude" else None)
+    seen, words, refuse = [], [], []
+
+    def run(argv, **kw):
+        """`claude mcp` as version 2.1 does it: a name that is there is refused."""
+        seen.append(argv[2])
+        words.append(argv[-1])
+        servers = json.loads(cfg.read_text(encoding="utf-8"))["mcpServers"]
+        if argv[2] == "remove":
+            del servers["fl-studio"]
+        elif "fl-studio" in servers or argv[-1] in refuse:
+            return SimpleNamespace(returncode=1, stdout="", stderr="already exists")
+        else:
+            servers["fl-studio"] = json.loads(argv[-1])
+        cfg.write_text(json.dumps({"mcpServers": servers}), encoding="utf-8")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    def entry():
+        return json.loads(cfg.read_text(encoding="utf-8"))["mcpServers"]["fl-studio"]
+
+    monkeypatch.setattr(subprocess, "run", run)
+    same = {"type": "stdio", "command": sys.executable, "args": ["-m", "fl_mcp"], "env": {}}
+    cfg.write_text(json.dumps({"mcpServers": {"fl-studio": same}}), encoding="utf-8")
+    assert clients.install_client("claude-code", source="local")["written"] is False
+    assert seen == []
+
+    odd = 'a "b" & 100% ^ | C:\\x\\'
+    old = {**same, "command": "old", "env": {"FL_MCP_PORT": odd}, "timeout": 5}
+    cfg.write_text(json.dumps({"mcpServers": {"fl-studio": old}}), encoding="utf-8")
+    assert clients.install_client("claude-code", source="local")["written"] is True
+    assert entry() == {**same, "env": {"FL_MCP_PORT": odd}, "timeout": 5}
+    assert not set("&%^|") & set(words[-1])  # cmd.exe would act on them
+    clients.install_client("claude-code", transport="http", url="http://x/mcp")
+    assert entry() == {"type": "http", "url": "http://x/mcp", "timeout": 5}
+
+    before = entry()
+    refuse.append(json.dumps({"type": "http", "url": "http://y/mcp", "timeout": 5}))
+    with pytest.raises(RuntimeError, match="The entry was"):
+        clients.install_client("claude-code", transport="http", url="http://y/mcp")
+    assert entry() == before  # put back
 
 
 def test_a_codex_config_that_would_lose_a_setting_is_left_alone():

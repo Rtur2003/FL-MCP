@@ -327,7 +327,7 @@ def _config(args: argparse.Namespace) -> int:
             print(exc, file=sys.stderr)
             return 1
         title = clients.CLIENTS[args.client][0]
-        if res["method"] == "cli":
+        if res["method"] == "cli" and res["written"]:
             print(f"Registered {title} via: {' '.join(res['command'])}")
         elif res["written"]:
             bak = f" (backup: {res['backup']})" if res["backup"] else ""

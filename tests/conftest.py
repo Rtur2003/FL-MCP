@@ -31,7 +31,8 @@ def isolated_home(monkeypatch, tmp_path_factory):
     home = str(tmp_path_factory.mktemp("home"))
     monkeypatch.setenv("HOME", home)
     monkeypatch.setenv("USERPROFILE", home)
-    monkeypatch.delenv("FL_MCP_DIR", raising=False)
+    for name in ("FL_MCP_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME"):
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture(autouse=True)

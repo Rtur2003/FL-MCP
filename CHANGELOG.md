@@ -47,6 +47,9 @@ All notable changes to FL-MCP are documented here. The format follows
 - **A project or score file that is missing, is a folder, or is no whole zip or JSON file** gave a raw system error in `diff`, `audit`, `inspect` and `score`. The message says which file it is and what is wrong with it.
 - **A playlist edit with a number where a list belongs**, such as `"points": 120`, gave a raw Python error. So did `transcribe` with blank `ops`.
 - **`fl_library plugins` for "autotune"** put Tuner first, which only shows the pitch. The answer is the plugins that correct it.
+- **Registering a client again erased what the user had set on the `fl-studio` entry**, such as `env` with `FL_MCP_PORT` or a timeout. `setup`, `onboard`, `config --write` and the Studio keep it now.
+- **Claude Code refused a second registration** ("already exists"), so a change from stdio to HTTP never got there. The old entry is replaced, and put back if that fails.
+- **Codex gave up on FL-MCP too early**: its entry had no time limits of its own, and a first start that downloads the package, or an export of a long song, takes more time than Codex waits. The entry now sets both limits.
 - **Four buttons of the Studio** (poller, stop, clear log, rescan templates) said "done" when the request had failed.
 - **Autostart on macOS and Linux, and the Linux launcher**, did not start when the path held `&`, `%`, `$` or a quote.
 - **`fl-mcp renders --clean`** counted folders that Windows had kept because a file in them was open.
