@@ -131,7 +131,7 @@ reachable by keyboard with a visible focus ring, no decoration that carries no i
 
 - Done: a notebook per project, with a plan that another session or another model picks up (each
   finished step sets a checkpoint) and notes that follow the project's name, not the chat.
-- Roles that hand work to each other (producer, mixer, mastering) through the same notebook.
+- Done: roles that hand work to each other (producer, mixer, mastering) through the same notebook.
 
 ### 1.0.0: a contract
 
