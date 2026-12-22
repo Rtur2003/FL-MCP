@@ -31,6 +31,17 @@ def write_midi(path):
     mid.save(str(path))
 
 
+def test_a_note_that_is_never_let_go_sounds_to_the_end_of_its_track(tmp_path):
+    mid = mido.MidiFile(ticks_per_beat=480)
+    track = mido.MidiTrack()
+    track.append(mido.Message("note_on", note=60, velocity=90, time=480))
+    track.append(mido.MetaMessage("end_of_track", time=960))
+    mid.tracks.append(track)
+    mid.save(tmp_path / "held.mid")
+    score = reference.score_from_midi(tmp_path / "held.mid")
+    assert score["channels"][0]["events"] == [[1, 2, 60, 90]]
+
+
 def test_a_midi_file_becomes_a_score_in_beats(tmp_path):
     write_midi(tmp_path / "song.mid")
     score = reference.score_from_midi(tmp_path / "song.mid")

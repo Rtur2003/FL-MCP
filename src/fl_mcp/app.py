@@ -19,6 +19,7 @@ import importlib.util
 import json
 import os
 import platform
+import re
 import shutil
 import socket
 import subprocess
@@ -654,13 +655,18 @@ def install_app_shortcut(*, base_dir: Path | None = None) -> dict[str, Any]:
         lnk = programs / "FL-MCP Studio.lnk"
         if base_dir is None:
             arg_str = subprocess.list2cmdline(args) if args else ""
+
+            def quoted(text: str) -> str:
+                # PowerShell reads nothing inside single quotes, and takes curly ones for them too
+                return "'" + re.sub("(['\u2018-\u201b])", r"\1\1", text) + "'"
+
             ps = (
                 "$s=(New-Object -COM WScript.Shell).CreateShortcut("
-                + json.dumps(str(lnk))
+                + quoted(str(lnk))
                 + ");"
-                + f"$s.TargetPath={json.dumps(exe)};"
-                + f"$s.Arguments={json.dumps(arg_str)};"
-                + f"$s.IconLocation={json.dumps(str(icon_file) + ',0')};"
+                + f"$s.TargetPath={quoted(exe)};"
+                + f"$s.Arguments={quoted(arg_str)};"
+                + f"$s.IconLocation={quoted(str(icon_file) + ',0')};"
                 + "$s.Description='FL-MCP Studio';$s.Save()"
             )
             subprocess.run(

@@ -28,17 +28,15 @@ _MOD = re.compile(r"r|x\d+|\^[+-]?\d+(?:\.\d+)?|/\d+|@[+-]?\d+(?:\.\d+)?")
 
 def grid_beats(value: Any) -> float:
     """A note value as beats: 1/4 is one beat, 1/16 a quarter, 1/8t a triplet, 1/8d dotted."""
-    if isinstance(value, (int, float)):
-        return float(value)
     text = str(value).strip().lower()
     m = _GRID.match(text)
-    if m:
-        beats = 4.0 * int(m[1]) / int(m[2])
-        return beats * (2.0 / 3.0 if m[3] == "t" else 1.5 if m[3] == "d" else 1.0)
     try:
-        return float(text)
-    except ValueError:
-        raise ValueError(f"bad grid '{value}': use 1/16, 1/8t, 1/8d or a number of beats") from None
+        beats = 4.0 * int(m[1]) / int(m[2]) if m else float(text)
+    except (ValueError, ZeroDivisionError):
+        beats = 0.0
+    if not 0 < beats < math.inf:
+        raise ValueError(f"bad grid '{value}': use 1/16, 1/8t, 1/8d or a number of beats")
+    return beats * (2.0 / 3.0 if m and m[3] == "t" else 1.5 if m and m[3] == "d" else 1.0)
 
 
 def parse_recipe(recipe: Any) -> list[dict[str, Any]]:

@@ -68,10 +68,29 @@ def _user32():
     return u32
 
 
+def _program(u32: Any, hwnd: int) -> int:
+    pid = ctypes.c_ulong(0)
+    u32.GetWindowThreadProcessId(ctypes.c_void_p(hwnd), ctypes.byref(pid))
+    return int(pid.value)
+
+
+def _menu_of(u32: Any, mains: list[int]) -> int:
+    """The menu window of the program one of `mains` belongs to. Other programs made with Delphi
+    have menus of the same class."""
+    hwnd, ours = 0, None
+    while hwnd := int(u32.FindWindowExW(None, ctypes.c_void_p(hwnd), CLASS, None) or 0):
+        ours = ours or {_program(u32, main) for main in mains}
+        if _program(u32, hwnd) in ours:
+            return hwnd
+    return 0
+
+
 def window() -> int:
-    """The open context menu's window handle, or 0 (also 0 away from Windows)."""
+    """The window handle of FL's open context menu, or 0 (also 0 away from Windows)."""
+    from fl_mcp import capture
+
     u32 = _user32()
-    return int(u32.FindWindowW(CLASS, None)) if u32 is not None else 0
+    return _menu_of(u32, [h for h, _ in capture.fl_windows()]) if u32 is not None else 0
 
 
 def wait_window(timeout: float = 0.6) -> int:

@@ -12,6 +12,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from fl_mcp import paths
+
 NAME = "fl-studio"
 REPO = "https://github.com/Rtur2003/FL-MCP"
 # GitHub packs this itself, so nobody needs Git. The name fl-mcp on PyPI is not ours: a command
@@ -318,18 +320,6 @@ def snippet(
     return where, json.dumps({key: {NAME: _server_entry(client, cmd, args)}}, indent=2)
 
 
-def _back_up(target: Path) -> Path:
-    """Copy a config beside itself without replacing an earlier copy: .bak, .bak2, .bak3."""
-    for n in range(1, 1000):
-        bak = Path(f"{target}.bak{n if n > 1 else ''}")
-        if not bak.exists():
-            shutil.copy2(target, bak)
-            return bak
-        if bak.read_bytes() == target.read_bytes():
-            return bak
-    raise ValueError(f"too many backups beside {target}")
-
-
 def _merge_json(existing: str, key: str, name: str, entry: dict[str, Any]) -> str:
     data: Any = json.loads(existing) if existing.strip() else {}
     if not isinstance(data, dict):
@@ -486,7 +476,7 @@ def install_client(
     if not dry_run and changed:
         target.parent.mkdir(parents=True, exist_ok=True)
         if target.exists():
-            backup = str(_back_up(target))
+            backup = str(paths.back_up(target))
         target.write_text(updated, encoding="utf-8")
     return {
         "client": client,

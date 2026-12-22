@@ -176,13 +176,15 @@ def _tuning(np: Any, pitches: Any, weight: Any) -> float:
 
 
 def _tempo(np: Any, starts: Any) -> tuple[float, float]:
-    """The tempo whose beats and eighths the notes start on best, and how well they do (0 to 1)."""
+    """The tempo whose beats and eighths the notes start on best, and how well they do (0 to 1).
+    A few notes fit any tempo: below 8 of them it is worth less."""
     tempos = np.arange(60, 180, 0.1)
     turns = 2j * np.pi * starts[None, :] * tempos[:, None] / 60
     fit = [abs(np.exp(turns * k).mean(axis=1)) for k in (1, 2, 4)]
     likely = np.exp(-(np.log2(tempos / 110) ** 2) / (2 * 0.6**2))
     best = int(((fit[0] + fit[1] + 0.5 * fit[2]) * likely).argmax())
-    return round(float(tempos[best]), 1), round(float((fit[0] + fit[1])[best] / 2), 2)
+    sure = float((fit[0] + fit[1])[best] / 2) * min(1.0, (len(starts) - 1) / 7)
+    return round(float(tempos[best]), 1), round(sure, 2)
 
 
 def _on_grid(rows: list[list[float]], grid: float) -> list[list[float]]:
@@ -240,6 +242,8 @@ def transcribe(
     if len(x) / fs > MAX_SECONDS:
         raise ValueError(f"the file is {len(x) / fs:.0f} s long; hum reads up to {MAX_SECONDS:.0f}")
     mono = x.mean(axis=1).astype("float64")
+    if not float(np.abs(mono).max(initial=0.0)) > 1e-3:  # -60 dBFS
+        raise ValueError("the file is silent")
     y = audio._resample_1d(np, signal, mono, fs, FS)
     n = max(1, len(y) // HOP)
     frames = audio._basic_pitch_frames(np, signal, mono, fs)

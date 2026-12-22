@@ -835,7 +835,9 @@ def main(argv: list[str] | None = None) -> None:
         "--keep-audio", action="store_true", help="keep FL64.exe audio unmuted during capture"
     )
     cap.add_argument(
-        "--no-play", action="store_true", help="do not auto-toggle Spacebar playback during capture"
+        "--no-play",
+        action="store_true",
+        help="do not press Space to start and stop playback (it must be stopped before)",
     )
     cap.add_argument("--json", action="store_true", help="output JSON")
     cap.add_argument("--project", help="open this .flp in FL first and wait for it to load")

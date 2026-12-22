@@ -28,6 +28,13 @@ All notable changes to FL-MCP are documented here. The format follows
 - **Section names such as `Intro (kısa)`** were not recognised, because every `I` in a name with Turkish letters became `ı`.
 - **`fl-mcp service stop` could end another program** when the service's own files were damaged: its process number alone is no proof any more. `service restart` says when the old service could not be stopped instead of starting a second one.
 - **`off` written into `desktop.on` by hand** left desktop control on.
+- **`fl-mcp desktop off` did not stop a server that was running**: `fl_desk` worked until the AI client was started again. It now refuses at once.
+- **`fl_desk` clicked beside FL Studio** when its window had moved or changed size since the last screenshot. That click is refused, and so is one on another program in a picture of the whole screen. `macro=save` says when FL asks for a name instead of `saved`.
+- **Loading a plugin could answer the menu of another program** that is made with Delphi, as FL is. Only a menu of FL's own process is answered.
+- **Patching a SoundFont in place a second time** replaced the `.bak` of the original with the patched font. Later copies get `.bak2`, `.bak3`.
+- **`transcribe ops=hum` heard a note and a key in silence**, and was sure of the tempo of a single note.
+- **`separate` with two songs of the same name**, such as `mix.wav` from two folders, wrote the second song's stems over the first's. The second gets a folder `mix-2`.
+- **An MP3 that could not be encoded** left a broken file in place of the one made before. Notes of a MIDI file that never end are kept, up to the end of their track. A section time such as `nan` is refused.
 - **A model or soundfont that came only in part** counted as installed for good. `fl-mcp vault download` checks the files it finds against the catalog's SHA-256 and fetches a damaged one again.
 - **Client configs with a byte order mark**, as Windows PowerShell writes them, were refused. On Python 3.10 Codex's `config.toml` was changed without a parser to check the result; it has one now (`tomli`), and an edit that would change another setting is refused.
 - **Stems of a project with brackets in its name**, such as `Beat [v2]`, were not found, and those of `Beat 2` in the same folder were taken for them.

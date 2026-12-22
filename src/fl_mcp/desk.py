@@ -220,6 +220,7 @@ class Shot:
     origin: tuple[int, int]
     scale: float
     size: tuple[int, int]
+    fl: tuple[int, int, int, int] | None = None  # where FL's main window was
 
 
 def _json(path: Path) -> Any:
@@ -361,6 +362,7 @@ class Desk:
                 )
             if captured is not None:
                 png, w2, h2 = captured
+                main = self.find_fl() or main  # a minimized window has its place only now
                 rect, title, background = main.rect, main.title, True
             else:
                 if cur_mode == "stealth":
@@ -384,7 +386,7 @@ class Desk:
                 finally:
                     self._restore_if_polite(front)
         scale = (w2 / rect[2]) if rect[2] > 0 else 1.0
-        self.last = Shot((rect[0], rect[1]), scale, (w2, h2))
+        self.last = Shot((rect[0], rect[1]), scale, (w2, h2), self._place())
         return png, {
             "of": title,
             "size": [w2, h2],
@@ -392,15 +394,26 @@ class Desk:
             "background": background,
         }
 
+    def _place(self) -> tuple[int, int, int, int] | None:
+        main = self.find_fl()
+        return main.rect if main else None
+
     def to_screen(self, x: int, y: int) -> tuple[int, int]:
         if self.last is None:
             raise DeskError("take a screenshot first (action=shot): positions are read off it")
         w, h = self.last.size
         if not (0 <= x < w and 0 <= y < h):
             raise DeskError(f"({x}, {y}) is outside the last screenshot, which is {w}x{h}")
-        return self.last.origin[0] + round(x / self.last.scale), self.last.origin[1] + round(
-            y / self.last.scale
-        )
+        if self.last.fl != self._place():
+            raise DeskError(
+                "FL Studio has moved or changed size since the last shot: take a new one"
+            )
+        sx = self.last.origin[0] + round(x / self.last.scale)
+        sy = self.last.origin[1] + round(y / self.last.scale)
+        frames = [w.rect for w in self.backend.windows() if self.is_fl(w)]
+        if not any(a <= sx < a + w and b <= sy < b + h for a, b, w, h in frames):
+            raise DeskError(f"({x}, {y}) is not on FL Studio, and input only goes to FL Studio")
+        return sx, sy
 
     # -- acting
 
@@ -644,13 +657,20 @@ class Desk:
 
     def save(self) -> dict[str, Any]:
         prev = self.backend.foreground()
+        before = {w.handle for w in self.backend.windows()}
         try:
             self._keys("mod+s")
             self.sleep(1.0)
-            return {
-                "saved": True,
-                "note": "an untitled project opens a Save As dialog: see the shot",
-            }
+            asks = [
+                w.title for w in self.backend.windows() if self.is_fl(w) and w.handle not in before
+            ]
+            if asks:
+                return {
+                    "saved": False,
+                    "dialog": asks[0],
+                    "note": "FL Studio asks first, for a new project its name: see the shot",
+                }
+            return {"saved": True}
         finally:
             self._restore_if_polite(prev)
 

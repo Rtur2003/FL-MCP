@@ -1,5 +1,7 @@
+import filecmp
 import os
 import re
+import shutil
 import sys
 import time
 from collections.abc import Callable
@@ -44,6 +46,18 @@ def unused(path: Path) -> Path:
         k += 1
         found = path.with_name(f"{path.stem}-{k}{path.suffix}")
     return found
+
+
+def back_up(target: Path) -> Path:
+    """Copy a file beside itself without replacing an earlier copy: .bak, .bak2, .bak3."""
+    for n in range(1, 1000):
+        bak = Path(f"{target}.bak{n if n > 1 else ''}")
+        if not bak.exists():
+            shutil.copy2(target, bak)
+            return bak
+        if filecmp.cmp(bak, target, shallow=False):
+            return bak
+    raise ValueError(f"too many backups beside {target}")
 
 
 def logs_dir() -> Path:

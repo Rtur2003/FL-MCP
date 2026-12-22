@@ -98,6 +98,7 @@ class _Job(threading.Thread):
         weight = np.zeros(long, "float32")
         rest = 0.0
         self.folder.mkdir(parents=True, exist_ok=True)
+        (self.folder / "source.txt").write_text(f"{self.source}\n", encoding="utf-8")
         parts = [self.folder / f"{n}.part" for n in names]
         files = [sf.SoundFile(p, "w", rate, 2, "FLOAT", format="WAV") for p in parts]
         try:
@@ -152,6 +153,20 @@ class _Job(threading.Thread):
 _JOBS: dict[tuple[str, int, str, str], _Job] = {}
 
 
+def _folder(base: Path, source: Path) -> Path:
+    """A folder named after the song. Two songs of one name (mix.wav) do not share it."""
+    for n in range(1, 1000):
+        folder = (base / (source.stem if n == 1 else f"{source.stem}-{n}")).resolve()
+        note = folder / "source.txt"
+        try:
+            whose = {note.read_text(encoding="utf-8").strip()}
+        except OSError:
+            whose = {key[0] for key in _JOBS if key[2] == str(folder)}
+        if whose <= {str(source)}:
+            return folder
+    raise ValueError(f"too many songs named {source.stem} in {base}")
+
+
 def run(
     path: str | Path, out_dir: str | Path | None = None, wait_s: float = WAIT_S
 ) -> dict[str, Any]:
@@ -169,7 +184,7 @@ def run(
     if not source.is_file():
         raise ValueError(f"file not found: {source}")
     base = Path(out_dir).expanduser() if out_dir else paths.data_dir() / "exports" / "stems"
-    folder = (base / source.stem).resolve()
+    folder = _folder(base, source)
     key = (str(source), source.stat().st_mtime_ns, str(folder), str(model))
     job = _JOBS.get(key)
     if job is None or not job.usable():

@@ -7,6 +7,7 @@ Ported from the D:\\FL `senses_deliver.py` delivery packager so any score JSON (
 from __future__ import annotations
 
 import math
+import os
 import shutil
 import subprocess
 from collections.abc import Mapping, Sequence
@@ -187,12 +188,15 @@ def encode_mp3(
         raise ValueError(f"cover image not found: {art}")
     out = Path(mp3).expanduser()
     out.parent.mkdir(parents=True, exist_ok=True)
+    part = out.with_name(f"{out.stem}.part.mp3")
     cmd = build_mp3_cmd(
-        ff, src, out, cover=art, title=title, artist=artist, album=album, bitrate=bitrate
+        ff, src, part, cover=art, title=title, artist=artist, album=album, bitrate=bitrate
     )
     res = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    if res.returncode != 0 or not out.is_file():
+    if res.returncode != 0 or not part.is_file():
+        part.unlink(missing_ok=True)  # an MP3 made before stays
         raise ValueError(f"ffmpeg MP3 encode failed (code {res.returncode}): {res.stderr[-300:]}")
+    os.replace(part, out)
     return {"mp3": str(out), "bytes": out.stat().st_size, "cover": bool(art)}
 
 

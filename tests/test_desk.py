@@ -5,6 +5,7 @@ import json
 import struct
 import sys
 import zlib
+from dataclasses import replace
 
 import pytest
 
@@ -191,6 +192,28 @@ def test_clicking_before_any_shot_or_off_the_picture_is_refused():
     assert fake.log == []
 
 
+def test_a_click_is_refused_when_fl_is_not_where_the_shot_showed_it():
+    d, fake, _ = make(front=FL)
+    d.shot()
+    moved = replace(FL, rect=(700, 400, 1600, 900))
+    fake.wins, fake.front = [BROWSER, moved], moved
+    with pytest.raises(DeskError, match="moved or changed size"):
+        d.point("click", 10, 10)
+    d.shot()
+    d.point("click", 10, 10)
+    assert fake.log == [("mouse", "click", 710, 410, None, None, 0)]
+
+
+def test_a_click_beside_fl_on_the_whole_screen_is_refused():
+    d, fake, _ = make(front=FL)
+    d.shot(full=True)
+    with pytest.raises(DeskError, match="not on FL Studio"):
+        d.point("click", 5, 5)
+    with pytest.raises(DeskError, match="not on FL Studio"):
+        d.point("drag", 800, 400, 5, 5)
+    assert fake.log == []
+
+
 def test_the_whole_screen_can_be_captured_too():
     d, fake, _ = make(front=FL)
     _, meta = d.shot(full=True)
@@ -281,8 +304,10 @@ def test_open_and_save(tmp_path):
     with pytest.raises(DeskError, match="not an existing .flp"):
         d.open_project(tmp_path / "nope.flp")
     fake.log.clear()
-    d.save()
-    assert fake.log == [("key", "ctrl+s")]
+    assert d.save() == {"saved": True} and fake.log == [("key", "ctrl+s")]
+    fake.on_key = lambda combo: fake.wins.append(DIALOG)  # a new project has no name yet
+    out = d.save()
+    assert out["saved"] is False and out["dialog"] == "Save as"
 
 
 def test_the_foreground_is_checked_before_every_macro_step(tmp_path):

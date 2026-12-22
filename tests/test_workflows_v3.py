@@ -361,6 +361,17 @@ def test_mp3_command_encode_and_package(monkeypatch, tmp_path):
     cover.write_bytes(b"png")
     got = deliver.encode_mp3(wav, tmp_path / "o.mp3", cover=cover, title="X")
     assert got["cover"] is True and Path(got["mp3"]).is_file()
+    made = Path(got["mp3"]).read_bytes()
+
+    def broken_run(argv, **_k):
+        Path(argv[-1]).write_bytes(b"ID")
+        return type("R", (), {"returncode": 1, "stderr": "no space left"})()
+
+    with monkeypatch.context() as m:
+        m.setattr(deliver.subprocess, "run", broken_run)
+        with pytest.raises(ValueError, match="no space left"):
+            deliver.encode_mp3(wav, tmp_path / "o.mp3")
+    assert Path(got["mp3"]).read_bytes() == made and not list(tmp_path.glob("*.part*"))
     with pytest.raises(ValueError, match="wav not found"):
         deliver.encode_mp3(tmp_path / "nope.wav", tmp_path / "n.mp3")
     with pytest.raises(ValueError, match="cover image not found"):

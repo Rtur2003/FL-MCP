@@ -468,6 +468,13 @@ async def test_audio_status_and_missing_libraries_are_explained(mixdown, monkeyp
     assert "audio extra" in error
 
 
+def test_a_section_needs_a_time_that_is_a_number():
+    assert server._parse_sections("0:Intro,Verse@30") == [(0.0, "Intro"), (30.0, "Verse")]
+    for bad in ("nan:Chorus", "Chorus@inf", "x:Chorus"):
+        with pytest.raises(ToolError, match="bad section"):
+            server._parse_sections(f"30:Verse,{bad}")
+
+
 # ---- fl_desk (opt-in)
 
 import base64  # noqa: E402
@@ -504,6 +511,18 @@ async def test_the_desk_tool_exists_only_when_asked_for():
     async with Client(server.mcp) as client:
         names = [t.name for t in (await client.list_tools()).tools]
     assert ("fl_desk" in names) is desk.enabled()
+
+
+async def test_switching_the_desk_off_stops_a_running_server(screen, monkeypatch):
+    monkeypatch.delenv("FL_MCP_DESKTOP")
+    desk.set_enabled("off")
+    for args in ({"action": "shot"}, {"action": "key", "keys": "enter"}):
+        said = await desk_call(args, expect_error=True)
+        assert "desktop control is off" in said.content[0].text
+    assert screen.log == [] and screen.captured == []
+    desk.set_enabled("polite")
+    await desk_call({"action": "key", "keys": "enter"})
+    assert screen.log == [("key", "enter")]
 
 
 async def test_the_desk_schema_is_as_plain_as_the_others():

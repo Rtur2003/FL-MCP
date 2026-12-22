@@ -179,9 +179,12 @@ def test_sf2_inspect_and_patch_release(tmp_path: Path):
     assert [g[0] for g in z1_gens] == [38, 53]
 
     # In-place patching creates .bak
+    before = src.read_bytes()
     in_place = sf2.patch_sf2_release(src, 3.0, backup=True)
     assert in_place["backup"] == str(src) + ".bak"
-    assert Path(in_place["backup"]).is_file()
+    assert Path(in_place["backup"]).read_bytes() == before
+    again = sf2.patch_sf2_release(src, 4.0, backup=True)  # the first copy is the original
+    assert again["backup"] == str(src) + ".bak2" and Path(str(src) + ".bak").read_bytes() == before
 
     with pytest.raises(sf2.Sf2Error):
         sf2.patch_sf2_release(src, "nonexistent_preset")
@@ -253,6 +256,8 @@ def test_render_fl_prefs_saves_and_restores_registry(monkeypatch):
 
 def test_calibrate_build_flp_and_analyze_wav(tmp_path: Path):
     tpl = _make_sf_template(tmp_path / "tpl.flp")
+    with pytest.raises(flp.FlpError, match="name of its own"):
+        calibrate.build_calibration_flp(tpl, [{"name": "Flute"}], tpl)
     out_flp = tmp_path / "cal.flp"
     built = calibrate.build_calibration_flp(
         tpl,

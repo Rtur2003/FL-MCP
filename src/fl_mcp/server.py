@@ -946,6 +946,13 @@ def _render_blocking(
     return render.render(flp, fmt, **kwargs)
 
 
+def _section_time(text: str) -> float:
+    seconds = float(text.strip())
+    if not math.isfinite(seconds):
+        raise ValueError(f"{text} is no time")
+    return seconds
+
+
 def _parse_sections(spec: str) -> list[tuple[float, str]]:
     out: list[tuple[float, str]] = []
     for raw in spec.split(","):
@@ -955,14 +962,14 @@ def _parse_sections(spec: str) -> list[tuple[float, str]]:
         if ":" in part:
             t_s, _, label = part.partition(":")
             try:
-                out.append((float(t_s.strip()), label.strip() or f"{t_s.strip()}s"))
+                out.append((_section_time(t_s), label.strip() or f"{t_s.strip()}s"))
                 continue
             except ValueError:
                 pass
         if "@" in part:
             label, _, t_s = part.partition("@")
             try:
-                out.append((float(t_s.strip()), label.strip() or f"{t_s.strip()}s"))
+                out.append((_section_time(t_s), label.strip() or f"{t_s.strip()}s"))
                 continue
             except ValueError:
                 pass
@@ -1291,6 +1298,8 @@ async def fl_desk(
     type enters text, key presses combos (blocked: closing and system keys). Input only goes to FL
     and stops if the mouse is in the top-left corner. macro: script applies queued piano roll
     notes, export renders the open project to audio, open loads a .flp, save saves."""
+    if action != "status" and not desk.enabled():
+        raise ToolError("desktop control is off: `fl-mcp desktop polite` in a terminal turns it on")
     if action not in ("status", "shot", "wait"):
         _require_writable(f"run fl_desk action={action}", stage=False)
         harmless = action == "macro" and macro in ("export", "launch", "dismiss")

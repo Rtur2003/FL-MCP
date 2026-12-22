@@ -46,6 +46,11 @@ def score_from_midi(path: str | Path) -> dict[str, Any]:
                 parts.setdefault((ti, msg.channel), {"events": []})["events"].append(
                     [round(start / tpb, 4), round(max(1, tick - start) / tpb, 4), msg.note, vel]
                 )
+        for (ch, note), starts in held.items():  # never let go: they sound to the track's end
+            parts.setdefault((ti, ch), {"events": []})["events"] += [
+                [round(start / tpb, 4), round(max(1, tick - start) / tpb, 4), note, vel]
+                for start, vel in starts
+            ]
     channels = []
     for (ti, ch), part in sorted(parts.items()):
         if not part["events"]:

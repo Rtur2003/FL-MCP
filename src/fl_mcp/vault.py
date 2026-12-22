@@ -337,7 +337,7 @@ def _is_whole(item: dict[str, Any], dest: Path, least: int) -> bool:
 
 def _put(dest: Path, data: bytes) -> None:
     """Write a file so that a stop halfway leaves no part of it under its name."""
-    part = dest.with_suffix(".part")
+    part = dest.with_name(dest.name + ".part")
     part.write_bytes(data)
     part.replace(dest)
 

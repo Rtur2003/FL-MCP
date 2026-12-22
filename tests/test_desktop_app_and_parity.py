@@ -82,6 +82,18 @@ def test_open_studio_window_prefers_chromeless_app_over_browser(monkeypatch, tmp
     studio_app._RUNTIME_CACHE = None
 
 
+def test_the_windows_shortcut_takes_any_folder_name(tmp_path, monkeypatch):
+    ran = []
+    monkeypatch.setenv("FL_MCP_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "it's $HOME"))
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(studio_app, "_shortcut_exec_parts", lambda: (r"D:\a`b\$x.exe", ["a b"]))
+    monkeypatch.setattr(studio_app.subprocess, "run", lambda argv, **_k: ran.append(argv[-1]))
+    studio_app.install_app_shortcut()
+    assert "it''s $HOME" in ran[0] and r"$s.TargetPath='D:\a`b\$x.exe';" in ran[0]
+    assert """$s.Arguments='"a b"';""" in ran[0]
+
+
 def test_app_shortcuts_generate_native_bundles_across_oses(tmp_path, monkeypatch):
     monkeypatch.setenv("FL_MCP_DIR", str(tmp_path / "data"))
     monkeypatch.setattr(studio_app, "_shortcut_exec_parts", lambda: ("/usr/bin/fl-mcp-studio", []))
