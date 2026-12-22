@@ -824,3 +824,10 @@ def test_render_waits_for_a_file_fl_still_holds(tmp_path, monkeypatch):
     assert len(calls) == 4 and naps == [0.5, 0.5, 0.5]
     calls.clear()
     assert render._wait_readable(wav, naps.append, tries=2) is False
+
+
+def test_the_stems_of_a_project_with_brackets_in_its_name(tmp_path):
+    for name in ("Beat [v2]_Kick.wav", "Beat 2_Kick.wav", "Beat v_Kick.wav"):
+        (tmp_path / name).write_bytes(b"x")
+    found = render._find_stems(tmp_path, "Beat [v2]", "wav", 0.0)
+    assert [f.name for f in found] == ["Beat [v2]_Kick.wav"]

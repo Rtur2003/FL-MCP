@@ -7,6 +7,7 @@ not at all, which is reported rather than hidden."""
 
 import contextlib
 import ctypes
+import glob
 import itertools
 import os
 import shlex
@@ -547,7 +548,7 @@ def _find_stems(folder: Path, stem: str, fmt: str, started: float) -> list[Path]
         return []
     hits = [
         f
-        for f in sorted(folder.glob(f"{stem}_*.{fmt}"))
+        for f in sorted(folder.glob(f"{glob.escape(stem)}_*.{fmt}"))
         if f.is_file() and f.stat().st_mtime >= started - 1
     ]
     return hits

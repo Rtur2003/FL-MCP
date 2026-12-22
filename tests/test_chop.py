@@ -367,6 +367,19 @@ def test_export_gives_a_score_that_rebuilds_the_audio(steps, tmp_path):
         run(steps, "export", tmp_path)
 
 
+def test_an_export_at_another_tempo_or_of_another_file_is_a_file_of_its_own(steps, tmp_path):
+    other = tmp_path / "other pack" / steps.name
+    other.parent.mkdir()
+    other.write_bytes(steps.read_bytes())
+    made = [
+        chop.run(path, "slice n=4; export", bpm=bpm, out_dir=tmp_path / "out")
+        for path, bpm in ((steps, 100), (steps, 140), (other, 140), (steps, 100))
+    ]
+    assert len({m["audio"] for m in made}) == 3 and made[0]["audio"] == made[3]["audio"]
+    tempos = [json.loads(open(m["score"], encoding="utf-8").read())["tempo"] for m in made]
+    assert tempos == [100, 140, 140, 100]
+
+
 def test_errors_say_what_to_write_instead(steps, tmp_path):
     for recipe, message in [
         ("order 0 1", "slice the audio first"),

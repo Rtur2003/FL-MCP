@@ -962,7 +962,8 @@ def run(
             raise ValueError(f"{op['op']} made the audio longer than {MAX_SECONDS:.0f} s")
     x = np.nan_to_num(np.asarray(x, dtype="float32"))
     src = Path(path).expanduser()
-    stamp = zlib.crc32(json.dumps(ops, sort_keys=True, default=str).encode() + src.name.encode())
+    made_of = json.dumps([ops, tempo, str(src.resolve())], sort_keys=True, default=str)
+    stamp = zlib.crc32(made_of.encode())
     stem = f"{src.stem}-{stamp:08x}"
     folder = Path(out_dir).expanduser() if out_dir else paths.data_dir() / "exports" / "chops"
     folder.mkdir(parents=True, exist_ok=True)
