@@ -10,7 +10,7 @@ import urllib.request
 import pytest
 from mcp import Client
 
-from fl_mcp import cli, dashboard, desk, server, telemetry
+from fl_mcp import cli, clients, dashboard, desk, server, telemetry
 from fl_mcp.bridge import FLError
 from fl_mcp.desk import Desk
 from tests import flpgen
@@ -225,6 +225,18 @@ def test_dashboard_http_and_poll(fl, tmp_path, monkeypatch):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_the_page_does_not_have_the_slow_parts_measured_each_time(tmp_path, monkeypatch):
+    monkeypatch.setenv("FL_MCP_DIR", str(tmp_path / "data"))
+    asked = []
+    monkeypatch.setattr(clients, "client_statuses", lambda: asked.append(1) or [len(asked)])
+    dashboard.dispatch_action({"action": "nothing"})
+    states = [dashboard.build_state(reuse=True)["clients"] for _ in range(3)]
+    assert states == [[1]] * 3
+    dashboard.dispatch_action({"action": "nothing"})  # an action may have changed any of it
+    assert dashboard.build_state(reuse=True)["clients"] == [2]
+    assert dashboard.build_state()["clients"] == [3]
 
 
 def test_cli_traffic_and_templates(tmp_path, monkeypatch, capsys):

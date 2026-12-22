@@ -3454,11 +3454,16 @@
       await runAction({ action: "produce_plan", genre, key, length }, `Composed ${genre} (${key})`);
     });
 
+    let asked = 0;
+
     async function refresh() {
+      asked += 1;
       try {
         const res = await fetch("/api/state", { cache: "no-store" });
         if (res.ok) render(await res.json());
-      } catch { }
+      } catch { } finally {
+        asked -= 1;
+      }
     }
 
     $("pollBtn").addEventListener("click", async () => {
@@ -3516,7 +3521,7 @@
     });
 
     refresh();
-    setInterval(() => { if (autoRefresh && document.visibilityState === "visible") refresh(); }, 1800);
+    setInterval(() => { if (autoRefresh && !asked && document.visibilityState === "visible") refresh(); }, 1800);
   </script>
 </body>
 
