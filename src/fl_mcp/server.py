@@ -327,7 +327,7 @@ async def fl_set(
     fx: Annotated[int | None, Field(description="channel mixer track")] = None,
     send: Annotated[int | None, Field(description="mixer route track")] = None,
     level: Annotated[float | None, Field(description="send 0-1, -1 unroute")] = None,
-    stereo: Annotated[float | None, Field(description="mixer sep -1..1")] = None,
+    stereo: Annotated[float | None, Field(description="1 wide, -1 mono")] = None,
     arm: Annotated[bool | None, Field(description="mixer rec arm")] = None,
     select: bool | None = None,
 ) -> str:
@@ -350,7 +350,11 @@ async def fl_set(
     props = {k: v for k, v in given.items() if v is not None}
     if not props:
         raise ToolError("nothing to change: pass at least one property")
+    if stereo is not None:
+        props["stereo"] = 0.0 - stereo  # FL counts the other way round: its 1 is mono
     res = await _fl({"o": "set", "k": kind, "i": index, "p": props})
+    if isinstance(res, dict) and isinstance(res.get("stereo"), int | float):
+        res["stereo"] = 0.0 - res["stereo"]
     if kind == "mixer" and isinstance(res, dict) and _mixer_pending(res, props):
         # FL Studio 2025 commits active/routed mixer edits on the next UI/mixer tick (~15-50 ms).
         extra_keys = {k: res[k] for k in ("stereo", "arm") if k in res}
