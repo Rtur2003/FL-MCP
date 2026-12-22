@@ -4,29 +4,26 @@ globs: *
 alwaysApply: true
 ---
 
----
-description: FL-MCP Autonomous FL Studio Production, Mixing, Mastering & Studio UI Rules
-globs: *
-alwaysApply: true
----
-
 <!-- BEGIN FL-MCP RULES -->
 # FL-MCP Autonomous Studio & Production Rules
 
 # FL-MCP Production & Arrangement Rulebook
 
 ## 1. Autonomous Workflow Pipeline
-1. **Inspect First (`fl_state`)**: Always read the active project state (`status`, `channels`, `mixer`, `patterns`, `plugins`) before adding or modifying patterns, notes, or channels.
+1. **Inspect First (`fl_status`, `fl_list`)**: Always read the active project state (`fl_status`, then `fl_list` for channels, mixer, patterns and plugins) before adding or modifying patterns, notes, or channels.
 2. **Choose or Seed Template (`fl_produce`)**:
    - FL Studio MIDI scripts cannot spawn generator channels from thin air without desktop UI interaction or a pre-seeded `.flp` template.
-   - Discover available `.flp` templates via `fl_produce(action="templates")` or seed a multi-channel project from `~/.fl-mcp/templates/` before writing multi-instrument arrangements.
+   - Discover available `.flp` templates via `fl_produce(action="inspect", template="list")` or seed a multi-channel project from `~/.fl-mcp/templates/` before writing multi-instrument arrangements.
 3. **Library & Vault First (`fl_library`)**:
    - Search indexed drum kits, `~/.fl-mcp/assets/samples/` (TR-808, TR-909, Dirt-Samples), `~/.fl-mcp/assets/soundfonts/` (`TimGM6mb.sf2`, `FluidR3_GM.sf2`), and `~/.fl-mcp/assets/midi/` before asking the user for external packs.
    - Match samples by spectral centroid, attack time, decay profile, and RMS energy (`fl_library(action="similar")`).
+4. **Reference & Detail (`fl://guide/compose`)**:
+   - Before writing a note-level score, read `fl://example/score` and inspect a reference piece with `fl_produce(action="inspect", template="<file.mid>")`.
+   - Inspect your own score `.json` the same way until `detail` is empty or every remaining line is a decision.
 
 ## 2. Piano Roll vs. Step Sequencer Routing
 - **Step Sequencer (`fl_steps`)**: Use for 16-step percussive triggers (kick, snare, clap, closed/open hats, rimshots) when pitch is static.
-- **Piano Roll (`fl_notes` / `fl_score`)**:
+- **Piano Roll (`fl_notes`) and scores (`fl_produce(action="score")`)**:
   - Mandatory for pitched 808 basslines, chord progressions, arpeggios, counter-melodies, and 32nd/triplet hi-hat rolls.
   - **FL Studio 2025/2026 Sandbox Rule**: Piano roll scripts execute inside `Settings/Piano roll scripts` and read/write `inbox.json` and `state.json` in that folder when `FL_MCP_DIR` is not overridden.
 
@@ -49,7 +46,7 @@ alwaysApply: true
 
 ## 1. Gain-Staging & Headroom Hierarchy
 1. **Pre-Mix Diagnostic (`fl_mix(action="doctor")`)**: Audit unrouted channels, clipping inserts (`>= 0.0 dBFS`), muted buses, and missing master safety limiters before moving faders.
-2. **Anchor-First Balance (`fl_mix(action="stage")`)**:
+2. **Anchor-First Balance (`fl_mix(action="balance")`)**:
    - **Kick & 808/Sub**: Anchor at `-9.0` to `-6.0 dBFS` individual peak so their summed bus sits near `-5.0 dBFS`.
    - **Snare / Clap / Lead Vocal**: Match perceived foreground punch (`-8.0` to `-6.5 dBFS`).
    - **Harmonic Bed (Keys, Pads, Guitars)**: Tuck `-14.0` to `-11.0 dBFS` with stereo width leaving center space for lead/vocal.
@@ -72,9 +69,9 @@ When comparing a foreground stem (vocal, lead synth, or kick) against a backing 
 
 # FL-MCP Mastering & Loudness Verification Rulebook
 
-## 1. Closed-Loop Render & Verification (`fl_render` + `fl_audio`)
+## 1. Closed-Loop Render & Verification (`fl_audio`)
 Never declare a mix or master complete based solely on mixer fader positions. Always execute the closed verification loop:
-1. Render a bounce via `fl_render` (or analyze the latest exported WAV/FLAC).
+1. Render a bounce via `fl_audio(action="render")` (or analyze the latest exported WAV/FLAC).
 2. Measure ITU-R BS.1770-4 loudness (`lufs_i`, `lufs_s_max`, `lufs_m_max`, `lra`), 4x oversampled `true_peak_db`, `crest_db`, stereo correlation (`corr`, `low_side_db`, `mono_loss_db`), and 7-band energy shares (`sub`, `bass`, `low_mid`, `mid`, `high_mid`, `high`, `air`).
 3. Apply corrective moves one parameter at a time and re-verify.
 
@@ -135,14 +132,14 @@ All FL-MCP Studio interfaces (`fl-mcp app`, `dashboard.html`, native Tkinter fal
 
 # FL-MCP Bridge, Binary & Desktop Safety Rulebook
 
-## 1. SysEx MIDI Bridge Protocol Invariants
-- **Non-Commercial SysEx ID (`0x7D`)**: All bridge frames between `fl_mcp` and `device_fl_mcp.py` use SysEx header `F0 7D <msg_id> <seq> <total> <payload_7bit> F7`.
+## 1. MIDI CC Bridge Protocol Invariants
+- **7-Bit MIDI CC Transport (No SysEx Buffer Limits)**: All bridge frames between `fl_mcp` and `device_FLMCP.py` use MIDI Control Change messages on Channel 15 (`REQ_CH=14`, host → FL) and Channel 16 (`RES_CH=15`, FL → host): `CC 102` (`BEGIN` + frame ID), `CC 103` (`DATA` 7-bit ASCII JSON bytes), and `CC 104`/`CC 105` (`SUM_A`/`SUM_B` Fletcher mod-127 checksum).
 - **Single-Flight Serialized I/O**: A virtual MIDI port handles one request-response transaction at a time. When multiple AI clients (Claude, Cursor, Antigravity, Studio UI) run concurrently, route through the persistent `fl-mcp service` daemon (`http://127.0.0.1:8765/mcp`) so MIDI access is serialized safely.
-- **7-Bit Payload Budget**: Keep individual command payloads compact; paginate large channel/mixer/plugin queries (`s`, `n`) rather than requesting unbounded dumps.
+- **7-Bit Payload Budget**: Keep individual command payloads compact (`MAX_REQ = 16384` bytes TX, `_MAX_OUT = 8192` bytes RX); paginate large channel/mixer/plugin queries (`s`, `n`) rather than requesting unbounded dumps.
 
-## 2. Non-Destructive `.flp` Binary Surgery (`fl_flp`)
-- **Read-Only Inspection Default**: `summary`, `channels`, `patterns`, `notes`, `arrangements`, `mixer`, and `verify` never mutate the source `.flp`.
-- **Mandatory Backup Before Write**: Whenever cloning or patching a binary `.flp` project (`clone`, `set_tempo`, `swap_samples`), write to a distinct output path or create an automatic `.bak` copy first, and run structural chunk verification (`FLhd` + `FLdt` event stream integrity) before returning success.
+## 2. Non-Destructive `.flp` Binary Surgery (`fl_produce`)
+- **Read-Only Inspection Default**: `fl_produce(action="inspect")` (summary, channels, patterns, automation and `verify`) never mutates the source `.flp`.
+- **Write To A New File**: The `fl_produce` actions that write a project (`flp`, `arrange`, `score`) save a new `.flp` under `~/.fl-mcp` and leave the source untouched; they run structural verification (`FLhd` + `FLdt` event stream integrity, `verify`) before returning success.
 
 ## 3. Desktop Automation Guardrails (`fl_desk`)
 - **Opt-In Kill Switch**: Desktop UI automation (`fl_desk`) is disabled unless `~/.fl-mcp/desktop.on` exists (`fl-mcp desktop polite|stealth|foreground`).
@@ -175,21 +172,21 @@ Use these verified expressions in **Fruity Formula Controller** (variables `a`, 
   - Unity `1:1` diagonal up to `-2.5 dBFS` (`0.75`), flat horizontal ceiling from `0.75 -> 1.0`. Shaves `2–3 dB` of transient needle peaks without dulling punch like a slow-release limiter.
 
 ## 3. Native `.fsc` Groove Quantization (`Alt+Q`) & Score Library
-FL-MCP ships **24 binary `.fsc` Score & Groove Quantization files** in `~/.fl-mcp/assets/scores/` and `Presets/Scores/FL-MCP/`:
+FL-MCP ships **24 binary `.fsc` Score & Groove Quantization files**. `fl-mcp vault download --target fl_studio` puts them in `~/.fl-mcp/assets/scores/` and `Presets/Scores/FL-MCP/`:
 - **Hardware Swing & Pocket Grids**: `MPC60_Swing_58pct.fsc`, `MPC60_Swing_62pct.fsc`, `MPC3000_Swing_66pct.fsc`, `SP1200_BoomBap_Pocket.fsc`, `J_Dilla_Lazy_Snare_Feel.fsc`, `House_Garage_Shuffle_16th.fsc`, `Reggaeton_Dembow_Grid.fsc`, `DnB_Amen_Break_Grid.fsc`.
 - **Trap & Drill Articulation Grids**: `Trap_HiHat_Roll_32nd_Stutter.fsc`, `Trap_HiHat_Triplet_Bounce.fsc`, `UK_Drill_Counter_Snare_Grid.fsc`, `808_Octave_Glide_Pattern.fsc`.
 - **12 Genre Harmonic Scores**: `Trap_Minor_140.fsc`, `Drill_Dark_Sliding_142.fsc`, `House_Piano_Stabs_124.fsc`, `Techno_Acid_303_132.fsc`, `LoFi_Rhodes_9ths_82.fsc`, `Synthwave_Arp_112.fsc`, `BoomBap_Soul_Chords_90.fsc`, `DnB_Liquid_Pads_174.fsc`, `RnB_NeoSoul_Voicings_96.fsc`, `Hyperpop_Supersaw_160.fsc`, `Ambient_Cathedral_70.fsc`, `Cinematic_Ostinato_100.fsc`.
 
 ## 4. Piano Roll Python Scripting (`flpianoroll` `.pyscript` API)
-FL-MCP installs both **5 Native FL-MCP Piano Roll Scripts** and **130+ Community Piano Roll Scripts** into `~/.fl-mcp/assets/pyscripts/` and `Settings/Piano roll scripts/`:
+FL-MCP ships **5 Piano Roll Scripts**. `fl-mcp vault download --target fl_studio` puts them in `~/.fl-mcp/assets/pyscripts/` and `Settings/Piano roll scripts/`; each works on the selected notes, or on all of them without a selection:
 - `FL-MCP Euclidean Rhythm.pyscript`: Bjorklund Euclidean rhythm generator (`Pulses`, `Steps`, `Rotation`, `MIDI Note`, `Velocity`).
-- `FL-MCP Trap Hat Roll Generator.pyscript`: Subdivides selected notes into `1/16`, `1/24 Triplet`, `1/32`, or `1/64` rolls with crescendo/decay ramps.
-- `FL-MCP 808 Glide & Sub Anchor.pyscript`: Centers sub-bass pan below `C3` (`MIDI 48`) and inserts octave portamento slide tails (`n.slide = True`).
-- `FL-MCP Humanize & Micro-Swing.pyscript`: Applies deterministic off-beat pocket swing (`ticks`) and velocity humanization.
-- `FL-MCP Voice-Leading Chord Voicer.pyscript`: Automatically opens closed bass intervals below `C3` (`MIDI 48`) up an octave to eliminate `180–320 Hz` mud.
+- `FL-MCP Trap Hat Roll Generator.pyscript`: Cuts notes into `1/16`, `1/24 Triplet`, `1/32`, or `1/64` rolls with crescendo/decay ramps.
+- `FL-MCP 808 Glide & Sub Anchor.pyscript`: Centers sub-bass pan below `C3` (`MIDI 48`) and ends each note that another one follows with an octave slide (`n.slide = True`).
+- `FL-MCP Humanize & Micro-Swing.pyscript`: Applies deterministic off-beat swing (percent of a 1/16) and velocity humanization.
+- `FL-MCP Voice-Leading Chord Voicer.pyscript`: Moves chord notes below `C3` (`MIDI 48`) that sit less than a fifth above the note under them up an octave, against `180–320 Hz` mud.
 
 ## 5. Single-Cycle Waveforms (`AKWF-FREE`) for 3x Osc, Sytrus & Harmor
-- `~/.fl-mcp/assets/waveforms/` contains **100+ single-cycle `600-sample` oscillator `.wav` files** (`AKWF_bw_blended`, `AKWF_fmsynth`, `AKWF_tb303`, `AKWF_obxd`, `AKWF_NES`, `AKWF_c64`, `AKWF_vgame`, `AKWF_epiano`, `AKWF_aguitar`, `AKWF_altosax`, `AKWF_violin`, `AKWF_cello`, `AKWF_theremin`).
+- `fl-mcp vault download --target waveforms` puts **169 single-cycle `600-sample` oscillator `.wav` files** (CC0) in `~/.fl-mcp/assets/waveforms/`: `AKWF_bw_saw`, `AKWF_bw_blended`, `AKWF_fmsynth`, `AKWF_vgame`, `AKWF_oscchip`, `AKWF_overtone`, `AKWF_eorgan`, `AKWF_piano`, `AKWF_epiano`, `AKWF_ebass`, `AKWF_aguitar`, `AKWF_altosax`, `AKWF_flute`, `AKWF_violin`, `AKWF_cello`, `AKWF_hvoice`, `AKWF_theremin`.
 - Load any `AKWF_*.wav` into **3x Osc** (Osc 1/2/3 ` Custom `?` shape), **Sytrus** (`OSC -> Convert shape to sine harmonics`), or **Harmor** (`IMG / Timbre` dropzone).
 
 <!-- END FL-MCP RULES -->
