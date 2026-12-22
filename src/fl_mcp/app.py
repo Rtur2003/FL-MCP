@@ -600,7 +600,13 @@ def _start_embedded_server(
     asgi = service_daemon.create_asgi_app(
         host=host, port=chosen_port, poll=poll, poll_interval=poll_interval
     )
-    cfg = uvicorn.Config(asgi, host=host, port=chosen_port, log_level="warning")
+    cfg = uvicorn.Config(
+        asgi,
+        host=host,
+        port=chosen_port,
+        log_level="warning",
+        timeout_graceful_shutdown=service_daemon.STOP_S,
+    )
     uv = uvicorn.Server(cfg)
     thread = threading.Thread(target=uv.run, name="fl-mcp-embedded", daemon=True)
     thread.start()

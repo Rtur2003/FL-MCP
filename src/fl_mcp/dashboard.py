@@ -11,6 +11,7 @@ Serves a dark DAW-styled local web UI on 127.0.0.1 that displays:
 
 from __future__ import annotations
 
+import contextlib
 import importlib.resources
 import importlib.util
 import json
@@ -751,6 +752,18 @@ def make_handler(bridge_factory: Any = Bridge) -> type[BaseHTTPRequestHandler]:
             self.end_headers()
             self.wfile.write(body)
 
+        def _stream_live(self, fresh: bool) -> None:
+            from fl_mcp import live
+
+            self.close_connection = True
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            with contextlib.suppress(OSError):  # the page was closed
+                for event in live.stream(fresh=fresh):
+                    self.wfile.write(event.encode("utf-8"))
+
         def _refused(self) -> bool:
             bound = str(self.server.server_address[0])
             refused = localonly.refusal(urlparse(self.path).path, self.headers, bound)
@@ -818,6 +831,9 @@ def make_handler(bridge_factory: Any = Bridge) -> type[BaseHTTPRequestHandler]:
                 from fl_mcp import vault
 
                 self._send_json(vault.status())
+                return
+            if parsed.path == "/api/live":
+                self._stream_live("fresh" in parse_qs(parsed.query, keep_blank_values=True))
                 return
             if parsed.path == "/api/guide":
                 found = guide_payload(parse_qs(parsed.query).get("key", [""])[0])
