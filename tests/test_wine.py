@@ -8,6 +8,7 @@ import os
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -212,7 +213,7 @@ def test_a_file_has_a_name_on_each_side(linux, pfx):
     assert wine.for_fl(outside) == z(outside)
     for file in (inside, outside):
         assert wine.from_fl(wine.for_fl(file)) == file
-    assert wine.from_fl("c:/USERS/Me/kick 1.WAV") == inside
+    assert wine.from_fl("c:/USERS/Me/kick 1.WAV").samefile(inside)
     assert wine.from_fl("\\\\?\\C:\\users\\me\\Kick 1.wav") == inside
     assert wine.from_fl("\\\\?\\unix\\home\\me\\a.wav") == Path("/home/me/a.wav")
     assert wine.from_fl("C:\\users\\you\\new.wav") == pfx / "drive_c/users/you/new.wav"
@@ -546,6 +547,7 @@ def test_the_midi_diagnosis_reads_the_registry_of_the_prefix(pfx, ports):
     assert good["configured"] and good["fl_name"] == "Midi Through Port-0"
     assert good["fl_key"] == "FL Studio 25" and good["issues"] == []
     text = REG.replace('"Port"="7"', '"Port"="3"').replace('MIDI input"="1"', 'MIDI input"="0"')
+    time.sleep(0.05)  # the clock of some systems moves in steps of 16 ms
     (pfx / "user.reg").write_text(text, encoding="utf-8")
     bad = install.diagnose_fl_midi()
     assert not bad["configured"]

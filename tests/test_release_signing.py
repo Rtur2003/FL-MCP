@@ -369,7 +369,9 @@ def test_the_document_checks_against_the_workflow_that_signs():
 
 
 def run_document(folder, command):
-    done = subprocess.run(command, cwd=folder, capture_output=True, text=True, timeout=60)
+    # Windows PowerShell finds none of its commands on the module path of a PowerShell 7 around it
+    env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
+    done = subprocess.run(command, cwd=folder, capture_output=True, text=True, timeout=60, env=env)
     return done.returncode, done.stdout + done.stderr
 
 
