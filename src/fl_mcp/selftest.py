@@ -215,22 +215,27 @@ class Run:
         name, vol, eq = self.call(read)
         probe = 0.5 if abs(vol - 0.5) > 0.05 else 0.6
         change = {"volume": probe, "name": "FL MCP test"}
-        self.call({"o": "set", "k": "mixer", "i": index, "p": change})
-        self.call({"o": "eq", "i": index, "b": 1, "g": -3.0 if eq > -2.0 else 0.0})
-        back = self.call({"o": "undo", "a": "to"})
-        now = self.call(read)
-        for _ in range(6):  # FL commits a mixer edit on its next tick
-            if now[0] == name and _near(now[1], vol, 0.02) and _near(now[2], eq, 0.1):
-                break
-            time.sleep(0.05)
-            now = self.call(read)
-        else:
-            self.call({"o": "set", "k": "mixer", "i": index, "p": {"volume": vol, "name": name}})
-            self.call({"o": "eq", "i": index, "b": 1, "g": eq})
-            raise RuntimeError(
-                f"rollback left track {index} at {now[1]:.2f} '{now[0]}' with its EQ at "
-                f"{now[2]:.1f} dB (was {vol:.2f} '{name}', {eq:.1f} dB); set back by hand"
-            )
+        returned = False
+        try:
+            self.call({"o": "set", "k": "mixer", "i": index, "p": change})
+            self.call({"o": "eq", "i": index, "b": 1, "g": -3.0 if eq > -2.0 else 0.0})
+            back = self.call({"o": "undo", "a": "to"})
+            for _ in range(7):  # FL commits a mixer edit on its next tick
+                now = self.call(read)
+                if now[0] == name and _near(now[1], vol, 0.02) and _near(now[2], eq, 0.1):
+                    returned = True
+                    break
+                time.sleep(0.05)
+            else:
+                raise RuntimeError(
+                    f"rollback left track {index} at {now[1]:.2f} '{now[0]}' with its EQ at "
+                    f"{now[2]:.1f} dB (was {vol:.2f} '{name}', {eq:.1f} dB); set back by hand"
+                )
+        finally:
+            if not returned:  # also when FL stopped answering halfway
+                was = {"volume": vol, "name": name}
+                self.call({"o": "set", "k": "mixer", "i": index, "p": was})
+                self.call({"o": "eq", "i": index, "b": 1, "g": eq})
         return (
             f"track {index} level, name and EQ changed, then {back['moved']} undo steps and "
             f"{back['restored']} restored values brought all three back"

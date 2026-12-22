@@ -392,6 +392,18 @@ def test_errors_say_what_to_write_instead(steps, tmp_path):
     ]:
         with pytest.raises(ValueError, match=message):
             run(steps, recipe, tmp_path)
+    for recipe, message in (
+        ("gain db=nan", "gain: db must be a number"),
+        ("gain loud", "gain: db must be a number"),
+        ("gain 500", "between -120 and 120"),
+        ("repeat n=inf", "repeat: n must be a number"),
+        ("throw n=1000", "n 1 to 64"),
+        ("throw time=1e9", "bad grid"),
+        ("fade out=1e9", "fade: out must be a number"),
+        ("stutter pitch=-900", "between -36 and 36"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            chop.run(steps, recipe, 120, tmp_path)
     with pytest.raises(ValueError, match="bpm must be"):
         chop.run(steps, "reverse", bpm=900, out_dir=tmp_path)
     with pytest.raises(ValueError, match="not found"):

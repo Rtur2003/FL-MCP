@@ -34,7 +34,7 @@ def grid_beats(value: Any) -> float:
         beats = 4.0 * int(m[1]) / int(m[2]) if m else float(text)
     except (ValueError, ZeroDivisionError):
         beats = 0.0
-    if not 0 < beats < math.inf:
+    if not 0 < beats <= 1024:
         raise ValueError(f"bad grid '{value}': use 1/16, 1/8t, 1/8d or a number of beats")
     return beats * (2.0 / 3.0 if m and m[3] == "t" else 1.5 if m and m[3] == "d" else 1.0)
 
@@ -82,13 +82,30 @@ def parse_recipe(recipe: Any) -> list[dict[str, Any]]:
     return ops
 
 
-def _num(op: dict[str, Any], key: str, default: float | None = None) -> float | None:
-    if op.get(key) is None:
+def _num(
+    op: dict[str, Any], key: str, default: float | None = None, place: int | None = None
+) -> float | None:
+    """The number of an option. `place` is where it stands when it is written without a name."""
+    value, args = op.get(key), op.get("args") or []
+    if value is None and place is not None and len(args) > place:
+        value = args[place]
+    if value is None:
         return default
     try:
-        return float(op[key])
+        number = float(value)
     except (TypeError, ValueError):
-        raise ValueError(f"{op['op']}: {key} must be a number, got '{op[key]}'") from None
+        number = math.nan
+    if not abs(number) <= (2**53 if key == "seed" else 1e6):
+        raise ValueError(f"{op['op']}: {key} must be a number up to 1000000, got '{value}'")
+    return number
+
+
+def _gain(op: dict[str, Any], key: str, default: float) -> float:
+    """An option in dB as the factor it stands for."""
+    db = _num(op, key, default) or 0.0
+    if abs(db) > 120:
+        raise ValueError(f"{op['op']}: {key} is in dB, between -120 and 120")
+    return 10.0 ** (db / 20.0)
 
 
 def _need(op: dict[str, Any], key: str) -> float:
@@ -321,7 +338,7 @@ def _op_slice(ctx: _Ctx, x: Any, op: dict[str, Any]) -> Any:
             raise ValueError("the slice grid is shorter than 32 samples")
         cuts = [int(round(k * step)) for k in range(int(math.ceil(len(x) / step - 1e-6)))]
     elif mode == "count":
-        n = int(_num(op, "n", float(args[1]) if len(args) > 1 else 8.0) or 8)
+        n = int(_num(op, "n", 8.0, place=1) or 8)
         if n < 2:
             raise ValueError("slice n must be 2 or more")
         cuts = [int(round(k * len(x) / n)) for k in range(n)]
@@ -466,6 +483,8 @@ def _op_stutter(ctx: _Ctx, x: Any, op: dict[str, Any]) -> Any:
     n = int(_num(op, "n", 4.0) or 4)
     decay = _num(op, "decay", 1.0) or 1.0
     climb = _num(op, "pitch", 0.0) or 0.0
+    if abs(climb) > 36:
+        raise ValueError("stutter: pitch is in semitones a step, between -36 and 36")
     if a < 0 or a + size > len(x) or size < 16 or n < 1:
         raise ValueError(f"stutter: the cell at={at} does not fit in the audio")
     piece = _fade(np, x[a : a + size], ctx.ms(2.0), ctx.ms(2.0))
@@ -542,8 +561,7 @@ def _rescale(ctx: _Ctx, factor: float) -> None:
 
 
 def _op_pitch(ctx: _Ctx, x: Any, op: dict[str, Any]) -> Any:
-    args = op.get("args") or []
-    st = _num(op, "st", float(args[0]) if args else None)
+    st = _num(op, "st", place=0)
     if st is None or abs(st) > 36:
         raise ValueError("pitch needs st: semitones between -36 and 36")
     mode = str(op.get("mode", "stretch")).lower()
@@ -612,7 +630,7 @@ def _op_lofi(ctx: _Ctx, x: Any, op: dict[str, Any]) -> Any:
         x = signal.sosfilt(signal.butter(2, lp, "low", fs=ctx.fs, output="sos"), x, axis=0)
     crackle = _num(op, "crackle", -36.0)
     if crackle is not None and crackle > -90:
-        level = 10.0 ** (crackle / 20.0)
+        level = _gain(op, "crackle", -36.0)
         dust = np.zeros(n, dtype="float64")
         hits = rng.integers(0, n, size=max(1, int(8 * n / ctx.fs)))
         dust[hits] = rng.uniform(-1.0, 1.0, size=len(hits))
@@ -700,7 +718,7 @@ def _op_swell(ctx: _Ctx, x: Any, op: dict[str, Any]) -> Any:
     peak = float(np.abs(wet).max())
     if peak <= 0:
         return x
-    wet *= float(np.abs(src).max()) / peak * 10.0 ** ((_num(op, "gain", -6.0) or 0.0) / 20.0)
+    wet *= float(np.abs(src).max()) / peak * _gain(op, "gain", -6.0)
     wet = _fade(np, wet[::-1].astype("float32"), len(wet) // 2, ctx.ms(5.0))
     start = max(0, hit - len(wet))
     x = x.copy()
@@ -715,9 +733,9 @@ def _op_throw(ctx: _Ctx, x: Any, op: dict[str, Any]) -> Any:
     delay = ctx.samples(grid_beats(op.get("time", "1/8d")))
     n = int(_num(op, "n", 4.0) or 4)
     fb = _num(op, "fb", 0.45) or 0.45
-    if delay < 16 or not 0 < fb < 1 or n < 1:
-        raise ValueError("throw: time is a note value, fb between 0 and 1, n at least 1")
-    gain = 10.0 ** ((_num(op, "gain", -3.0) or 0.0) / 20.0)
+    if delay < 16 or not 0 < fb < 1 or not 1 <= n <= 64:
+        raise ValueError("throw: time is a note value, fb between 0 and 1, n 1 to 64")
+    gain = _gain(op, "gain", -3.0)
     echo = _fade(np, x[a:b], ctx.ms(3.0), ctx.ms(10.0))
     lp = _num(op, "lp", 4000.0) or 0.0
     sos = signal.butter(1, lp, "low", fs=ctx.fs, output="sos") if 0 < lp < ctx.fs / 2 else None
@@ -768,10 +786,9 @@ def _op_fade(ctx: _Ctx, x: Any, op: dict[str, Any]) -> Any:
 
 
 def _op_gain(ctx: _Ctx, x: Any, op: dict[str, Any]) -> Any:
-    args = op.get("args") or []
-    db = _num(op, "db", float(args[0]) if args else None)
-    if db is None:
-        raise ValueError("gain needs db")
+    db = _num(op, "db", place=0)
+    if db is None or abs(db) > 120:
+        raise ValueError("gain needs db between -120 and 120")
     a, b = ctx.span(x, op)
     x = x.copy()
     x[a:b] *= 10.0 ** (db / 20.0)
@@ -780,12 +797,11 @@ def _op_gain(ctx: _Ctx, x: Any, op: dict[str, Any]) -> Any:
 
 def _op_normalize(ctx: _Ctx, x: Any, op: dict[str, Any]) -> Any:
     peak = float(ctx.np.abs(x).max())
-    return x if peak <= 0 else x * (10.0 ** ((_num(op, "peak", -1.0) or 0.0) / 20.0) / peak)
+    return x if peak <= 0 else x * (_gain(op, "peak", -1.0) / peak)
 
 
 def _op_repeat(ctx: _Ctx, x: Any, op: dict[str, Any]) -> Any:
-    args = op.get("args") or []
-    n = int(_num(op, "n", float(args[0]) if args else 2.0) or 2)
+    n = int(_num(op, "n", 2.0, place=0) or 2)
     if not 2 <= n <= 64:
         raise ValueError("repeat n must be 2 to 64")
     ctx.cuts = None

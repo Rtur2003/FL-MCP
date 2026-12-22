@@ -95,6 +95,21 @@ def test_rollback_check_names_an_eq_that_did_not_come_back(fl, home, monkeypatch
     assert fl.fake.mixer_getEqGain(10, 1, 1) == pytest.approx(0.0, abs=0.06)  # put back
 
 
+def test_a_rollback_check_that_fl_leaves_halfway_puts_the_track_back(fl, home):
+    fl.fake.enable_history()
+    lost = []
+
+    def call(req, *args, **kwargs):
+        if req.get("o") == "eq" and fl.fake.tracks[10]["name"] == "FL MCP test" and not lost:
+            lost.append(req)
+            raise FLError("no answer")
+        return fl.call(req, *args, **kwargs)
+
+    check = by_name(selftest.run(call))["rollback"]
+    assert check["status"] == "fail" and "no answer" in check["detail"] and lost
+    assert fl.fake.tracks[10]["name"] == "Drums" and fl.fake.tracks[10]["vol"] == 0.8
+
+
 def test_writes_are_put_back(fl, home):
     before = (
         fl.call({"o": "status"})["bpm"],
