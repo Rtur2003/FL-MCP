@@ -34,12 +34,23 @@ Leave out what a read answers in one call: tempo, track names, fader positions.
 
 `[all] mono below 120 Hz` is a note for every project. Use it for what the user says about their taste or their setup, and only when they mean it in general.
 
+## Handing over to another role
+
+When the one who writes, the one who mixes and the one who masters are different sessions or agents, they talk through the notebook. Say who a note is for:
+
+- `to the mix: the pad is meant to be quiet, the bass has its high-pass already`
+- `to the master: peaks at -4 dBFS, the chorus must not get louder`
+- `to the arrangement: bar 33 needs a gap before the drop, no EQ fixes that`
+
+Read the notes to your role first. When one is done, take it out with `[-]` and the beginning of its text.
+
 ## Stopping
 
 Before the work ends, or when a long chat is about to: tick what is done, add the steps that came up, and write one note that says what you would do next and what you are not sure of.
 
 ## Limits
 
-- A project that was never saved has no name, so it has no notebook. Ask the user to save it first.
+- A project that was never saved has no name, so it has no notebook. Ask the user to save it first, or to give it a title in the project info (F11).
+- With two FL Studio windows open nobody can tell which project answers. Ask the user to close one.
 - Two projects with the same file name share one notebook.
 - The user can read, write and tick in the Session tab of the Studio window too, or edit the markdown file that `file` names.

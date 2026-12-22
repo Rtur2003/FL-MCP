@@ -38,7 +38,7 @@ The Studio window shows the same queue with Apply and Discard. Use draft mode wh
 
 ## Things that need the user's say-so
 
-- `fl_transport action=save` and `action=savenew`: they write the user's file.
+- `fl_transport action=save` and `action=savenew`: they write the user's file. FL keeps 100 files in its Backup folder, for all projects together, and every save over a file adds one there and deletes the oldest. Save when a stage is done, not after every edit.
 - Any dialog that discards, overwrites or deletes. Show the screenshot and ask.
 - `fl_ui action=key` and `fl_call`: they can delete or change things the journal does not see. Say what the call does before making it.
 - Changing the tempo of a project that holds audio clips.
