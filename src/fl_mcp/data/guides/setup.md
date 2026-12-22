@@ -24,6 +24,7 @@ Live monitoring & Studio tools:
 - `fl-mcp dashboard`: opens Studio UI (`--browser` opens a browser tab).
 - `fl-mcp traffic --follow`: streams live MIDI & MCP traffic.
 - `fl-mcp templates`: lists auto-discovered `.flp` project templates on disk.
+- `fl-mcp vault download [--target samples|irs|waveforms|soundfonts|models|midi|fl_studio]`: optional sounds, two small AI models, 24 scores and five piano roll scripts (about 160 MB in all; `fl_studio` downloads nothing). It prints the licence of the sample sources.
 
 ## When something does not work
 
