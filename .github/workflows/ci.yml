@@ -1,8 +1,14 @@
 name: ci
 
+# a pull request runs once: a push to its branch does not start a second run
 on:
   push:
+    branches: [main]
   pull_request:
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
