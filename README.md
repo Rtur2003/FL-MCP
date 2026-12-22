@@ -66,7 +66,7 @@ fl-mcp setup --write
 claude mcp add --scope user fl-studio -- uvx --python 3.12 --from "fl-mcp[audio] @ https://github.com/Rtur2003/FL-MCP/archive/main.zip" fl-mcp
 ```
 
-**6. Sounds and scripts (optional):** `fl-mcp vault download` fetches two SoundFonts, drum one-shots, reverb impulses, single-cycle waveforms and two small AI models, and puts 24 scores and five piano roll scripts into FL Studio's folders. Most of the download is one SoundFont of 148 MB; `--target samples|irs|waveforms|soundfonts|models|midi|fl_studio` takes one part. It prints the licence of the sample sources: read it before you release music with them.
+**6. Sounds and scripts (optional):** `fl-mcp vault download` fetches two SoundFonts, drum one-shots, reverb impulses, single-cycle waveforms and two small AI models, and puts 24 scores and five piano roll scripts into FL Studio's folders. Most of the download is one SoundFont of 148 MB; `--target samples|irs|waveforms|soundfonts|models|midi|fl-files` takes one part. It prints the licence of the sample sources: read it before you release music with them.
 
 Claude Desktop can instead install the `.mcpb` extension (`python packaging/build_mcpb.py` builds it); full release bundles (wheel, sdist, `.mcpb`, Claude Code plugin zip, standalone FL scripts bundle, `SHA256SUMS.txt`) are built via `python packaging/build_release.py` or automatically when a `v*` tag is pushed.
 

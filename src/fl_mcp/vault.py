@@ -22,7 +22,7 @@ from fl_mcp import paths
 RULE_BEGIN = "<!-- BEGIN FL-MCP RULES -->"
 RULE_END = "<!-- END FL-MCP RULES -->"
 _UA = {"User-Agent": "fl-mcp-vault/0.3"}
-TARGETS = ("all", "models", "soundfonts", "samples", "irs", "waveforms", "midi", "fl_studio")
+TARGETS = ("all", "models", "soundfonts", "samples", "irs", "waveforms", "midi", "fl-files")
 
 _PKG_DIST_MAP = {
     "PIL": "pillow",
@@ -671,7 +671,7 @@ def download(
         count = _generate_default_midi(midi_dir)
         downloaded.append(f"midi_pack ({count} files)")
 
-    if want & {"fl_studio", "scores", "templates", "pyscripts"}:
+    if "fl-files" in want:
         fl_counts = _generate_default_fl_resources(adir, paths.data_dir(), force)
         downloaded.append(
             f"fl_resources (scores={fl_counts['scores']}, "
