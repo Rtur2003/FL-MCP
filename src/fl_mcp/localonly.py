@@ -39,10 +39,13 @@ def is_loopback(name: str) -> bool:
     return name == "localhost" or bool(ip and ip.is_loopback)
 
 
+def _listed(name: str) -> bool:
+    return name in os.environ.get("FL_MCP_ALLOWED_HOSTS", "").lower().replace(",", " ").split()
+
+
 def _own_name(name: str, bound: str) -> bool:
-    listed = os.environ.get("FL_MCP_ALLOWED_HOSTS", "").lower().replace(",", " ").split()
-    if is_loopback(name) or name in listed:
-        return True
+    if is_loopback(name) or _listed(name) or name == bound.lower().rstrip("."):
+        return bool(name)
     if is_loopback(bound):
         return False
     # Bound to the network on purpose: any address will do, because rebinding needs a domain.
@@ -63,7 +66,8 @@ def refusal(path: str, headers: Mapping[str, str], bound: str) -> tuple[int, str
             netloc = urlsplit(origin).netloc
         except ValueError:
             netloc = ""
-        if netloc.lower() != host.lower():
+        # a proxy may pass its own name on in Origin only
+        if netloc.lower() != host.lower() and not _listed(_hostname(netloc)):
             return 403, "requests from other web pages are refused"
     elif path.startswith("/api/") and headers.get("sec-fetch-site") in ("cross-site", "same-site"):
         return 403, "requests from other web pages are refused"

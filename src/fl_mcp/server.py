@@ -214,6 +214,8 @@ async def fl_status(
     staged = draft.brief()
     if staged["draft"] or staged["pending"]:
         status["draft"] = {"on": staged["draft"], "pending": len(staged["pending"])}
+        if "damaged" in staged:
+            status["draft"]["damaged"] = staged["damaged"]
     return _out(status)
 
 
@@ -379,7 +381,7 @@ async def fl_steps(
     pattern: Annotated[int, Field(ge=0, description="pattern to edit, 0 = current")] = 0,
     velocity: Annotated[int | None, Field(ge=0, le=127)] = None,
     pitch: Annotated[int | None, Field(ge=0, le=127, description="MIDI note for 'on'")] = None,
-    length: Annotated[int, Field(ge=1, le=256, description="steps to clear/report")] = 16,
+    length: Annotated[int, Field(ge=1, le=256, description="steps to report")] = 16,
     grid: Annotated[str | None, Field(description="velocity grid (. 0-9 a-z; | ignored)")] = None,
     swing: Annotated[int, Field(ge=0, le=48, description="off-16th swing ticks")] = 0,
 ) -> str:

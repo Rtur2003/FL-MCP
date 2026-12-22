@@ -1,6 +1,8 @@
 """Draft mode, playbooks through a tool call, and the .flp diff and audit actions."""
 
 import json
+import os
+import time
 
 import pytest
 from mcp import Client
@@ -171,6 +173,37 @@ def test_processes_that_stage_at_once_lose_nothing(tmp_path):
     assert sorted(e["n"] for e in queue) == list(range(1, 101))
 
 
+@pytest.mark.parametrize("damage", [b"", b"\0" * 40, b'{"on": tr', b"[]", b'{"queue": 5}'])
+async def test_a_damaged_queue_lets_no_edit_through_until_a_new_one_is_begun(wired, damage):
+    draft.set_on(True)
+    draft.add("fl_set", {"kind": "mixer", "index": 1}, "edit")
+    draft._path().write_bytes(damage)
+    before = wired.fake.tracks[1]["vol"]
+    for _ in range(2):  # reading it, as the Studio does all the time, does not hide it
+        assert "is damaged" in draft.brief()["damaged"]
+        said = await run("fl_set", {"kind": "mixer", "index": 1, "volume": 0.31}, expect_error=True)
+        assert "is damaged" in said
+    assert wired.fake.tracks[1]["vol"] == before and draft._path().read_bytes() == damage
+    await run("fl_transport", {"action": "discard"})
+    assert draft.brief() == {"draft": False, "pending": []}
+    assert draft._path().with_suffix(".bad").read_bytes() == damage
+
+
+def test_an_apply_ends_even_when_the_file_is_held_for_a_while(wired, monkeypatch):
+    draft.add("fl_set", {"kind": "mixer", "index": 1}, "edit")
+    draft.claim()
+    begin, real = time.monotonic(), os.replace
+
+    def held(a, b):
+        if time.monotonic() - begin < 1.5:  # longer than an ordinary save waits
+            raise PermissionError(13, "in use")
+        real(a, b)
+
+    monkeypatch.setattr(draft.os, "replace", held)
+    draft.release([1])
+    assert draft.pending() == [] and draft.claim() == []
+
+
 def test_a_queue_somebody_holds_is_not_written_over(wired, monkeypatch):
     draft.add("fl_set", {"kind": "mixer", "index": 1}, "edit")
     monkeypatch.setattr(draft, "LOCK_S", 0.1)
@@ -285,15 +318,6 @@ def test_the_queue_is_a_file_that_survives_and_is_bounded(monkeypatch):
     with pytest.raises(ValueError, match="already staged"):
         draft.add("fl_set", {}, "edit")
     assert draft.drop() == 2 and draft.pending() == []
-
-
-def test_a_broken_draft_file_means_draft_is_off():
-    path = draft._path()
-    path.write_text("{not json", encoding="utf-8")
-    assert draft.on() is False and draft.pending() == []
-    path.write_text('{"on": 1, "queue": "x"}', encoding="utf-8")
-    draft._CACHE = None
-    assert draft.on() is True and draft.pending() == []
 
 
 # ---- playbooks through a tool call

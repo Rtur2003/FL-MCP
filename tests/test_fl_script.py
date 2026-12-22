@@ -533,3 +533,18 @@ def test_clear_takes_every_step_of_a_long_pattern(fl):
     fl.call({"o": "steps", "c": 0, "on": [0, 17, 31, 63]})
     assert fl.call({"o": "steps", "c": 0, "clear": 1, "on": [4]})["on"] == [4]
     assert fl.call({"o": "steps", "c": 0, "n": 64})["on"] == [4]
+
+
+def test_a_bad_send_level_makes_no_route(fl):
+    for bad in ({"send": 2, "level": 2.0}, {"send": 999}, {"level": 0.5}):
+        with pytest.raises(FLError):
+            fl.call({"o": "set", "k": "mixer", "i": 1, "p": {"name": "Zed", **bad}})
+    assert not fl.fake.mixer_getRouteSendActive(1, 2) and fl.fake.mixer_getTrackName(1) != "Zed"
+
+
+def test_steps_are_checked_before_the_pattern_is_cleared(fl):
+    fl.call({"o": "steps", "c": 0, "clear": 1, "on": [0, 4, 20]})
+    for bad in ({"on": [2, 600]}, {"off": [-1]}, {"on": [2], "vel": 900}, {"on": [2], "pit": 128}):
+        with pytest.raises(FLError, match="out of range"):
+            fl.call({"o": "steps", "c": 0, "clear": 1, **bad})
+    assert fl.call({"o": "steps", "c": 0, "n": 64})["on"] == [0, 4, 20]

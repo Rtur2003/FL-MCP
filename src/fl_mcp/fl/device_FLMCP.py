@@ -1101,19 +1101,27 @@ def _op_list(r):
 # ---------------------------------------------------------------- set
 
 
+def _check_route(send, level):
+    if send is not None:
+        _idx(send, 0, mixer.trackCount() - 2, "send")
+    if level is not None:
+        if send is None:
+            raise ValueError("level needs send")
+        if not float(level) < 0:  # below 0 takes the route away
+            _num(level, 0, 1, "level")
+
+
 def _route(i, send, level):
     if send is None:
-        if level is not None:
-            raise ValueError("level needs send")
         return
-    dest = _idx(send, 0, mixer.trackCount() - 2, "send")
+    dest = int(send)
     if level is not None and float(level) < 0:
         mixer.setRouteTo(i, dest, False, True)
         _try(mixer.afterRoutingChanged)
         return
     mixer.setRouteTo(i, dest, True, True)
     if level is not None:
-        mixer.setRouteToLevel(i, dest, _num(level, 0, 1, "level"))
+        mixer.setRouteToLevel(i, dest, float(level))
     _try(mixer.afterRoutingChanged)
 
 
@@ -1241,6 +1249,7 @@ def _op_set(r):
     for name in props:
         if name in _CHECKS:
             _CHECKS[name](props[name])
+    _check_route(send, level)
     _save_undo("FL MCP: set %s %d" % (k, i))
     _keep_old(k, i, props)
     _route(i, send, level)
@@ -1367,32 +1376,31 @@ def _op_tr(r):
 
 def _op_steps(r):
     c = _idx(r["c"], 0, channels.channelCount(True) - 1, "channel")
+    n = _idx(r.get("n") or 16, 1, 256, "length")
+    off = [_idx(s, 0, 511, "step") for s in r.get("off") or ()]
+    on = [_idx(s, 0, 511, "step") for s in r.get("on") or ()]
+    touched = off + on
+    vel, pit = r.get("vel"), r.get("pit")
+    vel = None if vel is None else _idx(vel, 0, 127, "velocity")
+    pit = None if pit is None else _idx(pit, 0, 127, "pitch")
     p = int(r.get("p") or 0)
     if p > 0 and p != patterns.patternNumber():
         patterns.jumpToPattern(p)
     pat = patterns.patternNumber()
-    n = _idx(r.get("n") or 16, 1, 256, "length")
-    touched = list(r.get("off") or ()) + list(r.get("on") or ())
     lit = [s for s in range(512) if channels.getGridBit(c, s, True)] if r.get("clear") else []
     if touched or r.get("clear"):  # a read leaves FL's undo history alone
         _save_undo("FL MCP: steps ch %d" % c)
         _keep_steps(c, lit + touched)
     for s in lit:
         channels.setGridBit(c, s, False, True)
-    for s in r.get("off") or ():
-        channels.setGridBit(c, _idx(s, 0, 511, "step"), False, True)
-    vel, pit = r.get("vel"), r.get("pit")
-    for s in r.get("on") or ():
-        s = _idx(s, 0, 511, "step")
+    for s in off:
+        channels.setGridBit(c, s, False, True)
+    for s in on:
         channels.setGridBit(c, s, True, True)
         if vel is not None:
-            channels.setStepParameterByIndex(
-                c, pat, s, midi.pVelocity, _idx(vel, 0, 127, "velocity"), True
-            )
+            channels.setStepParameterByIndex(c, pat, s, midi.pVelocity, vel, True)
         if pit is not None:
-            channels.setStepParameterByIndex(
-                c, pat, s, midi.pPitch, _idx(pit, 0, 127, "pitch"), True
-            )
+            channels.setStepParameterByIndex(c, pat, s, midi.pPitch, pit, True)
     return {
         "pat": pat,
         "ch": c,
