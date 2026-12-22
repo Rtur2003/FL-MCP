@@ -110,6 +110,7 @@ def start_fl(project: Path, program: str) -> Any:
 STUDIO = Studio(fl_windows, start_fl)
 _BUSY = threading.Lock()
 _LISTED: dict[str, clips.Listing] = {}  # project -> its clips under the numbers the client knows
+_KEPT: dict[str, clips.Listing] = {}  # the same for each backup, for when it is put back
 
 
 @contextlib.contextmanager
@@ -236,9 +237,9 @@ def _locate(given: str | None, titles: list[str]) -> Path:
 
 def _shows(title: str, project: Path) -> bool:
     """FL's title starts with the name of the file, as in 'song.flp - FL Studio 2025'."""
-    name = title.strip().lower()
-    stem = project.stem.lower()
-    return name.startswith((f"{stem}.flp", f"{stem} - "))
+    program = re.match(r"(.*)\s-\s+FL Studio\b", title, re.IGNORECASE)
+    name = (program[1] if program else title).strip(" *").lower()
+    return name in (project.name.lower(), project.stem.lower())
 
 
 def _open_here(call: Call, project: Path, windows: list[tuple[str, str]]) -> None:
@@ -373,9 +374,11 @@ def show(
     return out
 
 
-def _numbered(project: Path, parsed: flp.Flp, ops: list[Any] | None = None) -> flp.Flp:
+def _numbered(
+    project: Path, parsed: flp.Flp, ops: list[Any] | None = None, backup: str = ""
+) -> flp.Flp:
     """`parsed` with the clip numbers that were given out for this project before, if any were."""
-    known = _LISTED.get(os.path.normcase(project))
+    known = _KEPT.get(backup) or _LISTED.get(os.path.normcase(project))
     if known is not None:
         clips.keep_numbers(parsed, known, ops)
     return parsed
@@ -401,7 +404,7 @@ def _plan(text: str) -> list[dict[str, Any]]:
     return [ops] if isinstance(ops, dict) else ops
 
 
-def _backup_named(project: Path, name: str) -> bytes:
+def _backup_named(project: Path, name: str) -> tuple[bytes, str]:
     have = [f for f in backups(project) if f.suffix == ".flp"]
     if not have:
         raise ValueError(f"there is no backup of {project}")
@@ -412,7 +415,7 @@ def _backup_named(project: Path, name: str) -> bytes:
         )
     raw = pick.read_bytes()
     flp.Flp.parse(raw)
-    return raw
+    return raw, pick.name
 
 
 def edit(
@@ -430,7 +433,8 @@ def _edit(call: Call, template: str | None, plan: str, studio: Studio) -> dict[s
     windows = studio.windows()
     project = _locate(template, [w[0] for w in windows])
     live, settled, key = bool(windows), False, os.path.normcase(project)
-    wanted = _backup_named(project, name.strip()) if restore else b""  # before FL is asked to save
+    # before FL is asked to save
+    wanted, came_from = _backup_named(project, name.strip()) if restore else (b"", "")
     if live:
         _open_here(call, project, windows)
         if not restore:
@@ -439,14 +443,17 @@ def _edit(call: Call, template: str | None, plan: str, studio: Studio) -> dict[s
             clips.edit(before, ops)  # a plan that cannot work stops here
         call({"o": "tr", "a": "stop"})
         raw = _save(call, project, studio)
+        if _changed(call):  # an edit by hand while FL saved
+            raw = _save(call, project, studio)
         settled = not _changed(call)
     else:
         raw = project.read_bytes()
     parsed = flp.Flp.parse(raw)
+    held = clips.listing(_numbered(project, flp.Flp.parse(raw)))
     report: dict[str, Any]
     if restore:
         new, report = wanted, {"done": ["restored the backup"]}
-        parsed = _numbered(project, flp.Flp.parse(new))
+        parsed = _numbered(project, flp.Flp.parse(new), backup=came_from)
         same = new == raw
     else:
         as_listed = _numbered(project, parsed, ops).dumps()
@@ -467,6 +474,7 @@ def _edit(call: Call, template: str | None, plan: str, studio: Studio) -> dict[s
         kept = back_up(project, raw, studio.now())
     except OSError as exc:
         raise ValueError(f"no backup could be written, so nothing was edited: {exc}") from None
+    _KEPT[kept.name] = held
     out |= {"backup": str(kept), "undo": f"fl_produce action=edit plan=restore:{kept.name}"}
     if not windows or not windows[0][1]:
         out["undo"] += f" template={project}"

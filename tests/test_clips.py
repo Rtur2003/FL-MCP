@@ -481,3 +481,45 @@ def test_a_change_outside_clips_and_automation_is_caught():
         spoil(p)
         with pytest.raises(FlpError, match="the edit changed"):
             clips.untouched(raw, p.dumps())
+
+
+def test_two_channels_of_one_name_have_to_be_told_apart():
+    p = Flp.parse(project())
+    names = [e for e in p.events if e.id == flp.CHAN_NAME]
+    names[0].data = names[1].data = txt("Sampler")
+    names[0].raw = names[1].raw = None
+    raw = p.dumps()  # its Sampler channel, 3, is the third
+    for target, instead in (
+        ("channel:Sampler:param:12", "channel:0:param:12"),
+        ("channel:sampler:vol", "channel:0:vol"),
+    ):
+        with pytest.raises(FlpError, match=rf"3 channels .* as in {instead} \(they are 0, 1, 3\)"):
+            clips.target_id(Flp.parse(raw), target)
+    assert clips.target_id(Flp.parse(raw), "channel:1:param:12") == 0x1800C
+
+
+def test_points_are_replaced_then_removed_then_set():
+    p, report = run(
+        project(),
+        {"op": "points", "channel": 4, "replace": [[0, -6], [4, 0]], "set": [[2, -3]]},
+    )
+    assert [round(b) for b, *_ in curve(p)["points"]] == [0, 2, 4] and "notes" not in report
+
+
+def test_what_fl_does_at_beat_0_is_said():
+    p, report = run(project(), {"op": "points", "channel": 4, "remove": [0]})
+    first, second, _ = curve(p)["points"]
+    assert first[0] == 0 and first[1] == second[1]
+    assert "holds the value of its first point, at beat 8, from there" in str(report["notes"])
+    _, report = run(project(), {"op": "points", "channel": 4, "set": [[0, -6, 0, "hold"]]})
+    assert "the one at beat 0 does nothing" in str(report["notes"])
+
+
+def test_a_clip_of_another_arrangement_is_named_as_such():
+    p = Flp.parse(project())
+    p.events += [
+        Event(flp.NEW_ARR, b"\x01\x00"),
+        Event(flp.PLAYLIST, record(9, 0, PL_BASE + 1, 4, 1)),
+    ]
+    with pytest.raises(FlpError, match="clip 9 is in arrangement 3, and FL shows arrangement 1"):
+        clips.edit(p, [{"op": "mute", "clip": 9}])

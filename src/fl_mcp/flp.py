@@ -40,7 +40,9 @@ REC_TEMPO = 0x40000005
 SONG_MODE = 9  # 1 = song mode (the playlist plays), 0 = pattern mode (one pattern plays)
 AUTOMATION_PATTERN = "Automation"
 # Event automation targets. FL plays these REC ids back from pattern event data (223); ids and
-# value ranges were measured on FL Studio renders. Mixer ids are (0x7000 + insert * 0x40) << 16.
+# value ranges were measured on FL Studio renders. Mixer ids are (0x7000 + insert * 0x40) << 16,
+# up to FL 24.1 (0x2000 + insert * 0x40) << 16.
+OLD_MIXER, NEW_MIXER = 0x2000, 0x7000
 INSERT_PARAMS = {"vol": 0x1FC0, "pan": 0x1FC1, "stereo": 0x1FC2}
 CHANNEL_PARAMS = {"vol": 0, "pan": 1, "cutoff": 2, "res": 3}
 MAX_AUTOMATION_EVENTS = 200_000
@@ -532,6 +534,10 @@ class Flp:
 
     def _max_insert(self) -> int:
         return 500 if (self._version_major() >= 25 or self.version.startswith("24.2.99")) else 125
+
+    def mixer_ids(self) -> int:
+        """The high word that REC ids of the mixer start at: FL moved them for its 500 inserts."""
+        return NEW_MIXER if self._max_insert() == 500 or not self.version else OLD_MIXER
 
     def _clone_channel_block(
         self,
@@ -1190,7 +1196,8 @@ class Flp:
         else:
             buf = bytearray(ev.data)
         remaining = {
-            ((0x7000 + int(ins) * 0x40), int(lo)): int(v) for (ins, lo), v in updates.items()
+            (self.mixer_ids() + int(ins) * 0x40, int(lo)): int(v)
+            for (ins, lo), v in updates.items()
         }
         changed = 0
         for off in range(0, len(buf) - 11, 12):
@@ -1244,6 +1251,9 @@ class Flp:
         """Configure a mixer insert offline (name, fader dB, pan, stereo sep, sends) in 1 call.
 
         `sends` is `{target insert: level}`, level 0 to 1 on FL's fader curve, 1 = 0 dB."""
+        blocks = sum(e.id == INSERT_FLAGS for e in self.events)
+        if blocks and not 0 <= insert < blocks:
+            raise FlpError(f"mixer insert {insert} is not in the project (0..{blocks - 1})")
         updates: dict[tuple[int, int], int] = {}
         if gain_db is not None:
             raw_v = max(0, min(16000, int(round(12800 * fader_position(gain_db)))))
@@ -1678,6 +1688,8 @@ class Flp:
         for rid, pts in lanes.items():
             if not 0 <= int(rid) <= 0xFFFFFFFF:
                 raise FlpError(f"automation id {rid} is out of range")
+            if NEW_MIXER <= rid >> 16 < NEW_MIXER + 501 * 0x40:
+                rid -= (NEW_MIXER - self.mixer_ids()) << 16
             for tick, val in pts:
                 if int(tick) < 0 or not -(2**31) <= int(val) < 2**31:
                     raise FlpError("automation points need ticks >= 0 and 32-bit values")
@@ -1921,7 +1933,7 @@ def automation_target(
             insert = int(num)
             if not 0 <= insert <= 500 or param.lower() not in INSERT_PARAMS:
                 raise ValueError
-            rid = ((0x7000 + insert * 0x40) << 16) | INSERT_PARAMS[param.lower()]
+            rid = ((NEW_MIXER + insert * 0x40) << 16) | INSERT_PARAMS[param.lower()]
             if param.lower() == "vol":
                 return rid, lambda v: _clamp(12800 * fader_position(v), 0, 16000)
             if param.lower() == "stereo":
@@ -1952,10 +1964,12 @@ def describe_automation_id(rid: int) -> str:
     hi, lo = rid >> 16, rid & 0xFFFF
     if rid == REC_TEMPO:
         return "tempo"
-    if 0x7000 <= hi < 0x7000 + 501 * 0x40 and hi % 0x40 == 0:
+    if OLD_MIXER <= hi < OLD_MIXER + 127 * 0x40:
+        hi += NEW_MIXER - OLD_MIXER
+    if NEW_MIXER <= hi < NEW_MIXER + 501 * 0x40 and hi % 0x40 == 0:
         name = next((k for k, v in INSERT_PARAMS.items() if v == lo), None)
         if name:
-            insert = (hi - 0x7000) // 0x40
+            insert = (hi - NEW_MIXER) // 0x40
             return f"master:{name}" if insert == 0 else f"insert:{insert}:{name}"
     if hi < 0x1000:
         name = next((k for k, v in CHANNEL_PARAMS.items() if v == lo), None)

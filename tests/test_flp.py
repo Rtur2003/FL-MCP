@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from fl_mcp import flp
+from fl_mcp import flp, flpdiff
 from fl_mcp.flp import Event, Flp, FlpError, build, note_record
 from fl_mcp.music import compose
 from fl_mcp.music import theory as th
@@ -752,11 +752,32 @@ def test_stereo_separation_is_written_the_way_fl_counts_it():
     """Rendered by FL Studio 25.2.5: 64 is mono, -64 doubles the side, -512 makes it 9 times."""
     raws = [flp.stereo_raw(v) for v in (-1, -0.5, 0, 0.08, 0.5, 1, 3, -3)]
     assert raws == [64, 32, 0, -5, -32, -64, -64, 64]
-    p = Flp.parse(template())
+    p = Flp.parse(template(version="25.2.5.5319"))
     p.set_mixer_stereo(1, 0.5)
     p.set_insert(3, stereo=-1.0)
     records = {k: v for _, k, v in struct.iter_unpack("<IIi", p.first(flp.INIT_EVENTS).data)}
     assert records == {0x70401FC2: -32, 0x70C01FC2: 64}
+
+
+def test_an_older_project_gets_the_mixer_ids_of_its_version():
+    """FL moved them from 0x2000 to 0x7000 in 24.2.99; under the other ones it finds no level."""
+    lane = {0x7040 << 16 | 0x1FC0: [(0, 12800)], flp.REC_TEMPO: [(0, 120000)]}
+    for version, first in (("21.0.3.3517", 0x2040), ("24.2.99.1", 0x7040), ("26.0.0.1", 0x7040)):
+        p = Flp.parse(template(version=version, wide=True, sampler=True, inserts=3))
+        p.set_insert(1, gain_db=-6.0, pan=0.5)
+        p = Flp.parse(p.dumps())
+        ids = {k >> 16 for _, k, _ in struct.iter_unpack("<IIi", p.first(flp.INIT_EVENTS).data)}
+        assert ids == {first}
+        assert flpdiff._mixer(p)[1]["pan"] == 0.5
+        p.set_automation(lane)
+        assert {row["id"] >> 16 for row in p.automation()} == {first, flp.REC_TEMPO >> 16}
+        assert {row["target"] for row in p.automation()} == {"insert:1:vol", "tempo"}
+
+
+def test_an_insert_the_mixer_does_not_have_is_refused():
+    p = Flp.parse(template(version="25.2.5.5319", inserts=3))
+    with pytest.raises(FlpError, match=r"insert 9 is not in the project \(0\.\.\d+\)"):
+        p.set_insert(9, gain_db=-3.0)
     assert flp.automation_target("insert:1:stereo")[1](1.0) == -64
 
 

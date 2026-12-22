@@ -12,6 +12,12 @@ All notable changes to FL-MCP are documented here. The format follows
 - **`-18,5 dB` in `settings`** was cut at its comma. A comma between digits is a decimal point there as well.
 - **A plugin that shows `dBFS` or `dBTP`** refused a value in dB.
 - **Two AI clients that learned parameters of one plugin at the same time** dropped each other's scales, which were then learned again.
+- **Mixer levels, pan, sends and automation written into a project of FL 21 to 24.1** had the numbers that FL uses since 24.2.99, so FL ignored them. The numbers follow the version of the project now, also when two projects are compared.
+- **Automation for `channel:<name>`** went to the last channel of that name when several share it. It is refused, with the numbers of the channels.
+- **`edit` with `song.flp` while `song - remix.flp` was open** let FL save the wrong project before it gave up. The whole name in FL's title has to fit.
+- **After `plan=restore`** the clips have the numbers they had when that backup was made, so an earlier list is right again.
+- **`points` with `replace` and `set` together** dropped the `set` part. Removing the point at beat 0, or a curve on it, now says what FL does there.
+- **A clip of another arrangement** is named as such instead of "no clip has the number". A mixer insert that the project does not have is refused instead of written.
 - **Audio with broken samples (NaN or infinite)** was reported as silent and fine. It is refused now, with the time of the first one, because a plugin in the project sends them.
 - **Clipping was counted across channels**: hot samples that alternate between left and right are no clipping.
 - **`compare` with a reference at a low sample rate** advised to lift the air and cut the bass. Only the range both files can hold is compared.

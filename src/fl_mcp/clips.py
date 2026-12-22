@@ -83,7 +83,7 @@ _CHANNEL_IDS = {*_CHANNEL, *flp._NEW_CHANNEL, flp.NEW_CHAN, flp.CHAN_TYPE, flp.C
 }
 _COLOR = (0x3C, 0x3F, 0x40)
 _LINK_END = (8, 0x1D5)
-_OLD_MIXER, _MIXER = 0x2000, 0x7000  # high word of a mixer target before and since FL 24.2.99
+_OLD_MIXER, _MIXER = flp.OLD_MIXER, flp.NEW_MIXER
 _SLOT_MIX = 0x1F01
 _CHANNEL_NAMES = {4: "pitch", 0x10: "pan offset", 0x11: "vol offset", 0x12: "pitch offset"}
 
@@ -269,10 +269,6 @@ def links(project: Flp) -> dict[int, list[int]]:
     return out
 
 
-def _mixer_base(project: Flp) -> int:
-    return _MIXER if project._max_insert() == 500 else _OLD_MIXER
-
-
 def describe(rid: int) -> str:
     """The target name of a link, in the words `target` takes; `raw:0x...` for the rest."""
     hi, lo = rid >> 16, rid & 0xFFFF
@@ -298,7 +294,17 @@ def target_id(project: Flp, target: str) -> int:
     text = str(target).strip()
     parts = text.split(":")
     names = {c.name.lower(): c.iid for c in project.channels() if c.name}
-    base = _mixer_base(project)
+    if parts[0].lower() == "channel":
+        last = -2 if parts[-2].lower() == "param" else -1
+        name = ":".join(parts[1:last])
+        same = [c.iid for c in project.channels() if c.name and c.name.lower() == name.lower()]
+        if len(same) > 1:
+            raise FlpError(
+                f"{len(same)} channels are called {name!r}: name the one you mean by its number, "
+                f"as in channel:{same[0]}:{':'.join(parts[last:])} (they are "
+                f"{', '.join(map(str, same))})"
+            )
+    base = project.mixer_ids()
     try:
         if len(parts) >= 5 and parts[0].lower() == "insert" and parts[2].lower() == "slot":
             insert, slot = int(parts[1]), int(parts[3])
@@ -487,6 +493,12 @@ class _Edit:
         for k, record in enumerate(self.records):
             if number(record) == wanted and not isinstance(wanted, bool):
                 return k
+        for k in range(sum(e.id == flp.PLAYLIST for e in self.project.events)):
+            if k != self.where and wanted in map(number, _records(self.project, k)[2]):
+                raise FlpError(
+                    f"clip {wanted} is in arrangement {k + 1}, and FL shows arrangement "
+                    f"{self.where + 1}: open that one in FL's playlist first"
+                )
         raise FlpError(f"no playlist clip has the number {wanted!r}: list the clips again")
 
     def next_number(self) -> int:
@@ -701,21 +713,32 @@ class _Edit:
     def points(self, op: dict[str, Any]) -> str:
         """Set, remove or replace the points of an automation clip."""
         iid = self.automation(op.get("channel"))
-        ev = next(e for e in _channel_events(self.project, iid) if e.id == POINTS)
+        ev = next((e for e in _channel_events(self.project, iid) if e.id == POINTS), None)
+        if ev is None:
+            raise FlpError(f"automation clip {iid} has no points in this file")
         scale = _scale(links(self.project).get(iid, ()))
         reach = _reach(self.project, iid)
         if not any(op.get(k) for k in ("set", "remove", "replace")):
             raise FlpError("points needs set, remove or replace")
-        now: list[list[float]] = [] if op.get("replace") else read_points(ev.data)
-        end = max((p[0] for p in read_points(ev.data)), default=0.0)
+        now = read_points(ev.data)
+        end = max((p[0] for p in now), default=0.0)
+        if op.get("replace"):
+            now = []
+            for given in op["replace"]:
+                now = self.set_point(now, given, scale, reach)
         for beat in op.get("remove") or ():
             at = self.beat(beat)
             kept = [p for p in now if abs(p[0] - at) > 0.002]
             if len(kept) == len(now):
                 raise FlpError(f"there is no automation point at beat {beat!r}")
             now = kept
-        for given in op.get("replace") or op.get("set") or ():
+        for given in op.get("set") or ():
             now = self.set_point(now, given, scale, reach)
+        if now and now[0][0] > SAME:
+            self.notes.append(
+                f"FL starts an automation clip at beat 0: automation {iid} holds the value of its "
+                f"first point, at beat {now[0][0]:g}, from there"
+            )
         now = self.whole(now)
         if len(now) > MAX_POINTS:
             raise FlpError(f"an automation clip takes at most {MAX_POINTS} points here")
@@ -758,6 +781,11 @@ class _Edit:
             if name not in CURVES:
                 raise FlpError(f"unknown curve {given[3]!r}: use {', '.join(CURVES)}")
             curve = CURVES.index(name)
+        if at <= SAME and (curve or tension) and len(given) > 2:
+            self.notes.append(
+                "a curve shapes the way up to its point, so the one at beat 0 does nothing: give "
+                "it to the next point"
+            )
         new = [old[0] if old else at, value, tension, curve]
         return sorted([p for p in points if p is not old] + [new], key=lambda p: p[0])
 
