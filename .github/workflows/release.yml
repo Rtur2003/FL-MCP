@@ -10,8 +10,9 @@ on:
         description: "Optional tag name if triggered manually"
         required: false
 
+# only the job that publishes may write
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-universal:
@@ -19,7 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
 
       - name: Install dependencies
         run: |
@@ -77,11 +78,11 @@ jobs:
 
       - name: Setup MSVC ARM64 toolchain
         if: matrix.os_label == 'windows' && matrix.arch_label == 'arm64'
-        uses: ilammy/msvc-dev-cmd@v1
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
         with:
           arch: arm64
 
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
 
       - name: Install FL-MCP runtime + PyInstaller
         run: |
@@ -100,6 +101,11 @@ jobs:
   publish-release:
     needs: [build-universal, build-native-apps]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
     steps:
       - name: Download all release artifacts
         uses: actions/download-artifact@v4
@@ -114,9 +120,15 @@ jobs:
           sha256sum *.whl *.tar.gz *.mcpb *.zip > SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt
 
+      - name: Attest where the files were built
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/attest@v4
+        with:
+          subject-checksums: release-assets/SHA256SUMS.txt
+
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           body_path: release-assets/RELEASE_NOTES.md
           files: |
