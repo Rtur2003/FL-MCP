@@ -35,7 +35,7 @@ Decide the role first, pick the instrument for that role, start from a preset, t
 - `fl_library action=find role=<role> query="<words>"` ranks samples by name and by how they sound.
 - `fl_library action=similar path=<file>` finds samples close to one you like: the same length, decay and brightness.
 - `fl_library action=info path=<file>` measures a file before it goes in.
-- Single-cycle waveforms for 3x Osc, Sytrus and Harmor live in `~/.fl-mcp/assets/waveforms/` (`AKWF_*.wav`). The API cannot drop a file onto an oscillator: give the user the path, or do it with `fl_desk`.
+- Single-cycle waveforms for 3x Osc, Sytrus and Harmor come with `fl-mcp vault download --target waveforms` and live in `~/.fl-mcp/assets/waveforms/` (`AKWF_*.wav`). The API cannot drop a file onto an oscillator: give the user the path, or do it with `fl_desk`.
 
 ## Movement
 

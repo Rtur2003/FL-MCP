@@ -36,7 +36,7 @@ What `inspect` reports per part:
 
 Where reference scores come from:
 
-- Installed with the server: `~/.fl-mcp/assets/midi/*.mid` and `~/.fl-mcp/assets/scores/*.fsc`.
+- After `fl-mcp vault download`: `~/.fl-mcp/assets/midi/*.mid` and `~/.fl-mcp/assets/scores/*.fsc`.
   They are starting grids, and `inspect` shows it: flat velocity, everything quantized.
 - Public-domain and CC0 sheet music with MIDI or MusicXML: OpenScore (CC0), the Mutopia Project
   (public domain and Creative Commons editions), IMSLP (check the status of the edition), the

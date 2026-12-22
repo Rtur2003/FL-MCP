@@ -1,0 +1,36 @@
+"""FL-MCP chord voicer: open the close intervals in the low octaves."""
+
+import flpianoroll as flp
+
+FIFTH = 7
+
+
+def createDialog():
+    form = flp.ScriptDialog(
+        "FL-MCP Voice-Leading Chord Voicer",
+        "Move a chord note up an octave where it sits less than a fifth above the one below it, "
+        "under the floor. Works on the selected notes, or on all of them without a selection.",
+    )
+    form.AddInputKnobInt("Floor (MIDI note)", 48, 36, 60)
+    return form
+
+
+def apply(form):
+    floor = round(form.GetInputValue("Floor (MIDI note)"))
+    notes = [flp.score.getNote(i) for i in range(flp.score.noteCount)]
+    chords = {}
+    for n in [n for n in notes if n.selected] or notes:
+        chords.setdefault(n.time, []).append(n)
+    for chord in chords.values():
+        chord.sort(key=lambda n: n.number)
+        taken = set(n.number for n in chord)
+        below = chord[0].number
+        for n in chord[1:]:
+            if n.number >= floor or n.number - below >= FIFTH:
+                below = n.number
+                continue
+            number = n.number + 12
+            while number in taken:
+                number += 12
+            taken.add(number)
+            n.number = number

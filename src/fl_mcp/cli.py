@@ -781,7 +781,7 @@ def main(argv: list[str] | None = None) -> None:
     vlt.add_argument(
         "--target",
         default="all",
-        choices=["all", "models", "soundfonts", "samples", "irs", "midi"],
+        choices=["all", "models", "soundfonts", "samples", "irs", "waveforms", "midi", "fl_studio"],
         help="download category target (default: all)",
     )
     vlt.add_argument("--workspace", help="target project directory for `vault rules`")
@@ -925,6 +925,10 @@ def main(argv: list[str] | None = None) -> None:
                     f"Vault download ({args.target}): downloaded={len(res['downloaded'])}, "
                     f"skipped={len(res['skipped'])}, errors={len(res['errors'])}"
                 )
+                for line in res["notes"]:
+                    print(f"  [licence] {line}")
+                for line in res["errors"]:
+                    print(f"  [error] {line}", file=sys.stderr)
             raise SystemExit(0 if res["ok"] else 1)
         if args.action == "rules":
             res = vault.install_rules(workspace=args.workspace)

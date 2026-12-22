@@ -1,0 +1,42 @@
+"""FL-MCP hi-hat rolls: cut notes into even slices with a velocity ramp."""
+
+import flpianoroll as flp
+
+SLICES_PER_BEAT = (4, 6, 8, 16)
+
+
+def createDialog():
+    form = flp.ScriptDialog(
+        "FL-MCP Trap Hat Roll Generator",
+        "Cut the selected notes (all notes without a selection) into rolls with a velocity ramp.",
+    )
+    form.AddInputCombo("Subdivision", "1/16,1/24 Triplet,1/32,1/64", 2)
+    form.AddInputCombo("Velocity Shape", "Crescendo Up,Decay Down,Flat", 0)
+    return form
+
+
+def apply(form):
+    # FL gives every input back as a float
+    size = max(1, flp.score.PPQ // SLICES_PER_BEAT[round(form.GetInputValue("Subdivision"))])
+    shape = round(form.GetInputValue("Velocity Shape"))
+    notes = [flp.score.getNote(i) for i in range(flp.score.noteCount)]
+    chosen = [n for n in notes if n.selected] or notes
+    # read before clearNotes: it takes away the selected notes, or all of them without a selection
+    rolls = [(n.number, n.time, n.length, n.velocity, n.pan, n.color) for n in chosen]
+    flp.score.clearNotes(False)
+    for number, start, length, velocity, pan, color in rolls:
+        count = max(1, length // size)
+        for i in range(count):
+            note = flp.Note()
+            note.number, note.pan, note.color = number, pan, color
+            note.time = start + i * size
+            # the last slice ends where the note ended
+            note.length = size if i < count - 1 else max(1, length - i * size)
+            ramp = i / float(max(1, count - 1))
+            if count == 1 or shape == 2:
+                note.velocity = velocity
+            elif shape == 0:
+                note.velocity = velocity * (0.5 + 0.5 * ramp)
+            else:
+                note.velocity = velocity * (1.0 - 0.6 * ramp)
+            flp.score.addNote(note)

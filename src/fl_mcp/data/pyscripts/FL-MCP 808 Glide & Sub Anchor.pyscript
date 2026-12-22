@@ -1,0 +1,39 @@
+"""FL-MCP 808 glides: centre the sub notes and slide into the next note."""
+
+import flpianoroll as flp
+
+SUB_BELOW = 48
+
+
+def createDialog():
+    form = flp.ScriptDialog(
+        "FL-MCP 808 Glide & Sub Anchor",
+        "Centre the notes below C3 and end each note before another one with an octave slide. "
+        "Works on the selected notes, or on all of them without a selection.",
+    )
+    form.AddInputKnobInt("Slide Tail (1/16ths)", 2, 1, 8)
+    form.AddInputKnobInt("Octave Jump", 1, 1, 2)
+    return form
+
+
+def apply(form):
+    tail = max(1, flp.score.PPQ // 4 * round(form.GetInputValue("Slide Tail (1/16ths)")))
+    jump = round(form.GetInputValue("Octave Jump")) * 12
+    notes = [flp.score.getNote(i) for i in range(flp.score.noteCount)]
+    chosen = [n for n in notes if n.selected] or notes
+    chosen = sorted((n for n in chosen if not n.slide), key=lambda n: n.time)
+    for n in chosen:
+        if n.number < SUB_BELOW:
+            n.pan = 0.5
+    # the last note has nothing to slide into
+    slides = [
+        (n.number + jump, n.time + n.length - tail, n.velocity, n.color)
+        for n in chosen[:-1]
+        if n.length > tail * 2 and n.number + jump <= 127
+    ]
+    for number, start, velocity, color in slides:
+        note = flp.Note()
+        note.number, note.time, note.length = number, start, tail
+        note.velocity, note.color = velocity, color
+        note.slide = True
+        flp.score.addNote(note)
