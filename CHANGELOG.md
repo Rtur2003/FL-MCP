@@ -34,6 +34,7 @@ All notable changes to FL-MCP are documented here. The format follows
 - **Patching a SoundFont in place a second time** replaced the `.bak` of the original with the patched font. Later copies get `.bak2`, `.bak3`.
 - **`transcribe ops=hum` heard a note and a key in silence**, and was sure of the tempo of a single note.
 - **`separate` with two songs of the same name**, such as `mix.wav` from two folders, wrote the second song's stems over the first's. The second gets a folder `mix-2`.
+- **`fl-mcp capture` stopped a song that was playing** and started it again at the end. It is filmed as it plays now.
 - **An MP3 that could not be encoded** left a broken file in place of the one made before. Notes of a MIDI file that never end are kept, up to the end of their track. A section time such as `nan` is refused.
 - **A model or soundfont that came only in part** counted as installed for good. `fl-mcp vault download` checks the files it finds against the catalog's SHA-256 and fetches a damaged one again.
 - **Client configs with a byte order mark**, as Windows PowerShell writes them, were refused. On Python 3.10 Codex's `config.toml` was changed without a parser to check the result; it has one now (`tomli`), and an edit that would change another setting is refused.

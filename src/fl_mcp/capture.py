@@ -12,12 +12,14 @@ the user's own system audio:
 from __future__ import annotations
 
 import base64
+import contextlib
 import ctypes
 import re
 import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -313,6 +315,7 @@ def capture_fl_video(
     ffmpeg_exe: str | None = None,
     project: str | Path | None = None,
     startup_s: float = 2.8,
+    is_playing: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Capture FL Studio's live window in the background via ffmpeg gfxcapture (Windows).
 
@@ -320,6 +323,7 @@ def capture_fl_video(
     mute is re-applied right after playback starts because FL creates its audio session lazily.
     Playback is toggled with a background Space message (never steals focus); the previous
     foreground window is restored. Raises if ffmpeg dies during start-up (playback never starts).
+    Space stops a song that plays, so with `is_playing` such a song is left playing.
     """
     if sys.platform != "win32":
         raise ValueError("background FL window capture (gfxcapture) is supported on Windows only")
@@ -376,7 +380,11 @@ def capture_fl_video(
                 )
             play_offset = round(time.monotonic() - t_ff, 3)
             if drive_playback:
-                playing = bool(toggle_play_space(hwnd))
+                already = False
+                if is_playing is not None:
+                    with contextlib.suppress(Exception):  # FL does not answer: taken for stopped
+                        already = is_playing()
+                playing = not already and bool(toggle_play_space(hwnd))
                 time.sleep(0.35)
                 _mute(True)
                 time.sleep(1.0)

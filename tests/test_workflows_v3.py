@@ -16,6 +16,7 @@ import mido
 import pytest
 
 from fl_mcp import capture, cli, deliver, flp, render
+from fl_mcp.bridge import FLError
 from fl_mcp.music import articulation as art
 from fl_mcp.music import harm, theory
 from tests.test_workflows_v2 import _call_tool, _make_sf_template
@@ -114,6 +115,20 @@ def test_capture_remutes_after_playback_starts_and_restores(monkeypatch, tmp_pat
     assert calls[-1] == ("mute", False)  # session restored in finally
     assert calls.count(("space", 77)) == 2  # start + stop
     assert ("fg", 5, 77) in calls  # owner's window brought back
+
+
+def test_a_song_that_plays_is_captured_and_left_playing(monkeypatch, tmp_path):
+    calls = _wire_capture(monkeypatch)
+    capture.capture_fl_video(tmp_path / "a.mp4", 5.0, is_playing=lambda: True)
+    assert not [c for c in calls if c[0] == "space"]
+
+    def silent():
+        raise FLError("no answer")
+
+    for ask in (lambda: False, silent):
+        calls.clear()
+        capture.capture_fl_video(tmp_path / "b.mp4", 5.0, is_playing=ask)
+        assert calls.count(("space", 77)) == 2
 
 
 def test_capture_aborts_when_ffmpeg_dies_during_startup(monkeypatch, tmp_path):

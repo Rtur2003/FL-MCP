@@ -837,7 +837,7 @@ def main(argv: list[str] | None = None) -> None:
     cap.add_argument(
         "--no-play",
         action="store_true",
-        help="do not press Space to start and stop playback (it must be stopped before)",
+        help="do not start and stop playback during the capture",
     )
     cap.add_argument("--json", action="store_true", help="output JSON")
     cap.add_argument("--project", help="open this .flp in FL first and wait for it to load")
@@ -1011,6 +1011,7 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit(0)
     elif args.cmd == "capture":
         from fl_mcp import capture
+        from fl_mcp.bridge import Bridge
 
         try:
             res = capture.capture_fl_video(
@@ -1022,6 +1023,7 @@ def main(argv: list[str] | None = None) -> None:
                 mute_fl_only=not args.keep_audio,
                 drive_playback=not args.no_play,
                 project=args.project,
+                is_playing=lambda: bool(Bridge().call({"o": "status"}, timeout=2.0)["play"]),
             )
         except ValueError as exc:
             print(exc, file=sys.stderr)
