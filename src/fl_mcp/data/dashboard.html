@@ -543,6 +543,14 @@
       text-align: right;
     }
 
+    .action-toast.long {
+      grid-column: 1 / -1;  /* a row of its own, or the end of an error is cut off */
+      border-top: 1px solid var(--border);
+      white-space: normal;
+      overflow-wrap: anywhere;
+      text-align: left;
+    }
+
     /* 5. Docked Workspace & Panels */
     .workspace {
       padding: 10px 12px;
@@ -1576,6 +1584,16 @@
       text-decoration: line-through;
     }
 
+    .note-rest {
+      margin: 8px 0 0;
+      max-block-size: 160px;
+      overflow-y: auto;
+      color: var(--muted);
+      font-size: 12px;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+
     .note-form {
       display: flex;
       flex-wrap: wrap;
@@ -1819,6 +1837,7 @@
             <p class="hint" id="noteHint"></p>
             <ul class="row-list" id="planList" aria-label="Plan" hidden></ul>
             <ul class="row-list" id="noteList" aria-label="Notes" hidden></ul>
+            <p class="note-rest" id="noteRest" hidden></p>
             <form id="noteForm" class="note-form">
               <label for="noteText" class="visually-hidden">A step or a note</label>
               <input id="noteText" type="text" maxlength="280" autocomplete="off" required
@@ -2361,22 +2380,25 @@
         const notes = [...(book.notes || []).slice().reverse().map((t) => [t, ""]), ...((book.all || {}).notes || []).map((t) => [t, "every project"])];
         const done = plan.filter((s) => s.startsWith("[x]")).length;
         $("noteMeta").textContent = [book.project, plan.length ? `${done} of ${plan.length} done` : ""].filter(Boolean).join(", ");
-        $("noteHint").textContent = !book.project
+        $("noteHint").textContent = book.problem ? book.problem : !book.project
           ? "Save the project in FL Studio first: its notebook is kept under its name."
           : book.from_version ? `From ${book.from_version}. The first change here copies it to this version.`
-            : plan.length || notes.length ? "Every AI client reads this before it goes on."
+            : plan.length || notes.length || book.text ? "Every AI client reads this before it goes on."
               : "Nothing here yet. AI clients keep their plan and notes with the project, and so can you: the next session reads them first.";
-        const remove = (text) => `<button type="button" class="compact" data-arm data-note="${esc(`[-] ${text}`)}" aria-label="Remove ${esc(text)}">Remove</button>`;
+        const remove = (text, mark = "") => `<button type="button" class="compact" data-arm data-note="${esc(`[-] ${mark}${text}`)}" aria-label="Remove ${esc(text)}">Remove</button>`;
         $("planList").hidden = !plan.length;
         $("planList").innerHTML = plan.map((s) => {
           const [on, text] = [s.startsWith("[x]"), s.slice(4)];
-          return `<li><label><input type="checkbox" data-step="${esc(text)}"${on ? " checked" : ""}><span${on ? ' class="done"' : ""}>${esc(text)}</span></label>${remove(text)}</li>`;
+          return `<li><label><input type="checkbox" data-step="${esc(text)}"${on ? " checked" : ""}><span${on ? ' class="done"' : ""}>${esc(text)}</span></label>${remove(text, "[ ] ")}</li>`;
         }).join("");
         $("noteList").hidden = !notes.length;
         $("noteList").innerHTML = notes.map(([text, scope]) => {
           const [, day, body] = /^(\d{4}-\d\d-\d\d)?\s*([^]*)$/.exec(text);
-          return `<li><span class="n">${esc(day || scope)}</span><span class="call">${esc(body)}</span>${remove(text)}</li>`;
+          return `<li><span class="n">${esc(day || scope)}</span><span class="call">${esc(body)}</span>${remove(text, scope && "[all] ")}</li>`;
         }).join("");
+        const rest = [book.older_notes ? `${book.older_notes} older notes are in the file.` : "", book.text || ""].filter(Boolean).join("\n");
+        $("noteRest").textContent = rest;
+        $("noteRest").hidden = !rest;
         for (const el of $("noteForm").elements) el.disabled = !book.project;
       }
 
@@ -3300,9 +3322,15 @@
       }
     }
 
+    // with the project the page shows: FL may have another one open by now
+    const noteAction = (text) => ({ action: "note", text, project: latest?.session?.notebook?.project });
+
     async function runAction(payload, summary) {
-      const statusEl = $("actionStatus");
-      if (statusEl) statusEl.textContent = `${summary}...`;
+      const tell = (msg) => {
+        $("actionStatus").textContent = msg;
+        $("actionStatus").classList.toggle("long", msg.length > 24);
+      };
+      tell(`${summary}...`);
       try {
         const res = await fetch("/api/action", {
           method: "POST",
@@ -3311,13 +3339,13 @@
         });
         const out = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
         await refresh();
-        const msg = out.ok ? `${summary}: OK` : `${summary}: ${out.error || "failed"}`;
-        if (statusEl) statusEl.textContent = msg;
+        const msg = out.ok ? `${summary}: ${out.result?.warning || "OK"}` : `${summary}: ${out.error || "failed"}`;
+        tell(msg);
         announce(msg);
         return out;
       } catch {
         const msg = `${summary}: network error`;
-        if (statusEl) statusEl.textContent = msg;
+        tell(msg);
         announce(msg);
         return { ok: false };
       }
@@ -3367,7 +3395,7 @@
         return;
       }
       if (ev.target.closest("[data-note]")) {
-        await runAction({ action: "note", text: ev.target.closest("[data-note]").dataset.note }, "Removed from the notebook");
+        await runAction(noteAction(ev.target.closest("[data-note]").dataset.note), "Removed from the notebook");
         return;
       }
       if (ev.target.closest("[data-draft-drop]")) {
@@ -3532,14 +3560,17 @@
 
     $("noteForm").addEventListener("submit", async (e) => {
       e.preventDefault();
-      const text = $("noteText").value.trim();
-      const out = text && await runAction({ action: "note", text: (e.submitter?.value || "") + text }, "Written to the notebook");
-      if (out?.ok) $("noteText").value = "";
-      $("noteText").focus();
+      const box = $("noteText");
+      const text = box.value.trim();
+      if (!text) return;
+      box.value = "";  // now, so that a second Enter does not send it again
+      box.focus();
+      const out = await runAction(noteAction((e.submitter?.value || "") + text), "Written to the notebook");
+      if (!out.ok && !box.value) box.value = text;
     });
     $("planList").addEventListener("change", async (e) => {
       const { step } = e.target.dataset;
-      const out = await runAction({ action: "note", text: `[${e.target.checked ? "x" : " "}] ${step}` }, `${e.target.checked ? "Ticked" : "Opened"} ${step}`);
+      const out = await runAction(noteAction(`[${e.target.checked ? "x" : " "}] ${step}`), `${e.target.checked ? "Ticked" : "Opened"} ${step}`);
       if (!out?.ok) sessionSig.note = "";  // draw it as it is
       [...$("planList").querySelectorAll("input")].find((el) => el.dataset.step === step)?.focus();
     });

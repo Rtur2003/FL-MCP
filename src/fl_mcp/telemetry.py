@@ -394,7 +394,9 @@ def load_context_layers(project_title: str | None = None) -> dict[str, Any]:
     studio_file = cdir / "studio.md"
     studio = ""
     with contextlib.suppress(OSError):
-        studio = studio_file.read_text(encoding="utf-8-sig", errors="replace").strip()[:4000]
+        studio = "\n".join(notebook.lines_in(studio_file)).strip()
+        if len(studio) > 4000:  # what a person wrote is at the top, the newest notes at the end
+            studio = f"{studio[:1500]}\n[...]\n{studio[-2500:]}"
     book = notebook.read(project_title) if notebook.brief(project_title) else {}
     book.pop("all", None)  # the same as `studio`
 

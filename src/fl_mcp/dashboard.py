@@ -591,6 +591,22 @@ def _act_session(
     return {**out, "result": res}
 
 
+def _act_note(body: dict[str, Any], get_bridge: Any) -> dict[str, Any]:
+    """Write to the notebook of the project the page shows; a ticked step sets a checkpoint."""
+    title = (telemetry.read_snapshot().get("status") or {}).get("title")
+    shown, name = body.get("project"), notebook.project(title)
+    if shown not in (None, name):
+        raise ValueError(f"FL Studio has {name or 'an unsaved project'} open now, not {shown}")
+    text = str(body.get("text") or "")
+    res = notebook.write(title, text)
+    if notebook.finishes(text) and not draft.on():
+        try:
+            res["checkpoint"] = get_bridge().call({"o": "undo", "a": "mark"}).get("mark")
+        except Exception as exc:
+            res["warning"] = f"written, but no checkpoint was set: {exc}"
+    return {"ok": True, "action": "note", "result": res}
+
+
 def _act_listen(body: dict[str, Any], get_bridge: Any) -> dict[str, Any]:
     """Play the project for a few seconds and measure what reaches the output device. With
     `tracks`, hear those one at a time; with `cut` as well, cut the bands they crowd."""
@@ -745,9 +761,7 @@ def dispatch_action(
         if action in ("draft_apply", "checkpoint", "rollback"):
             return _act_session(action, body, get_bridge, bridge_factory)
         if action == "note":
-            title = (telemetry.read_snapshot().get("status") or {}).get("title")
-            written = notebook.write(title, str(body.get("text") or ""))
-            return {"ok": True, "action": action, "result": written}
+            return _act_note(body, get_bridge)
         if action == "listen":
             return _act_listen(body, get_bridge)
         if action == "sidechain":

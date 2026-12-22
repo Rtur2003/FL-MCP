@@ -4,10 +4,11 @@ model that works on it. Plain markdown under `~/.fl-mcp/context` that a person c
 from __future__ import annotations
 
 import contextlib
-import locale
+import hashlib
 import os
 import re
 import time
+import unicodedata
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -25,74 +26,108 @@ _BULLET = re.compile(r"^\s*[-*]\s+(.*\S)\s*$")
 _HEADING = re.compile(r"^#+\s+(.*\S)\s*$")
 _DATE = re.compile(r"^\d{4}-\d\d-\d\d\s+")
 _GIVEN = re.compile(r"^\s*(?:[-*]\s+)?\[(\s?|x|-|all)\]\s*(.*)$", re.IGNORECASE)
-_VERSION = re.compile(r"(?:_|[ _-]v)([1-9]\d{0,2})$", re.IGNORECASE)
+# up to 59: 'Beat_140' is a tempo
+_VERSION = re.compile(r"(?:_|[ _-]v)([1-9]|[1-5]\d)$", re.IGNORECASE)
 
 
 def project(title: str | None) -> str:
     """The project's name in the title of FL's window, "" while it was never saved."""
-    name = re.sub(r"\s*-\s*FL Studio\b[^-]*$", "", (title or "").strip(), flags=re.IGNORECASE)
-    name = re.sub(r"^FL Studio\b[^-]*(-\s*|$)", "", name, flags=re.IGNORECASE)
+    title = " ".join(unicodedata.normalize("NFC", title or "").split())
+    name = re.sub(r"\s*-\s*FL Studio\b[^-]*$", "", title, flags=re.IGNORECASE)
+    if name == title:
+        name = re.sub(r"^FL Studio( \d+)?(\s*-\s*|$)", "", title, flags=re.IGNORECASE)
     name = re.sub(r"\.flp\s*\*?$", "", name.strip(" *"), flags=re.IGNORECASE).strip()
     return "" if name.lower() == "untitled" else name
 
 
 def find_title(status: dict[str, Any]) -> str | None:
     """A title that names the open project. FL's API only names the program ('FL Studio 2025'):
-    the file's name is in the title of FL's window, and where that cannot be read there is the
+    the file's name is in the title of FL's window. Where windows cannot be read there is the
     title the user gave the project in its info (F11)."""
-    given, own = status.get("title"), str(status.get("name") or "").strip()
+    given = status.get("title")
     if project(given):
         return given
     from fl_mcp import capture
 
-    names = {title for _, title in capture.fl_windows() if project(title)}
-    if len(names) == 1:  # with two projects open nothing says which one answers
-        return names.pop()
-    return own or given
+    titles = [title for _, title in capture.fl_windows()]
+    if titles:  # with two windows open nothing says which one answers
+        return titles[0] if len(titles) == 1 else given
+    return str(status.get("name") or "").strip() or given
+
+
+def _slug(name: str) -> str:
+    """The name of a project's file: the project's own, with a hash where that loses something."""
+    name = name.lower()
+    slug = re.sub(r"[^\w]+", "-", name).strip("-")[:100]
+    if len(name) <= 100 and re.fullmatch(r"\w+( \w+)*", name):
+        return slug
+    return f"{slug}-{hashlib.sha1(name.encode()).hexdigest()[:8]}".strip("-")
 
 
 def _file(name: str) -> Path:
-    slug = re.sub(r"[^\w-]+", "-", name.lower()).strip("-")[:120] or "untitled"
-    return paths.context_dir() / f"project-{slug}.md"
+    return paths.context_dir() / f"project-{_slug(name)}.md"
 
 
 def _studio() -> Path:
     return paths.context_dir() / "studio.md"
 
 
-def _lines(path: Path) -> list[str]:
+def _text(path: Path) -> tuple[str, bool]:
+    """What the file says, and whether all of it could be read."""
     try:
         raw = paths.patiently(path.read_bytes)
     except FileNotFoundError:
-        return []
+        return "", True
+    code = "utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
     try:
-        return raw.decode("utf-8-sig").splitlines()
-    except UnicodeDecodeError:  # saved by an editor that writes the system's code page
-        return raw.decode(locale.getpreferredencoding(False), errors="replace").splitlines()
+        return raw.decode(code), True
+    except UnicodeDecodeError:
+        return raw.decode(code, errors="replace"), False
 
 
-def _save(path: Path, lines: list[str]) -> None:
-    tmp = path.with_suffix(f".{os.getpid()}.tmp")
-    tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    paths.patiently(lambda: os.replace(tmp, path))
+def lines_in(path: Path) -> list[str]:
+    return _text(path)[0].splitlines()
+
+
+def _save(books: list[tuple[Path, list[str]]]) -> None:
+    """Write all of the files, or leave all of them as they were."""
+    was = {path: path.read_bytes() if path.is_file() else None for path, _ in books}
+    done: list[Path] = []
+    tmp = paths.context_dir() / f".notebook.{os.getpid()}.tmp"
+    try:
+        for path, lines in books:
+            tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            paths.patiently(lambda path=path: os.replace(tmp, path))
+            done.append(path)
+    except OSError as exc:
+        for path in done:
+            before = was[path]
+            path.unlink() if before is None else path.write_bytes(before)
+        raise ValueError(f"nothing was written, {path} cannot be changed: {exc}") from None
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _earlier(name: str) -> str:
-    """The version a project was saved from: 'Save new version' in FL counts its name up."""
+    """The version a project was saved from: 'Save new version' in FL turns 'Song' into 'Song_2'
+    and that into 'Song_3'."""
     match = _VERSION.search(name)
     if match is None:
         return ""
     stem, mark = name[: match.start()], name[match.start() : match.start(1)]
+    have = {path.name for path in paths.context_dir().glob("project-*.md")}
     older = [f"{stem}{mark}{n}" for n in range(int(match[1]) - 1, 0, -1)]
-    return next((n for n in [*older, stem] if n and _file(n).is_file()), "")
+    if mark == "_" and older and f"project-{_slug(older[-1])}.md" in have:
+        return ""  # FL does not count from 1: somebody numbers songs
+    return next((n for n in [*older, stem] if n and f"project-{_slug(n)}.md" in have), "")
 
 
 def _book(name: str) -> tuple[list[str], str]:
     """The lines of a project's notebook, and the version they come from if it has none yet."""
     if _file(name).is_file():
-        return _lines(_file(name)), ""
+        return lines_in(_file(name)), ""
     before = _earlier(name)
-    return (_lines(_file(before)) if before else [f"# {name}"]), before
+    return (lines_in(_file(before)) if before else [f"# {name}"]), before
 
 
 def _items(lines: list[str]) -> list[tuple[int, str, str]]:
@@ -113,42 +148,82 @@ def _items(lines: list[str]) -> list[tuple[int, str, str]]:
     return items
 
 
-def _find(lines: list[str], text: str, kinds: tuple[str, ...]) -> int | None:
-    """The line that holds a step or note: its whole text, or the one text that begins so."""
-    want = _DATE.sub("", text).casefold()
-    have = [(i, _DATE.sub("", t).casefold()) for i, kind, t in _items(lines) if kind in kinds]
-    for i, t in have:
-        if t == want:
-            return i
-    begins = [i for i, t in have if t.startswith(want)]
-    if len(begins) > 1:
-        raise ValueError(f"{len(begins)} lines begin with {text!r}: give the whole line")
-    return begins[0] if begins else None
+def _same(text: str) -> str:
+    return " ".join(text.split()).casefold()
+
+
+def _pick(have: list[tuple[Any, str]], text: str) -> Any:
+    """The place of the entry that is `text`, or of the only one that is it but for its date, or
+    of the only one that begins so."""
+    want = _same(text)
+    said = [(at, _same(t), _same(_DATE.sub("", t))) for at, t in have]
+    for at, whole, _ in said:
+        if whole == want:
+            return at
+    found = [at for at, _, bare in said if bare == want]
+    found = found or [at for at, *both in said if any(t.startswith(want) for t in both)]
+    if len(found) > 1:
+        raise ValueError(f"{len(found)} lines begin with {text!r}: give the whole line")
+    return found[0] if found else None
+
+
+def _end(lines: list[str], at: int, *, steps: bool = True) -> int:
+    """The line after an entry and what is indented under it, with or without `steps` there."""
+
+    def indent(line: str) -> int:
+        return len(line) - len(line.lstrip())
+
+    end = at + 1
+    while end < len(lines) and lines[end].strip() and indent(lines[end]) > indent(lines[at]):
+        if not steps and _STEP.match(lines[end]):
+            break
+        end += 1
+    return end
 
 
 def _add(lines: list[str], section: str, line: str) -> None:
     kinds = ("note",) if section == "Notes" else (" ", "x")
     at = [i for i, kind, _ in _items(lines) if kind in kinds]
-    if not at:
-        at = [i for i, text in enumerate(lines) if text.strip().lower() == f"## {section.lower()}"]
-    if not at:
-        if lines and lines[-1].strip():
-            lines.append("")
-        lines += [f"## {section}", line]
-    else:
-        lines.insert(at[-1] + 1, line)
+    if at:
+        lines.insert(_end(lines, at[-1]), line)
+        return
+    for i, text in enumerate(lines):
+        if text.strip().lower() == f"## {section.lower()}":
+            lines.insert(i + 1, line)
+            return
+    if lines and lines[-1].strip():
+        lines.append("")
+    lines += [f"## {section}", line]
 
 
 def _tick(lines: list[str], text: str, done: bool) -> None:
-    mark = "x" if done else " "
-    at = _find(lines, text, (" ", "x"))
-    if at is not None:
-        lines[at] = re.sub(r"\[[ xX]\]", f"[{mark}]", lines[at], count=1)
+    steps = [(i, kind, t) for i, kind, t in _items(lines) if kind in (" ", "x")]
+    still, over = ([(i, t) for i, kind, t in steps if kind == mark] for mark in (" ", "x"))
+
+    def whole(have: list[tuple[int, str]]) -> int | None:
+        return next((i for i, t in have if _same(t) == _same(text)), None)
+
+    if whole(over if done else still) is not None and not (done and whole(still) is not None):
         return
-    steps = [t for _, kind, t in _items(lines) if kind == " "]
-    if done and steps:
-        raise ValueError(f"the plan has no step {text!r}; open steps: {'; '.join(steps)}")
-    _add(lines, "Plan", f"- [{mark}] {text}")
+    at = whole(still if done else over)
+    if at is None and done and still:
+        at = _pick(still, text)  # the beginning is enough to tick a step, not to plan one
+        if at is None:
+            names = "; ".join(t for _, t in still)
+            raise ValueError(f"the plan has no step {text!r}; open steps: {names}")
+    if at is None:
+        _add(lines, "Plan", f"- [{'x' if done else ' '}] {text}")
+    else:
+        lines[at] = re.sub(r"\[[ xX]\]", f"[{'x' if done else ' '}]", lines[at], count=1)
+
+
+def _remove(books: list[list[str]], text: str, kinds: tuple[str, ...]) -> None:
+    have = [((book, i), t) for book in books for i, kind, t in _items(book) if kind in kinds]
+    at = _pick(have, text)
+    if at is None:
+        raise ValueError(f"no step or note {text!r} to remove")
+    book, i = at
+    del book[i : _end(book, i, steps=False)]
 
 
 @contextlib.contextmanager
@@ -166,61 +241,104 @@ def _locked() -> Iterator[None]:
                 locks.give(fh)
 
 
-def write(title: str | None, text: str) -> dict[str, Any]:
-    """Take in one entry per line and return the notebook: `[ ] step` plans, `[x] step` ticks,
-    `[-] text` removes a step or a note, `[all] text` is a note for every project, and any other
-    line is a note. Nothing is written when one of the lines cannot be taken in."""
+def _entries(text: str) -> list[tuple[str, str]]:
+    """(mark, text) of every line given: "" or "x" for a step, "-", "-step" and "-all" for what
+    goes, "all" for a note for every project, else "note"."""
     given = []
     for line in filter(str.strip, text.splitlines()):
-        match = _GIVEN.match(line)
-        mark, body = (match[1].strip().lower(), match[2]) if match else ("note", line)
+        marks, body = [], line
+        while len(marks) < 2 and (match := _GIVEN.match(body)):
+            marks.append(match[1].strip().lower())
+            body = match[2]
         body = " ".join(re.sub(r"^\s*[-*]\s+", "", body).split())
         if not body:
             raise ValueError(f"{line.strip()!r} has no text")
-        if len(body) > LINE_MAX:
+        if marks and marks[0] in ("-", "all") and marks[1:]:
+            if sorted(marks) == ["-", "all"]:
+                mark = "-all"
+            elif marks[0] == "-" and marks[1] in ("", "x"):
+                mark = "-step"
+            else:
+                raise ValueError(
+                    f"{line.strip()!r}: these marks do not go together (a step belongs to one "
+                    "project, not to all)"
+                )
+        else:
+            mark = marks[0] if marks else "note"
+            if marks[1:]:
+                body = f"[{marks[1] or ' '}] {body}"
+        if len(body) > LINE_MAX and not mark.startswith("-"):
             raise ValueError(f"a line holds {LINE_MAX} characters at most: {body[:40]!r}...")
         given.append((mark, body))
     if not given:
         raise ValueError("nothing to write")
+    return given
+
+
+def finishes(text: str) -> bool:
+    """Whether one of the lines given ticks a step."""
+    return any(mark == "x" for mark, _ in _entries(text))
+
+
+def write(title: str | None, text: str) -> dict[str, Any]:
+    """Take in one entry per line and return the notebook: `[ ] step` plans, `[x] step` ticks,
+    `[-] text` removes a step or a note, `[all] text` is a note for every project, `[-] [all] text`
+    removes one of those, and any other line is a note. All lines are taken in, or none."""
+    given = _entries(text)
     name = project(title)
-    if not name and any(mark not in ("all", "-") for mark, _ in given):
+    if not name and any(mark not in ("all", "-", "-all") for mark, _ in given):
         raise ValueError(
             "a notebook is kept under the project's name, and no name can be seen: save the "
-            "project in FL first, close a second FL Studio, or give it a title in its info (F11). "
+            "project in FL first, or close the second FL Studio when two are open. "
             "'[all] text' is a note for every project"
         )
     today = time.strftime("%Y-%m-%d")
     with _locked():
-        lines, _ = _book(name) if name else ([], "")
-        studio = _lines(_studio()) or ["# Every project"]
+        lines, came_from = _book(name) if name else ([], "")
+        studio = lines_in(_studio()) or ["# Every project"]
         before = list(lines), list(studio)
         for mark, body in given:
             if mark == "all":
                 _add(studio, "Notes", f"- {body}")
             elif mark == "note":
                 _add(lines, "Notes", f"- {today} {body}")
+            elif mark == "-all":
+                _remove([studio], body, ("note",))
+            elif mark == "-step":
+                _remove([lines], body, (" ", "x"))
             elif mark == "-":
-                book = lines
-                at = _find(book, body, (" ", "x", "note"))
-                if at is None:
-                    book, at = studio, _find(studio, body, ("note",))
-                if at is None:
-                    raise ValueError(f"no step or note {body!r} to remove")
-                del book[at]
+                _remove([lines, studio], body, (" ", "x", "note"))
             else:
                 _tick(lines, body, mark == "x")
-        for book in (lines, studio):
-            kinds = [kind for _, kind, _ in _items(book)]
-            if kinds.count("note") > NOTES_MAX or kinds.count(" ") + kinds.count("x") > STEPS_MAX:
+        source = _file(came_from or name) if name else None
+        books = []
+        for path, was, now, read_from in (
+            (source and _file(name), before[0], lines, source),
+            (_studio(), before[1], studio, _studio()),
+        ):
+            if now == was:
+                continue
+            if not _text(read_from)[1]:
                 raise ValueError(
-                    f"a notebook holds {STEPS_MAX} steps and {NOTES_MAX} notes: take out old ones "
-                    "with '[-] text'"
+                    f"{read_from} is not UTF-8 text and writing it would spoil it: open it in an "
+                    "editor and save it as UTF-8"
                 )
-        if lines != before[0]:
-            _save(_file(name), lines)
-        if studio != before[1]:
-            _save(_studio(), studio)
+            _check_size(was, now)
+            books.append((path, now))
+        _save(books)
     return read(title)
+
+
+def _check_size(was: list[str], now: list[str]) -> None:
+    def count(lines: list[str]) -> tuple[int, int]:
+        kinds = [kind for _, kind, _ in _items(lines)]
+        return kinds.count("note"), kinds.count(" ") + kinds.count("x")
+
+    for old, new, most, what in zip(
+        count(was), count(now), (NOTES_MAX, STEPS_MAX), ("notes", "steps"), strict=True
+    ):
+        if new > max(old, most):
+            raise ValueError(f"a notebook holds {most} {what}: take out old ones with '[-] text'")
 
 
 def _shown(items: list[tuple[int, str, str]]) -> dict[str, Any]:
@@ -237,34 +355,44 @@ def read(title: str | None) -> dict[str, Any]:
     """The project's notebook, and the notes for every project under `all`."""
     name = project(title)
     out: dict[str, Any] = {"project": name}
-    if name:
-        lines, before = _book(name)
-        items = _items(lines)
-        steps = [(kind, text) for _, kind, text in items if kind in (" ", "x")]
-        out["file"] = str(_file(name))
-        if before:
-            out["from_version"] = before
-        if steps:
-            out["plan"] = [f"[{kind}] {text}" for kind, text in steps]
-            out["next"] = next((text for kind, text in steps if kind == " "), None)
-        out.update(_shown(items))
-    every = _shown(_items(_lines(_studio())))
-    if every:
-        out["all"] = every
+    try:
+        if name:
+            lines, before = _book(name)
+            items = _items(lines)
+            steps = [(kind, text) for _, kind, text in items if kind in (" ", "x")]
+            out["file"] = str(_file(name))
+            if before:
+                out["from_version"] = before
+            if steps:
+                out["plan"] = [f"[{kind}] {text}" for kind, text in steps]
+                out["next"] = next((text for kind, text in steps if kind == " "), None)
+            out.update(_shown(items))
+        every = _shown(_items(lines_in(_studio())))
+        if every:
+            out["all"] = every
+        for path in (_file(before or name) if name else None, _studio()):
+            if path and not _text(path)[1]:
+                out["problem"] = f"{path} is not UTF-8 text: save it as UTF-8 in an editor"
+    except OSError as exc:  # another program holds the file
+        out["problem"] = f"the notebook cannot be read now: {exc}"
     return out
 
 
 def brief(title: str | None) -> dict[str, Any] | None:
     """What a status says about the notebook; None when there is nothing in it."""
-    name = project(title)
-    kinds = [(kind, text) for _, kind, text in _items(_book(name)[0])] if name else []
-    done, still = ([t for k, t in kinds if k == mark] for mark in ("x", " "))
-    notes = sum(k in ("note", "text") for k, _ in kinds)
-    if not (done or still or notes):
+    book = read(title)
+    plan, every = book.get("plan", []), book.get("all", {})
+    done = sum(step.startswith("[x]") for step in plan)
+    notes, for_all = (
+        len(b.get("notes", [])) + b.get("older_notes", 0) + ("text" in b) for b in (book, every)
+    )
+    if not (plan or notes or for_all or "problem" in book):
         return None
     return {
-        **({"plan": f"{len(done)} of {len(done) + len(still)} done"} if done or still else {}),
-        **({"next": still[0]} if still else {}),
+        **({"plan": f"{done} of {len(plan)} done"} if plan else {}),
+        **({"next": book["next"]} if book.get("next") else {}),
         **({"notes": notes} if notes else {}),
+        **({"for_every_project": for_all} if for_all else {}),
+        **{key: book[key] for key in ("from_version", "problem") if key in book},
         "read": "fl_transport action=note",
     }
