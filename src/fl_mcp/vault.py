@@ -322,6 +322,26 @@ def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _is_whole(item: dict[str, Any], dest: Path, least: int) -> bool:
+    """Whether the file is there and is the one of the catalog, not a part of it."""
+    if not dest.is_file() or dest.stat().st_size < least:
+        return False
+    if not item.get("sha256"):
+        return True
+    seen = hashlib.sha256()
+    with open(dest, "rb") as fh:
+        while piece := fh.read(1 << 20):
+            seen.update(piece)
+    return seen.hexdigest() == item["sha256"]
+
+
+def _put(dest: Path, data: bytes) -> None:
+    """Write a file so that a stop halfway leaves no part of it under its name."""
+    part = dest.with_suffix(".part")
+    part.write_bytes(data)
+    part.replace(dest)
+
+
 def _generate_default_midi(midi_dir: Path) -> int:
     """Create 12 genre starter MIDI files using mido (zero extra binary dependency required)."""
     import mido
@@ -555,7 +575,7 @@ def download(
             if ("stems" if m.get("optional") else "models") not in want:
                 continue
             dest = mdir / m["filename"]
-            if dest.is_file() and not force and dest.stat().st_size >= 50_000:
+            if not force and _is_whole(m, dest, 50_000):
                 skipped.append(m["filename"])
                 continue
             ok = False
@@ -563,9 +583,7 @@ def download(
                 try:
                     data = get_bytes(url)
                     _check_sha256(m, data)
-                    part = dest.with_suffix(".part")
-                    part.write_bytes(data)
-                    part.replace(dest)
+                    _put(dest, data)
                     downloaded.append(m["filename"])
                     ok = True
                     break
@@ -579,7 +597,7 @@ def download(
         sf2_dir.mkdir(parents=True, exist_ok=True)
         for sf in cat.get("soundfonts", []):
             dest = sf2_dir / sf["filename"]
-            if dest.is_file() and not force and dest.stat().st_size >= 1_000_000:
+            if not force and _is_whole(sf, dest, 1_000_000):
                 skipped.append(sf["filename"])
                 continue
             for url in sf.get("urls", []):
@@ -588,7 +606,7 @@ def download(
                     if data[:4] != b"RIFF":
                         raise ValueError(f"{sf['filename']} missing RIFF header")
                     _check_sha256(sf, data)
-                    dest.write_bytes(data)
+                    _put(dest, data)
                     downloaded.append(sf["filename"])
                     errors = [e for e in errors if not e.startswith(f"{sf['filename']}:")]
                     break

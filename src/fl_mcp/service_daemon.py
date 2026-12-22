@@ -127,9 +127,11 @@ def _is_service(pid: int, started_at: Any) -> bool:
     """Whether the living process `pid` is the service that wrote `started_at` down.
 
     The files of a service that was killed stay behind, and its number can go to another program,
-    which then started later than the service."""
-    if pid == os.getpid() or not isinstance(started_at, (int, float)):
+    which then started later than the service. Without a time nothing tells the two apart."""
+    if pid == os.getpid():
         return True
+    if not isinstance(started_at, (int, float)):
+        return False
     created = _created_at(pid)
     return created is None or created <= started_at + 5
 
@@ -621,8 +623,8 @@ def run_foreground(
     sse_url = f"http://{host}:{actual_port}/sse"
     pid = os.getpid()
     pid_path().parent.mkdir(parents=True, exist_ok=True)
-    pid_path().write_text(f"{pid}\n", encoding="utf-8")
-    _write_json(
+    _clear_runtime_files()
+    _write_json(  # first: a number without its time is taken for a leftover
         state_path(),
         {
             "pid": pid,
@@ -636,6 +638,7 @@ def run_foreground(
             "poll_interval_s": poll_interval,
         },
     )
+    pid_path().write_text(f"{pid}\n", encoding="utf-8")
     try:
         asyncio.run(uv_server.serve())
     finally:
@@ -752,7 +755,9 @@ def restart_daemon(
     poll_interval: float = DEFAULT_POLL_INTERVAL,
 ) -> dict[str, Any]:
     """Restart the background daemon cleanly."""
-    stop_daemon()
+    old = stop_daemon()
+    if not old["stopped"]:
+        raise RuntimeError(f"the running service (pid={old['pid']}) could not be stopped")
     return start_daemon(host=host, port=port, poll=poll, poll_interval=poll_interval)
 
 

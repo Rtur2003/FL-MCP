@@ -1,5 +1,6 @@
 """How to register this server with each MCP client: inspect or write config files safely."""
 
+import contextlib
 import importlib
 import json
 import os
@@ -346,14 +347,21 @@ def _merge_json(existing: str, key: str, name: str, entry: dict[str, Any]) -> st
 _CODEX_SECTION = re.compile(
     rf'^\s*\[mcp_servers\.(?:{re.escape(NAME)}|"{re.escape(NAME)}")(?:\.[^\]]+)?\]\s*(?:#.*)?$'
 )
-_ANY_TABLE = re.compile(r"^\s*\[")
+_KEY = r"""(?:[\w-]+|"[^"]*"|'[^']*')"""
+_ANY_TABLE = re.compile(rf"^\s*\[\[?\s*{_KEY}(?:\s*\.\s*{_KEY})*\s*\]\]?\s*(?:#.*)?$")
 
 
 def _tomllib():
-    try:
-        return importlib.import_module("tomllib")
-    except ModuleNotFoundError:
-        return None
+    for name in ("tomllib", "tomli"):  # Python 3.10 has no parser of its own
+        with contextlib.suppress(ModuleNotFoundError):
+            return importlib.import_module(name)
+    return None
+
+
+def _others(toml: dict[str, Any], name: str) -> dict[str, Any]:
+    """Everything in a Codex config but the server `name`."""
+    servers = {k: v for k, v in (toml.get("mcp_servers") or {}).items() if k != name}
+    return {**toml, "mcp_servers": servers}
 
 
 def _merge_codex_toml(
@@ -366,8 +374,7 @@ def _merge_codex_toml(
     url: str | None = None,
 ) -> str:
     tl = _tomllib()
-    if tl and existing.strip():
-        tl.loads(existing)  # fail early rather than patching corrupt TOML
+    before = tl.loads(existing) if tl else {}  # fail early rather than patching corrupt TOML
     kept: list[str] = []
     skip = False
     for line in existing.splitlines(keepends=True):
@@ -391,6 +398,11 @@ def _merge_codex_toml(
     if tl:
         parsed = tl.loads(merged)
         entry = (parsed.get("mcp_servers") or {}).get(name) or {}
+        if _others(parsed, name) != _others(before, name):
+            raise ValueError(
+                "config.toml is written in a way that cannot be updated without a change to its "
+                "other settings; it was left as it is"
+            )
         if transport == "http":
             if entry.get("url") != (url or DEFAULT_HTTP_URL):
                 raise ValueError("unable to update [mcp_servers.fl-studio] cleanly in config.toml")
@@ -454,7 +466,8 @@ def install_client(
         }
     target = Path(path) if path is not None else config_path(client, project)
     assert target is not None
-    existing = target.read_text(encoding="utf-8") if target.exists() else ""
+    # Windows PowerShell and some editors put a byte order mark in front
+    existing = target.read_text(encoding="utf-8-sig") if target.exists() else ""
     if client == "codex":
         updated = _merge_codex_toml(existing, NAME, cmd, args, transport=transport, url=endpoint)
     else:
@@ -586,7 +599,7 @@ def client_statuses(project: Path | None = None) -> list[dict[str, Any]]:
         error = ""
         if inspect_file is not None and inspect_file.is_file():
             try:
-                raw = inspect_file.read_text(encoding="utf-8")
+                raw = inspect_file.read_text(encoding="utf-8-sig")
                 if key == "codex":
                     tl = _tomllib()
                     if tl:

@@ -505,3 +505,11 @@ def test_desk_script_arms_first_run_fallback_when_shortcut_inactive(tmp_path):
     res = d.script(folder=notes, timeout=0.6)
     assert res["applied"] is True and res.get("armed") is True
     assert fake.armed_with == [("FL MCP", FL.handle)]
+
+
+def test_off_in_the_switch_file_means_off(tmp_path, monkeypatch):
+    monkeypatch.setenv("FL_MCP_DIR", str(tmp_path))
+    monkeypatch.delenv("FL_MCP_DESKTOP", raising=False)
+    for text, mode in (("off", "off"), ("False\n", "off"), ("", "polite"), ("on", "polite")):
+        (tmp_path / "desktop.on").write_text(text, encoding="utf-8")
+        assert desk.mode() == mode

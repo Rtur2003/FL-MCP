@@ -23,6 +23,10 @@ All notable changes to FL-MCP are documented here. The format follows
 - **`compare` with a reference at a low sample rate** advised to lift the air and cut the bass. Only the range both files can hold is compared.
 - **Loudness of 5.1 and 7.1 files** follows BS.1770: surround channels count 1.5 dB more, the LFE not at all.
 - **Section names such as `Intro (kısa)`** were not recognised, because every `I` in a name with Turkish letters became `ı`.
+- **`fl-mcp service stop` could end another program** when the service's own files were damaged: its process number alone is no proof any more. `service restart` says when the old service could not be stopped instead of starting a second one.
+- **`off` written into `desktop.on` by hand** left desktop control on.
+- **A model or soundfont that came only in part** counted as installed for good. `fl-mcp vault download` checks the files it finds against the catalog's SHA-256 and fetches a damaged one again.
+- **Client configs with a byte order mark**, as Windows PowerShell writes them, were refused. On Python 3.10 Codex's `config.toml` was changed without a parser to check the result; it has one now (`tomli`), and an edit that would change another setting is refused.
 - A clip shorter than 0.4 s is called too short for a loudness instead of silent. Long files need less memory, and their tempo is found faster.
 
 ## [0.7.0] - 2026-12-22

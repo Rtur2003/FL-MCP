@@ -178,6 +178,9 @@ def test_stopping_the_service_spares_a_program_that_got_its_number(tmp_path, mon
         left_behind(created - 3600)
         assert service_daemon.stop_daemon() == {"stopped": True, "was_running": False, "pid": None}
         assert other.poll() is None and not service_daemon.pid_path().exists()
+        left_behind(None)  # nothing tells whose number it is
+        assert service_daemon.stop_daemon()["was_running"] is False
+        assert other.poll() is None
     finally:
         other.kill()
         other.wait()

@@ -224,3 +224,23 @@ def test_the_starter_template_plays_in_fl(tmp_path):
     vault._generate_default_fl_resources(tmp_path / "assets", tmp_path)
     made = Flp.open(tmp_path / "templates" / "FL-MCP_House_124.flp")
     assert made.mend() == [] and made.summary()["sampler_channel"] is True
+
+
+def test_a_file_that_came_in_half_is_fetched_again(tmp_path, monkeypatch):
+    monkeypatch.setenv("FL_MCP_DIR", str(tmp_path))
+    font = b"RIFF" + bytes(2_000_000)
+    entry = {"filename": "A.sf2", "urls": ["u"], "sha256": hashlib.sha256(font).hexdigest()}
+    monkeypatch.setattr(vault, "load_catalog", lambda: {"soundfonts": [entry]})
+    dest = paths.assets_dir() / "soundfonts" / "A.sf2"
+    dest.parent.mkdir(parents=True)
+    dest.write_bytes(font[:1_500_000])  # large enough to pass for the file
+
+    def offline(url):
+        raise OSError("no network")
+
+    assert vault.download("soundfonts", fetcher=offline)["errors"]
+    assert dest.stat().st_size == 1_500_000
+    get = {"u": font}.get
+    assert vault.download("soundfonts", fetcher=get)["downloaded"] == ["A.sf2"]
+    assert dest.read_bytes() == font and [f.name for f in dest.parent.iterdir()] == ["A.sf2"]
+    assert vault.download("soundfonts", fetcher=offline)["skipped"] == ["A.sf2"]

@@ -239,6 +239,7 @@ dependencies = [
     { name = "mcp" },
     { name = "mido" },
     { name = "python-rtmidi" },
+    { name = "tomli", marker = "python_full_version < '3.11'" },
 ]
 
 [package.optional-dependencies]
@@ -366,6 +367,7 @@ requires-dist = [
     { name = "soxr", marker = "extra == 'ai'", specifier = ">=0.5" },
     { name = "soxr", marker = "extra == 'all'", specifier = ">=0.5" },
     { name = "soxr", marker = "extra == 'audio'", specifier = ">=0.5" },
+    { name = "tomli", marker = "python_full_version < '3.11'", specifier = ">=2" },
     { name = "uvicorn", marker = "extra == 'all'", specifier = ">=0.30" },
     { name = "uvicorn", marker = "extra == 'service'", specifier = ">=0.30" },
 ]

@@ -133,6 +133,8 @@ def mode() -> str:
         raw = path.read_text(encoding="utf-8").strip().lower()
     except OSError:
         return DEFAULT_ON_MODE
+    if raw in ("off", "0", "false", "no", "disabled"):  # written by hand
+        return "off"
     return raw if raw in MODES else DEFAULT_ON_MODE
 
 

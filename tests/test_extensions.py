@@ -533,7 +533,7 @@ def test_clients_install_json_toml_backup_and_cli(monkeypatch, tmp_path):
     )
     c_res = clients.install_client("codex", source="local")
     assert c_res["written"] and c_res["backup"] == str(codex_cfg) + ".bak"
-    tl = importlib.import_module("tomllib") if sys.version_info >= (3, 11) else None
+    tl = clients._tomllib()
     if tl:
         parsed_toml = tl.loads(codex_cfg.read_text(encoding="utf-8"))
         assert parsed_toml["model"] == "gpt-5"
@@ -763,3 +763,67 @@ def test_ocr_reads_words_the_console_code_page_cannot_decode(monkeypatch):
     assert desk_win.ocr_png(b"png") == words
     assert not seen.get("text")  # bytes, decoded as UTF-8 here
     assert "OutputEncoding" in desk_win._WINRT_OCR_PS
+
+
+def test_a_config_with_a_byte_order_mark_is_read_and_kept(monkeypatch, tmp_path):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    codex = tmp_path / "config.toml"
+    codex.write_text('model = "gpt-5"\n', encoding="utf-8-sig")
+    assert clients.install_client("codex", source="local")["written"]
+    assert clients._tomllib().loads(codex.read_text(encoding="utf-8"))["model"] == "gpt-5"
+
+    cursor = tmp_path / ".cursor" / "mcp.json"
+    cursor.parent.mkdir()
+    cursor.write_text('{"mcpServers": {"other": {"command": "echo"}}}', encoding="utf-8-sig")
+    assert clients.install_client("cursor", source="local", project=tmp_path)["written"]
+    assert set(json.loads(cursor.read_text(encoding="utf-8"))["mcpServers"]) == {
+        "other",
+        "fl-studio",
+    }
+
+
+def test_only_a_table_header_ends_the_old_codex_entry():
+    old = """[mcp_servers.fl-studio]
+command = "uvx"
+args = [
+    "a",
+  ["b"],
+]
+
+[[profiles]] # kept
+name = "x"
+"""
+    new = clients._merge_codex_toml(old, "fl-studio", "uvx", ["fl-mcp"])
+    assert clients._tomllib().loads(new) == {
+        "profiles": [{"name": "x"}],
+        "mcp_servers": {"fl-studio": {"command": "uvx", "args": ["fl-mcp"]}},
+    }
+
+
+def test_a_codex_config_that_would_lose_a_setting_is_left_alone():
+    text = """[mcp_servers.fl-studio]
+command = '''
+[tools]
+'''
+
+[tui]
+notes = '''
+[mcp_servers.fl-studio]
+'''
+theme = "dark"
+"""
+    with pytest.raises(ValueError):
+        clients._merge_codex_toml(text, "fl-studio", "uvx", ["fl-mcp"])
+
+
+def test_tomli_reads_codex_configs_where_python_has_no_parser(monkeypatch):
+    real, asked = importlib.import_module, []
+
+    def without(name):
+        asked.append(name)
+        if name == "tomllib":
+            raise ModuleNotFoundError(name)
+        return real("json")
+
+    monkeypatch.setattr(clients.importlib, "import_module", without)
+    assert clients._tomllib() is real("json") and asked == ["tomllib", "tomli"]
