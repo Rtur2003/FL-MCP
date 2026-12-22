@@ -212,6 +212,11 @@ class Channel:
     kind: str
 
 
+# The wrapper (212) of a channel as FL writes it. Without the generator bit, 0x10, FL drops the
+# channel's name and colour.
+CHANNEL_WRAPPER = bytes(8) + b"\xff" * 4 + bytes(4) + b"\x50" + bytes(35)
+
+
 def _text(data: bytes) -> str:
     if not data:
         return ""
@@ -1502,10 +1507,11 @@ class Flp:
         return out
 
     def mend(self) -> list[str]:
-        """Put right what makes FL open a hand-written template as silence; what was done.
+        """Put right what makes FL open a hand-written template as silence or drop the names in it;
+        what was done.
 
-        FL Studio never writes either fault (101 saved projects), but the starter templates of
-        earlier FL-MCP versions have both. A project FL saved comes back unchanged."""
+        FL Studio never writes any of these faults (101 saved projects), but the starter templates
+        of earlier FL-MCP versions have them. A project FL saved comes back unchanged."""
         done = []
         arr = self._hidden_arrangement()
         if arr is not None:
@@ -1519,7 +1525,47 @@ class Flp:
             ev.data, ev.raw = SAMPLER_DEFAULTS, None
         if blank:
             done.append(f"{len(blank)} Sampler channels with blank settings got FL's defaults")
+        bare = [
+            ev
+            for s, e in self._channel_spans().values()
+            for ev in self.events[s:e]
+            if ev.id == PLUGIN_FLAGS and not any(ev.data)
+        ]
+        for ev in bare:
+            ev.data, ev.raw = CHANNEL_WRAPPER, None
+        if bare:
+            done.append(f"{len(bare)} channels keep their names and colours in FL")
+        stray, in_mixer = [], False
+        for k in range(self._first_arrangement(), len(self.events)):
+            eid = self.events[k].id
+            in_mixer = eid == INSERT_FLAGS or (in_mixer and eid != INSERT_OUTPUT)
+            if eid == CHAN_NAME and not in_mixer:
+                stray.append(k)
+        for k in reversed(stray):
+            del self.events[k]
+        if stray:
+            done.append("a name that belongs to nothing is gone: FL gave it to the last channel")
+        if not any(ev.id == INSERT_FLAGS for ev in self.events):
+            self._add_mixer()
+            done.append("the mixer got its inserts, so names, sends and effects reach FL")
         return done
+
+    def _add_mixer(self) -> None:
+        """Write the empty mixer FL saves with every project: 126 inserts and the current one."""
+        blocks = []
+        for n in range(127):
+            plays = 0 < n < 126  # into the master
+            blocks += [
+                Event(INSERT_FLAGS, struct.pack("<III", 0, 0x4C if plays else 0x0C, 0)),
+                *(Event(SLOT_END, struct.pack("<H", slot)) for slot in range(10)),
+                Event(INSERT_ROUTES, bytes([plays])),
+                Event(165, bytes(4)),
+                Event(154, b"\xff" * 4),
+                Event(INSERT_OUTPUT, b"\xff" * 4 if n else bytes(4)),
+            ]
+        at = next((k for k, ev in enumerate(self.events) if ev.id == INIT_EVENTS), None)
+        at = self._first_arrangement() if at is None else at
+        self.events[at:at] = blocks
 
     def muted_tracks(self, arrangement: int = 0) -> set[int]:
         """Playlist tracks that are switched off."""

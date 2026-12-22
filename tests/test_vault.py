@@ -218,7 +218,7 @@ def test_onnx_basic_pitch_and_silero_vad_inference():
 
 
 def test_the_starter_template_plays_in_fl(tmp_path):
-    """Its events are written by hand; these two faults made FL render it as silence."""
+    """Its events are written by hand; without them FL renders silence and drops the names."""
     from fl_mcp.flp import Flp
 
     vault._generate_default_fl_resources(tmp_path / "assets", tmp_path)

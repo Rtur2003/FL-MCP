@@ -67,6 +67,9 @@ Each line comes from writing a `.flp`, rendering it with `FL64.exe /R` and measu
   - Offset 32 is the clip's number. Offset 52 is the clip's gain as a float, 1.0 = 0 dB. **A gain of 0 is silence**, and it is what a zero-filled record says.
 - **An audio clip ends at its last millisecond, not at its length in ticks.** With the tempo going from 120 to 60 BPM after four beats, a clip of six beats needs a span of 4000 ms; written with 3000 ms, it stopped a second early.
 - **A muted playlist track is byte 12 of its track data (`238`) at 0.** `Templates` and demo projects can carry one: clips placed there do not play.
+- **A channel keeps its name and colour only with bit `0x10` in byte 16 of `212`.** FL writes `0x50` there. In a file with 52 zero bytes it showed the channel under its sample's name and in grey; `0x40` alone did not help.
+- **A project needs its insert blocks for names, routes and effects.** FL writes 127 of them before `225`: `236`, the slots (`98` ten times), `235`, `165`, `166`, `154`, `147`, for the master, 125 inserts and the current one. The master's `147` is 0; with -1 FL says that the project has no master audio output target. A `203` or `204` name for an insert stands before its `236`.
+- **A `203` after the arrangements, outside an insert block, renames the last channel.** The old starter templates ended with one.
 - **An effect on a mixer insert** is the events 201 (name), 212 (insert, slot, 2, 0, 0x140 as int32, then the window), 155, 128, 41 (FL 21 and newer) and 213 (state), written before the `98` that closes its slot. A template without the effect takes it.
 - **A send needs its route.** `235` in the source insert's block has one byte per target insert, 1 = open; it can be shorter than the insert count, and the master has none. The level (`0x2000 + target` in `225`) has no effect without it.
 - **Fruity Parametric EQ 2, state version 8** (354 bytes, `<88i` + 2): index 1-7 gain in 0.01 dB, 8-14 frequency `65536 * log2(hz / 20) / log2(1000)`, 15-21 width, 22-28 type, 29-35 slope.
@@ -181,13 +184,13 @@ FL Studio 25.2.5. The layouts were read from 77 projects Image-Line ships (FL 10
 - **The same path is read from disk again**, also when that project is the one that is open. A file cut in half under the open project's name brought FL's error box (`TMsgForm`, "Error"); after it was closed FL showed no project ("FL Studio 2025"). The next project loaded normally.
 - **Only the window's title names the file**: `song.flp - FL Studio 2025`. `ui.getProgTitle()` returns `FL Studio 2025` with a named project open (read on a live FL 25.2.5).
 - **FL's own backup folder holds 100 files.** With 100 in `Projects/Backup`, one autosave of another project removed the oldest. A save over an existing project puts a copy there too (`song (overwritten at 9h12).flp`), and an edit saves twice, so many edits push older copies out. The backups of `fl_produce action=edit` are kept apart from it, in `~/.fl-mcp/backups`.
-- **FL on a hidden desktop loads projects but does not answer over MIDI**, three tries of 30 to 120 s. So the save, the change report and the second save of the round trip were tested against the fake FL, not on a live one.
+- **FL on a hidden desktop answers over MIDI** as it does on the user's: about 3 to 12 s after its start, a dozen starts on FL 25.2.5 with controller script 11. The whole round trip ran there: save, edit, load, second save, restore, and an edit refused because the project had changed in between. Three earlier tries of 30 to 120 s got no answer; why is not known.
 
 ### Playlist clips
 
 - **Offset 24 says which part of the content plays**, two values: ticks as int32 for a pattern, beats as float32 for an automation clip, milliseconds as float32 for audio. -1 and -1 is all of it. In every cut pattern or automation clip the end minus the start is the clip's length.
 - **A whole pattern clip (-1, -1) plays the whole pattern however short the clip is.** A shorter clip needs its part written.
-- **Clip numbers (offset 32) are unique in a project and stay over saves.** Records keep the order FL gave them; they are not sorted by time. Offset 14 is the group.
+- **Clip numbers (offset 32) are unique in a project and stay over saves, not over loads.** FL numbers the clips anew when it loads a project: from 1 after a start, and on from its last number after that (1 to 4 became 5 to 10 with the first load and 11 to 14 with the next). Records keep the order FL gave them; they are not sorted by time. Offset 14 is the group.
 - **`100` (uint16) is the arrangement that is shown**, the one an edit should change.
 
 ### Automation clips

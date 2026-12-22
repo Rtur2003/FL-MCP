@@ -29,7 +29,7 @@ def apply(form):
     slides = [
         (n.number + jump, n.time + n.length - tail, n.velocity, n.color)
         for n in chosen[:-1]
-        if n.length > tail * 2 and n.number + jump <= 127
+        if n.length >= tail * 2 and n.number + jump <= 127
     ]
     for number, start, velocity, color in slides:
         note = flp.Note()

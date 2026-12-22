@@ -461,7 +461,7 @@ def _generate_default_fl_resources(
             Event(64, struct.pack("<H", 0)),
             Event(21, bytes([0])),
             Event(201, b"\x00\x00"),
-            Event(212, bytes(52)),
+            Event(212, flp.CHANNEL_WRAPPER),
             Event(203, txt("Kick")),
             Event(155, bytes(4)),
             Event(128, bytes([0x5C, 0x65, 0x6A, 0])),
@@ -482,14 +482,9 @@ def _generate_default_fl_resources(
             Event(36, b"\x00"),
             Event(233, item_blob),
         ]
-        body = b"".join(e.encode() for e in ev)
-        tpl_file.write_bytes(
-            b"FLhd"
-            + struct.pack("<IHHH", 6, 0, 1, 96)
-            + b"FLdt"
-            + struct.pack("<I", len(body))
-            + body
-        )
+        starter = flp.Flp(b"FLhd" + struct.pack("<IHHH", 6, 0, 1, 96), ev)
+        starter.mend()  # adds the empty mixer
+        tpl_file.write_bytes(starter.dumps())
 
     return {
         "scores": len(_dir_files(scr_dir, (".fsc",))),
