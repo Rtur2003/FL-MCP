@@ -242,7 +242,7 @@ async def test_fl_ui_windows_keys_and_browser(wired):
 
 async def test_call(wired):
     out = await run("fl_call", {"calls": '[["mixer.getTrackName", 10], ["ui.getProgTitle"]]'})
-    assert out == ["Drums", "My Song - FL Studio"]
+    assert out == ["Drums", "FL Studio 2025"]
     assert await run("fl_call", {"calls": '["transport.isPlaying"]'}) == [False]
     for bad in ("nope", "[]", "[[1]]", "{}", json.dumps([["transport.stop"]] * 101)):
         assert "calls must be" in await run("fl_call", {"calls": bad}, expect_error=True)

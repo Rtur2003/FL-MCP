@@ -123,10 +123,10 @@ Write-Output ([FlMcpAppAudio]::Run($procName, $mode))
 """
 
 
-def find_fl_window() -> tuple[int | None, str]:
-    """Return `(hwnd, title)` for the visible `TFruityLoopsMainForm` window on Windows."""
+def fl_windows() -> list[tuple[int, str]]:
+    """`(hwnd, title)` of every visible FL Studio main window; nothing outside Windows."""
     if sys.platform != "win32":
-        return None, ""
+        return []
     u32 = ctypes.windll.user32
     found: list[tuple[int, str]] = []
 
@@ -144,7 +144,12 @@ def find_fl_window() -> tuple[int | None, str]:
         return True
 
     u32.EnumWindows(_cb, 0)
-    return found[0] if found else (None, "")
+    return found
+
+
+def find_fl_window() -> tuple[int | None, str]:
+    """`(hwnd, title)` of FL Studio's main window."""
+    return next(iter(fl_windows()), (None, ""))
 
 
 def push_fl_behind(hwnd: int | None = None) -> bool:

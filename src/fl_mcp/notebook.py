@@ -36,6 +36,21 @@ def project(title: str | None) -> str:
     return "" if name.lower() == "untitled" else name
 
 
+def find_title(status: dict[str, Any]) -> str | None:
+    """A title that names the open project. FL's API only names the program ('FL Studio 2025'):
+    the file's name is in the title of FL's window, and where that cannot be read there is the
+    title the user gave the project in its info (F11)."""
+    given, own = status.get("title"), str(status.get("name") or "").strip()
+    if project(given):
+        return given
+    from fl_mcp import capture
+
+    names = {title for _, title in capture.fl_windows() if project(title)}
+    if len(names) == 1:  # with two projects open nothing says which one answers
+        return names.pop()
+    return own or given
+
+
 def _file(name: str) -> Path:
     slug = re.sub(r"[^\w-]+", "-", name.lower()).strip("-")[:120] or "untitled"
     return paths.context_dir() / f"project-{slug}.md"
@@ -170,8 +185,9 @@ def write(title: str | None, text: str) -> dict[str, Any]:
     name = project(title)
     if not name and any(mark not in ("all", "-") for mark, _ in given):
         raise ValueError(
-            "a notebook is kept under the project's name and this project has none yet: save it "
-            "in FL first ('[all] text' is a note for every project)"
+            "a notebook is kept under the project's name, and no name can be seen: save the "
+            "project in FL first, close a second FL Studio, or give it a title in its info (F11). "
+            "'[all] text' is a note for every project"
         )
     today = time.strftime("%Y-%m-%d")
     with _locked():

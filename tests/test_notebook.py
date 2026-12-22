@@ -6,7 +6,7 @@ import multiprocessing
 import pytest
 from mcp import Client
 
-from fl_mcp import dashboard, draft, notebook, paths, server, telemetry
+from fl_mcp import capture, dashboard, draft, notebook, paths, server, telemetry
 
 pytestmark = pytest.mark.anyio
 SONG = "My Song.flp - FL Studio 2025"
@@ -95,7 +95,7 @@ def test_a_new_version_takes_the_notebook_with_it():
 
 
 def test_notes_for_every_project_need_no_name():
-    with pytest.raises(ValueError, match="save it in FL first"):
+    with pytest.raises(ValueError, match="save the project in FL first"):
         notebook.write("FL Studio 2025", "[all] mono below 120 Hz\n[ ] mix")
     assert notebook.write("FL Studio 2025", "[all] mono below 120 Hz") == {
         "project": "",
@@ -138,6 +138,7 @@ def test_processes_that_write_at_once_lose_nothing(tmp_path, monkeypatch):
 @pytest.fixture
 def wired(fl, monkeypatch):
     monkeypatch.setattr(server, "bridge", fl.bridge)
+    monkeypatch.setattr(capture, "fl_windows", lambda: [(1, SONG)])
     fl.fake.enable_history()
     return fl
 
@@ -166,6 +167,30 @@ async def test_the_next_session_is_told_what_the_last_one_left(wired):
     )
 
 
+async def test_the_projects_name_comes_from_the_window_or_its_info(wired, monkeypatch):
+    windows = []
+    monkeypatch.setattr(capture, "fl_windows", lambda: windows)
+    assert (await run("fl_status", {}))["title"] == "FL Studio 2025"
+    windows.append((1, "FL Studio 2025"))
+    said = await run("fl_transport", {"action": "note", "text": "x"}, expect_error=True)
+    assert "no name can be seen" in said
+    wired.fake.project_title = "From F11"
+    assert (await run("fl_transport", {"action": "note"}))["project"] == "From F11"
+    windows[0] = (1, SONG)
+    assert (await run("fl_status", {}))["title"] == SONG
+    windows.append((2, "Other.flp - FL Studio 2025"))  # which of the two answers?
+    assert (await run("fl_transport", {"action": "note"}))["project"] == "From F11"
+    monkeypatch.setattr(capture, "fl_windows", lambda: [(1, SONG)])
+    dashboard.poll_fl_once(bridge=wired.bridge)
+    assert telemetry.read_snapshot()["status"]["title"] == SONG
+
+
+async def test_a_note_that_reads_like_json_stays_text(wired):
+    for text in ('["a", 1]', '{"bpm": 128}', "128"):
+        notes = (await run("fl_transport", {"action": "note", "text": text}))["notes"]
+        assert notes[-1].endswith(text)
+
+
 async def test_a_done_step_is_where_a_rollback_comes_back_to(wired):
     await run("fl_transport", {"action": "note", "text": "[ ] levels\n[ ] more"})
     await run("fl_set", {"kind": "mixer", "index": 1, "volume": 0.5})
@@ -190,7 +215,7 @@ def test_the_studio_reads_and_writes_the_same_notebook(monkeypatch):
         return dashboard.dispatch_action({"action": "note", "text": text})
 
     assert dashboard.build_state()["session"]["notebook"] == {"project": ""}
-    assert "save it in FL first" in note("[ ] mix")["error"]
+    assert "save the project in FL first" in note("[ ] mix")["error"]
     telemetry.update_snapshot(status={"title": SONG})
     assert note("[ ] mix")["ok"] and note("[x] mix")["ok"]
     assert dashboard.build_state()["session"]["notebook"]["plan"] == ["[x] mix"]

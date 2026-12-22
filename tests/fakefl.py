@@ -65,6 +65,14 @@ channels.soloChannel.__signature__ = inspect.Signature(
 )
 
 
+# The stubs v37.0.1 omit getProjectTitle; FL Studio 25.2.5 (API 40) answers it without arguments.
+def getProjectTitle() -> str:
+    return ""
+
+
+general.getProjectTitle = getProjectTitle
+
+
 def _checked(stub, impl, label):
     sig = inspect.signature(stub)
 
@@ -337,6 +345,11 @@ class FakeFL:
             return 32000
         return 16 * self.ppq * 4
 
+    project_title = ""  # what the user wrote in the project's info (F11)
+
+    def general_getProjectTitle(self):
+        return self.project_title
+
     def general_getVersion(self):
         return 37
 
@@ -401,7 +414,7 @@ class FakeFL:
         return "Producer Edition v25.1.6 [build 4000]"
 
     def ui_getProgTitle(self):
-        return "My Song - FL Studio"
+        return "FL Studio 2025"  # the program only, on FL Studio 25.2.5
 
     def ui_showWindow(self, index):
         self.windows.append(index)

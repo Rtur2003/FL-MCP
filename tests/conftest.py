@@ -19,6 +19,12 @@ def no_real_menu(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_real_window(monkeypatch):
+    # an open FL Studio would give its project's name to the fake one
+    monkeypatch.setattr("fl_mcp.capture.fl_windows", lambda: [])
+
+
+@pytest.fixture(autouse=True)
 def isolated_home(monkeypatch, tmp_path_factory):
     # the traffic log, the snapshot the Studio shows and plans go to ~/.fl-mcp unless a test says
     # otherwise. Path.home() reads USERPROFILE on Windows and HOME elsewhere.
