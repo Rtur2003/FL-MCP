@@ -240,7 +240,7 @@ Run `fl-mcp doctor`, then `fl-mcp selftest`. Typical causes of *No answer from F
 
 ## How it works
 
-The server sends each request as JSON framed in 7-bit MIDI CC messages (channel 15 to FL, channel 16 back) with a checksum and automatic retry; the controller script de-duplicates retried requests, so nothing runs twice. The same port carries both directions, so a loopback port is enough. A payload over 96 bytes is written to a file in the script's folder and the frame carries its length and CRC-32; if FL cannot write there, or a file does not match its frame, the payload goes over MIDI. `docs/ARCHITECTURE.md` has the details.
+The server sends each request as JSON framed in 7-bit MIDI CC messages (channel 15 to FL, channel 16 back) with a checksum and automatic retry; the controller script de-duplicates retried requests, so nothing runs twice. The same port carries both directions, so a loopback port is enough. Several clients may use FL Studio at the same time: their requests take turns. A payload over 96 bytes is written to a file in the script's folder and the frame carries its length and CRC-32; if FL cannot write there, or a file does not match its frame, the payload goes over MIDI. `docs/ARCHITECTURE.md` has the details.
 
 ![Bridge latency in FL-MCP 0.5.0: 12 to 16 ms a read with file payloads, 50 to 504 ms over MIDI alone](docs/assets/fl-mcp-bridge-speed.png)
 

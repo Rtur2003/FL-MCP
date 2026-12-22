@@ -6,7 +6,7 @@ import pytest
 from mcp import Client
 from mcp.server.mcpserver.exceptions import ToolError
 
-from fl_mcp import draft, guides, server
+from fl_mcp import draft, guides, locks, server
 from tests.flpgen import template
 
 pytestmark = pytest.mark.anyio
@@ -175,11 +175,11 @@ def test_a_queue_somebody_holds_is_not_written_over(wired, monkeypatch):
     draft.add("fl_set", {"kind": "mixer", "index": 1}, "edit")
     monkeypatch.setattr(draft, "LOCK_S", 0.1)
     with open(draft._path().with_suffix(".lock"), "a+b") as other:
-        assert draft._lock_file(other, 5)
+        assert locks.take(other, 5)
         with pytest.raises(draft.Busy, match="nothing was changed"):
             draft.add("fl_set", {"kind": "mixer", "index": 2}, "edit")
         assert [e["n"] for e in draft.pending()] == [1]
-        draft._unlock_file(other)
+        locks.give(other)
     draft.add("fl_set", {"kind": "mixer", "index": 2}, "edit")
     assert [e["n"] for e in draft.pending()] == [1, 2]
 

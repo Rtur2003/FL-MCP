@@ -7,13 +7,13 @@ is a whole tool call (name and arguments): applying it runs the tool again, for 
 import contextlib
 import json
 import os
-import sys
 import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+from fl_mcp import locks
 from fl_mcp.paths import data_dir, patiently
 
 MAX_PENDING = 200
@@ -44,54 +44,18 @@ def _locked(wait: float | None = None) -> Iterator[None]:
         lock = _path().with_suffix(".lock")
         lock.parent.mkdir(parents=True, exist_ok=True)
         with open(lock, "a+b") as fh:
-            held = _lock_file(fh, LOCK_S if wait is None else wait)
+            wait = LOCK_S if wait is None else wait
+            held = locks.take(fh, wait)
+            if held is False:
+                raise Busy(
+                    f"another FL-MCP process has held the staged edits for {wait:.0f} s; nothing "
+                    "was changed, try again"
+                )
             try:
                 yield
             finally:
                 if held:
-                    _unlock_file(fh)
-
-
-def _lock_file(fh: Any, wait: float) -> bool:
-    """Lock the first byte; False when the file system knows no locks. A program that ends lets
-    its lock go, so only one that hangs can hold it for all of `wait`."""
-    deadline = time.monotonic() + wait
-    while True:
-        try:
-            if sys.platform == "win32":
-                import msvcrt
-
-                fh.seek(0)
-                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-
-                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return True
-        except (PermissionError, BlockingIOError):  # somebody else has it
-            if time.monotonic() >= deadline:
-                raise Busy(
-                    f"another FL-MCP process has held the staged edits for {wait:.0f} s; nothing "
-                    "was changed, try again"
-                ) from None
-            time.sleep(0.01)
-        except OSError:
-            return False
-
-
-def _unlock_file(fh: Any) -> None:
-    try:
-        if sys.platform == "win32":
-            import msvcrt
-
-            fh.seek(0)
-            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
-        else:
-            import fcntl
-
-            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-    except OSError:
-        pass
+                    locks.give(fh)
 
 
 def _load() -> dict[str, Any]:
