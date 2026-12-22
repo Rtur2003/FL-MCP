@@ -1,8 +1,9 @@
-"""What the output device plays right now, measured ten times a second for the Studio.
+"""What the output device and FL's mixer tracks play right now, for the Studio.
 
 `Meter` does the arithmetic, a tenth of a second at a time, with the same BS.1770 filters and
 gates as `audio.loudness`. `Feed` runs it on the output device for as long as somebody reads it.
-Only the numbers leave this module: no sound is kept.
+Only the numbers leave this module: no sound is kept. `Tracks` reads the levels FL shows on its
+mixer.
 """
 
 from __future__ import annotations
@@ -16,7 +17,8 @@ from collections.abc import Callable, Iterator
 from functools import lru_cache
 from typing import Any
 
-from fl_mcp import audio, listen
+from fl_mcp import audio, listen, mixing
+from fl_mcp.bridge import FLError
 
 STEP_S = 0.1
 LEASE_S = 3.0  # the device is let go this long after the last read
@@ -27,7 +29,9 @@ SLOWER = 4  # the bands up to 4 kHz are filtered at a quarter of the rate, for a
 _SLOW_BANDS = 24
 _LAP = 32  # samples of the last step kept, so a peak across the border is seen
 _BINS_PER_LU = 10
-_LOOK_S = 2.0  # how often the feed looks whether the system plays on another device now
+_LOOK_S = 2.0  # how often a feed looks whether the device or the tracks are others now
+TRACKS_S = 0.12  # FL's meters are read this often, or less where a request takes long
+TRACKS_MAX = 24  # the strips the Studio draws
 
 
 @lru_cache(maxsize=2)
@@ -142,16 +146,10 @@ class Meter:
         }
 
 
-class Feed:
-    """The output device's meter, shared by everyone who reads it."""
+class Shared:
+    """Readings that one thread takes for everyone who asks, for as long as somebody does."""
 
-    def __init__(
-        self,
-        output: Callable[[], Any] = listen.output,
-        playing_on: Callable[[], str | None] = listen.default_output,
-    ) -> None:
-        self._output = output
-        self._playing_on = playing_on
+    def __init__(self) -> None:
         self._cond = threading.Condition()
         self._thread: threading.Thread | None = None
         self._until = 0.0
@@ -159,13 +157,21 @@ class Feed:
         self._last: dict[str, Any] = {}
         self.n = 0  # readings so far
 
+    def missing(self) -> str | None:
+        """Why there can be no readings on this machine."""
+        return None
+
+    def _hear(self) -> bool:
+        """Take readings while they are `_wanted`; True to be called again."""
+        raise NotImplementedError
+
     def read(
         self, after: int, *, wait: float = 1.0, fresh: bool = False
     ) -> tuple[int, dict[str, Any]]:
         """The newest reading and its number, once there is one past `after` or `wait` is over.
 
-        The first read opens the device, and it stays open while reads keep coming. `fresh`
-        starts the integrated loudness and the highest peak again."""
+        The first read starts the thread, and it goes on while reads keep coming. `fresh` starts
+        what is added up over time again."""
         with self._cond:
             self._until = time.monotonic() + LEASE_S
             self._fresh = self._fresh or fresh
@@ -198,6 +204,22 @@ class Feed:
                     return  # nobody was reading any more, or somebody reads the next thread
                 self._thread = None
             self._put({"error": str(exc) or type(exc).__name__})
+
+
+class Feed(Shared):
+    """The output device's meter. A fresh start forgets the loudness and the highest peak."""
+
+    def __init__(
+        self,
+        output: Callable[[], Any] = listen.output,
+        playing_on: Callable[[], str | None] = listen.default_output,
+    ) -> None:
+        super().__init__()
+        self._output = output
+        self._playing_on = playing_on
+
+    def missing(self) -> str | None:
+        return listen.missing()
 
     def _hear(self) -> bool:
         """Measure one device; True when the system has moved on to another one."""
@@ -233,10 +255,64 @@ class Feed:
 FEED = Feed()
 
 
-def stream(feed: Feed | None = None, *, fresh: bool = False) -> Iterator[str]:
+class Tracks(Shared):
+    """The left and right peak of the mixer tracks the Studio shows, from FL's own meters."""
+
+    def __init__(self, bridge: Callable[[], Any], shown: Callable[[], list[int]] | None = None):
+        """`bridge` gives a context manager around the bridge to ask."""
+        super().__init__()
+        self._bridge = bridge
+        self._shown = shown or _tracks_shown
+
+    def _hear(self) -> bool:
+        tracks, looked, failed = [0], -math.inf, 0
+        with self._bridge() as bridge:
+            while self._wanted():
+                began = time.monotonic()
+                if began - looked > _LOOK_S:
+                    tracks, looked = self._shown(), began
+                try:
+                    got = bridge.call({"o": "peaks", "t": tracks, "lr": 1})
+                    failed = 0
+                    self._put({"rows": _levels(tracks, got)})
+                except FLError:
+                    failed += 1
+                    if failed == 3:
+                        raise
+                took = time.monotonic() - began
+                # what the assistant asks for goes through the same port: leave it most of the time
+                time.sleep(min(1.0, max(TRACKS_S - took, 3 * took)))
+        return False
+
+
+def _tracks_shown() -> list[int]:
+    from fl_mcp import telemetry
+
+    mixer = telemetry.read_snapshot().get("mixer") or {}
+    return [int(row[0]) for row in mixer.get("rows", [])[:TRACKS_MAX]] or [0]
+
+
+def _levels(tracks: list[int], got: dict[str, Any]) -> list[list[Any]]:
+    """[track, left, right] in dBFS, None for silence."""
+    rows: list[list[Any]] = []
+    if "lr" not in got:
+        raise FLError(
+            "the controller script in FL Studio is an older one: run `fl-mcp install`, then "
+            "restart FL Studio"
+        )
+    for track, sides in zip(tracks, got["lr"], strict=True):
+        peaks = [mixing.amplitude(v) for v in sides]
+        if track == 0 and got.get("m") and max(peaks) > 0:
+            # the master's linear peak is exact where the meter reads a short hit low
+            peaks = [p * float(got["m"]) / max(peaks) for p in peaks]
+        rows.append([track, *(mixing.to_db(p) if p > 1e-4 else None for p in peaks)])
+    return rows
+
+
+def stream(feed: Shared | None = None, *, fresh: bool = False) -> Iterator[str]:
     """The readings as server-sent events; an `error` is the last one."""
     feed = feed or FEED
-    why = listen.missing()
+    why = feed.missing()
     if why:
         yield _event({"error": why})
         return

@@ -2,6 +2,7 @@
 
 import contextlib
 import json
+import math
 import threading
 import time
 import urllib.request
@@ -12,7 +13,17 @@ np = pytest.importorskip("numpy")
 pytest.importorskip("scipy")
 pytest.importorskip("soundfile")
 
-from fl_mcp import audio, dashboard, listen, live, service_daemon  # noqa: E402
+from fl_mcp import (  # noqa: E402
+    audio,
+    dashboard,
+    listen,
+    live,
+    mixing,
+    server,
+    service_daemon,
+    telemetry,
+)
+from fl_mcp.bridge import FLError  # noqa: E402
 
 FS = listen.RATE
 
@@ -223,6 +234,51 @@ def test_the_stream_ends_with_what_went_wrong(monkeypatch):
     assert dev.opened == 0
 
 
+def test_track_levels_come_from_fls_meters(fl, monkeypatch):
+    monkeypatch.setattr(live, "LEASE_S", 0.3)
+    logged = []
+    monkeypatch.setattr(telemetry, "record_midi", lambda **kw: logged.append(kw["op"]))
+    telemetry.update_snapshot(mixer={"rows": [[0, "Master"], [1, "Kick"], [4, "Pad"]]})
+    levels = {0: 0.25, 1: 0.5, 4: 0.0}
+    fl.fake.peaks = levels
+    tracks = live.Tracks(lambda: contextlib.nullcontext(fl.bridge))
+    n, first = tracks.read(0, wait=20)
+    assert first == {"rows": [[0, -12.0, -12.0], [1, -6.0, -6.0], [4, None, None]]}
+    levels[4] = 1.0
+    end = time.monotonic() + 20
+    while tracks.read(n, wait=1)[1]["rows"][2][1] != 0.0 and time.monotonic() < end:
+        n = tracks.n
+    assert tracks._last["rows"][2] == [4, 0.0, 0.0]
+    assert "peaks" not in logged  # eight lines a second would push everything else out
+
+
+def test_the_masters_sides_are_scaled_to_its_exact_peak():
+    # the meter reads this hit 6 dB low, twice as strong on the left
+    k = mixing.METER_K
+    left, right = (math.log1p(a * math.expm1(k)) / k for a in (0.25, 0.125))
+    rows = live._levels([0, 1], {"lr": [[left, right], [left, right]], "m": 0.5})
+    assert rows == [[0, -6.0, -12.0], [1, -12.0, -18.1]]
+
+
+def test_track_levels_stop_with_a_reason_after_three_failures(monkeypatch):
+    monkeypatch.setattr(live, "TRACKS_S", 0.01)
+    asked = []
+
+    class Bridge:
+        def call(self, req):
+            asked.append(req)
+            if len(asked) in (1, 3, 4, 5):
+                raise FLError("FL Studio does not answer")
+            return {"lr": [[0.0, 0.0]]}
+
+    events = list(live.stream(live.Tracks(lambda: contextlib.nullcontext(Bridge()), lambda: [3])))
+    got = [json.loads(e[6:]) for e in events if e.startswith("data: ")]
+    assert got[0] == {"rows": [[3, None, None]]}
+    assert got[-1] == {"error": "FL Studio does not answer"} and len(asked) == 5
+    with pytest.raises(FLError, match="fl-mcp install"):
+        live._levels([3], {"p": [0.1]})  # a script that does not know the two sides
+
+
 @pytest.fixture
 def played(monkeypatch):
     dev = Device()
@@ -243,10 +299,13 @@ def read_some(url, count=3):
         return got
 
 
-def test_both_servers_stream_and_let_the_device_go(played):
+def test_both_servers_stream_and_let_the_device_go(played, fl, monkeypatch):
     import uvicorn
 
-    small = dashboard.ThreadingHTTPServer(("127.0.0.1", 0), dashboard.make_handler())
+    fl.fake.peak_fn = lambda i: 0.5
+    monkeypatch.setattr(server, "bridge", fl.bridge)
+    handler = dashboard.make_handler(lambda: fl.bridge)
+    small = dashboard.ThreadingHTTPServer(("127.0.0.1", 0), handler)
     threading.Thread(target=small.serve_forever, daemon=True).start()
     big = uvicorn.Server(
         uvicorn.Config(
@@ -268,6 +327,8 @@ def test_both_servers_stream_and_let_the_device_go(played):
             assert [g["device"] for g in got] == ["Test Speakers"] * 3
             assert got[0]["t"] < got[-1]["t"]
             assert played.closed.wait(30)  # the page is gone, so the device is let go
+            got = read_some(f"http://127.0.0.1:{port}/api/meters")
+            assert got[0] == {"rows": [[0, -6.0, -6.0]]}
         # an open live view does not keep the server from stopping
         held = urllib.request.urlopen(f"http://127.0.0.1:{ports[1]}/api/live", timeout=60)
         held.readline()

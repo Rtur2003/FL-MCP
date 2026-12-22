@@ -366,7 +366,7 @@ def create_asgi_app(
     from starlette.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
     from starlette.routing import Route
 
-    from fl_mcp import clients, dashboard, server
+    from fl_mcp import clients, dashboard, live, server
     from fl_mcp.assets import load_asset
 
     poller = _BackgroundPoller(enabled=poll, interval_s=poll_interval, bridge=server.bridge)
@@ -464,10 +464,17 @@ def create_asgi_app(
         return JSONResponse(vault.status())
 
     async def api_live(request: Request) -> StreamingResponse:
-        from fl_mcp import live
-
         return StreamingResponse(
             live.stream(fresh="fresh" in request.query_params),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-store"},
+        )
+
+    meters = live.Tracks(lambda: contextlib.nullcontext(server.bridge))
+
+    async def api_meters(_request: Request) -> StreamingResponse:
+        return StreamingResponse(
+            live.stream(meters),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-store"},
         )
@@ -548,6 +555,7 @@ def create_asgi_app(
         Route("/api/vault", api_vault, methods=["GET"]),
         Route("/api/guide", api_guide, methods=["GET"]),
         Route("/api/live", api_live, methods=["GET"]),
+        Route("/api/meters", api_meters, methods=["GET"]),
         Route("/api/poll", api_poll, methods=["POST"]),
         Route("/api/action", api_action, methods=["POST"]),
         Route("/api/traffic/clear", api_traffic_clear, methods=["POST"]),
