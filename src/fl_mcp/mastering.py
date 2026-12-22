@@ -7,7 +7,7 @@ limiter's input gain by the difference, measure again. `measure` renders the pro
 from collections.abc import Callable
 from typing import Any
 
-from fl_mcp import plugins_kb, units
+from fl_mcp import knobs, plugins_kb
 
 Call = Callable[[dict[str, Any]], Any]
 Measure = Callable[[], dict[str, Any]]
@@ -50,8 +50,8 @@ def _pick(rows: list[list[Any]], intent: str) -> list[Any] | None:
 
 
 def _db(text: str) -> float | None:
-    got = units.parse_value(text)
-    return got[0] if got and got[1] == "db" else None
+    got = knobs.read(text)
+    return max(got.at, -120.0) if got and got.unit == "db" else None
 
 
 def run(

@@ -2,6 +2,9 @@
 
 import json
 import math
+import os
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -321,7 +324,9 @@ def test_a_plugin_that_shows_values_one_request_late_is_learned_too(alien, monke
     out = put(fl, "Size=15 ms, Mode=Hall", call)
     assert [row[3:] for row in out["params"]] == [["15.00 ms", 1], ["Hall", 1]]
     assert fl.bridge.sent - before < 160
-    assert json.loads(next(fl.dir.iterdir()).read_text("utf-8"))["knobs"]["0:Size"]["late"] == 1
+    assert (
+        json.loads(next(fl.dir.glob("*.json")).read_text("utf-8"))["knobs"]["0:Size"]["late"] == 1
+    )
     before = fl.bridge.sent
     assert put(fl, "Size=1 s", call)["params"][0][3] == "1.00 s"
     assert fl.bridge.sent - before < 14
@@ -335,7 +340,7 @@ def test_tables_outlive_the_server_and_damage(alien):
     fl = alien.plugin(Gain=(0.5, gain), Attack=(0.5, attack))
     put(fl, "Gain=-18 dB")
     put(fl, "Attack=15 ms")
-    file = next(fl.dir.iterdir())
+    file = next(fl.dir.glob("*.json"))
     data = json.loads(file.read_text("utf-8"))
     assert data["plugin"] == "Alien Comp" and set(data["knobs"]) == {"0:Gain", "1:Attack"}
     assert "learned" not in put(fl, "Gain=-12 dB")
@@ -348,7 +353,7 @@ def test_tables_outlive_the_server_and_damage(alien):
         file.write_text(damage, "utf-8")
         assert put(fl, "Gain=-12 dB")["learned"] == ["Gain"]
         assert "learned" not in put(fl, "Gain=-12 dB")
-    assert [f.name for f in fl.dir.iterdir()] == [file.name]
+    assert {f.name for f in fl.dir.iterdir()} == {".lock", file.name}
 
 
 def test_a_folder_that_cannot_be_written_only_costs_time(alien):
@@ -398,6 +403,40 @@ def test_a_batch_names_the_item_that_fails_and_keeps_the_order_of_the_rows(alien
     assert out["plugin"] == "Alien Comp" and out["cols"][-1] == "ok"
     with pytest.raises(FLError, match="Release"):
         put(fl, "Release=15 ms")
+
+
+def test_a_batch_with_a_wrong_name_changes_nothing(alien):
+    fl = alien.plugin(Gain=(0.5, gain), Low_cut=(0.5, cutoff), Low_gain=(0.5, gain))
+    with pytest.raises(ValueError, match=r"item 1: no parameter 'Nope'.*Nothing was changed"):
+        put(fl, "Gain=-6 dB, Nope=-3 dB, Low cut=2 kHz")
+    with pytest.raises(ValueError, match=r"'Low' matches several parameters: 1 Low cut, 2 Low g"):
+        put(fl, "0=0.1, Low=0.2")
+    with pytest.raises(ValueError, match=r"item 1: no parameter '9'"):
+        put(fl, "0=0.1, 9=0.2")
+    assert positions(fl) == [0.5, 0.5, 0.5]
+    with pytest.raises(ValueError, match=r"item 1 \(Low cut\): .*\. Already set: Gain"):
+        put(fl, "Gain=-6 dB, Low cut=3 dB of it")
+    assert gain(positions(fl)[0]) == "-6.0 dB"
+
+
+def test_a_level_is_a_level_whatever_the_plugin_calls_it(alien):
+    fl = alien.plugin(Threshold=(0.5, lambda x: f"{60 * x - 60:.1f} dBFS"))
+    assert put(fl, "Threshold=-30 dB")["params"][0][3] == "-30.0 dBFS"
+    assert put(fl, "Threshold=-20,5 dBFS")["params"][0][3] == "-20.5 dBFS"
+
+
+@pytest.mark.parametrize(
+    ("text", "items"),
+    [
+        ("Gain=-1,5 dB, Mix=0,25", [("Gain", "r", "-1,5 dB"), ("Mix", "v", 0.25)]),
+        ("Gain=-1,5,Cut=2,500 Hz", [("Gain", "r", "-1,5"), ("Cut", "r", "2,500 Hz")]),
+        ("Mix=1,2nd gain=0.5", [("Mix", "v", 1.0), ("2nd gain", "v", 0.5)]),
+        ("0=0.1,1=0.2,Mix=50%", [("0", "v", 0.1), ("1", "v", 0.2), ("Mix", "r", "50%")]),
+    ],
+)
+def test_a_comma_can_be_a_decimal_point(text, items):
+    parsed = units.parse_settings(text)
+    assert [(i["p"], *next(p for p in i.items() if p[0] != "p")) for i in parsed] == items
 
 
 def test_automation_that_plays_meanwhile_is_not_undone(alien, monkeypatch):
@@ -456,3 +495,16 @@ async def test_the_tool_learns_ahead_and_leaves_buttons_alone(alien, monkeypatch
     for args in ({"view": "learn"}, {"param": "Gain", "real": "-6 dB"}, {"settings": "Gain=0.1"}):
         assert "read-only" in await run("fl_param", {**base, **args}, expect_error=True)
     assert alien.bridge.sent == before
+
+
+def test_tables_of_two_servers_do_not_push_each_other_out(alien):
+    """Each AI client has its own server process, and one plugin's tables are one file."""
+    code = (
+        "import sys; from fl_mcp import knobs\n"
+        "for n in range(15):\n"
+        "    knobs._keep('Alien Comp', n, sys.argv[1], knobs.Scale([[0, 'a'], [1, 'b']]))"
+    )
+    env = {**os.environ, "FL_MCP_DIR": str(alien.dir.parent)}
+    both = [subprocess.Popen([sys.executable, "-c", code, name], env=env) for name in "AB"]
+    assert [p.wait(60) for p in both] == [0, 0]
+    assert len(knobs.learned("Alien Comp")) == 30

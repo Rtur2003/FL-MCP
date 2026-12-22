@@ -8,6 +8,10 @@ All notable changes to FL-MCP are documented here. The format follows
 ### Fixed
 - **"No answer from FL Studio" named a window that is not FL's**: any window with FL Studio in its title counted, such as a chat or a browser tab. Only windows of FL's own program count now, so the message says when FL is not running.
 - **`fl-mcp selftest` left a fader or a knob a hair off**: the mixer, rollback and plugin checks wrote back a reading rounded to four places. They write back the value as FL held it.
+- **`fl_param settings=` with one wrong name set the ones before it**: every name is looked up first now, and a wrong one changes nothing. When a value cannot be reached later in the list, the message names what is already set.
+- **`-18,5 dB` in `settings`** was cut at its comma. A comma between digits is a decimal point there as well.
+- **A plugin that shows `dBFS` or `dBTP`** refused a value in dB.
+- **Two AI clients that learned parameters of one plugin at the same time** dropped each other's scales, which were then learned again.
 
 ## [0.7.0] - 2026-12-22
 

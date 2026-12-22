@@ -22,8 +22,9 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from fl_mcp import locks
 from fl_mcp.paths import data_dir
-from fl_mcp.units import UNITS
+from fl_mcp.units import UNITS, point
 
 Call = Callable[[dict[str, Any]], Any]
 
@@ -36,6 +37,8 @@ _LOCK = threading.Lock()
 
 _ALIAS = {
     **UNITS,
+    "dbfs": ("db", 1.0),
+    "dbtp": ("db", 1.0),
     "msec": ("ms", 1.0),
     "msecs": ("ms", 1.0),
     "secs": ("ms", 1000.0),
@@ -65,9 +68,7 @@ class Value(NamedTuple):
 
 
 def _tidy(text: Any) -> str:
-    s = str(text or "").lower().replace("\u2212", "-")
-    s = re.sub(r"(?<![\d.])([1-9]\d{0,2}),(\d{3})(?!\d)", r"\1\2", s)  # 2,500 Hz
-    return " ".join(re.sub(r"(?<=\d),(?=\d)", ".", s).split())  # -18,5 dB
+    return " ".join(point(str(text or "").lower().replace("\u2212", "-")).split())
 
 
 def read(text: Any) -> Value | None:
@@ -306,26 +307,43 @@ def learned(plugin: str) -> list[str]:
     return out
 
 
+@contextlib.contextmanager
+def _alone(folder: Path) -> Iterator[None]:
+    """Every AI client has a server of its own, and one plugin's tables are one file."""
+    with _LOCK, (folder / ".lock").open("a+b") as fh:
+        held = locks.take(fh, 5)
+        try:
+            yield
+        finally:
+            if held:
+                locks.give(fh)
+
+
 def _keep(plugin: str, p: int, name: str, scale: Scale) -> None:
     path = _file(plugin)
-    with _LOCK, contextlib.suppress(OSError):  # without the file the table is read again
+    with contextlib.suppress(OSError):  # without the file the table is read again
         path.parent.mkdir(parents=True, exist_ok=True)
-        points = [[round(x, 6), t] for x, t in scale.points]
-        row = {"points": points, **({"late": 1} if scale.late else {})}
-        data = {"plugin": plugin, "knobs": {**_tables(plugin), f"{p}:{name}": row}}
-        tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-        try:
-            tmp.write_text(
-                json.dumps(data, separators=(",", ":"), ensure_ascii=False), encoding="utf-8"
-            )
-            for attempt in range(3):
-                try:
-                    os.replace(tmp, path)
-                    break
-                except PermissionError:  # Windows: someone is reading it
-                    time.sleep(0.02 * (attempt + 1))
-        finally:
-            tmp.unlink(missing_ok=True)
+        with _alone(path.parent):
+            _merge(path, plugin, p, name, scale)
+
+
+def _merge(path: Path, plugin: str, p: int, name: str, scale: Scale) -> None:
+    points = [[round(x, 6), t] for x, t in scale.points]
+    row = {"points": points, **({"late": 1} if scale.late else {})}
+    data = {"plugin": plugin, "knobs": {**_tables(plugin), f"{p}:{name}": row}}
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(
+            json.dumps(data, separators=(",", ":"), ensure_ascii=False), encoding="utf-8"
+        )
+        for attempt in range(3):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:  # Windows: someone is reading it
+                time.sleep(0.02 * (attempt + 1))
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 # ---- the plugin in FL
@@ -472,13 +490,25 @@ class _Plugin:
     def find(self, ref: Any) -> list[Any] | None:
         """The row of a parameter by index or name, chosen as the FL script does; None when it
         would complain, so that it can."""
+        hits = self._hits(ref)
+        return hits[0] if len(hits) == 1 else None
+
+    def check(self, ref: Any) -> None:
+        """Complain about a name before anything is written."""
+        hits = self._hits(ref)
+        if len(hits) > 1:
+            names = ", ".join(f"{r[0]} {r[1]}" for r in hits[:8])
+            raise ValueError(f"'{ref}' matches several parameters: {names}")
+        if not hits:
+            raise ValueError(f"no parameter '{ref}' on {self.plugin}: list them with find")
+
+    def _hits(self, ref: Any) -> list[list[Any]]:
         if str(ref).strip().isdigit():
             p = int(ref)
-            rows = self.rows("", p, 1)["rows"]
-            return rows[0] if rows and rows[0][0] == p else None
+            return [r for r in self.rows("", p, 1)["rows"] if r[0] == p]
         tokens = re.findall(r"[^\W_]+", str(ref).lower())
         if not tokens:
-            return None
+            return []
         longest = max(tokens, key=len)
         if longest not in self.names:
             found, at = [], 0
@@ -490,11 +520,9 @@ class _Plugin:
         want = "".join(tokens)
         keyed = [(re.sub(r"[\W_]", "", r[1].lower()), r) for r in self.names[longest]]
         for fits in (str.__eq__, str.startswith, str.__contains__):
-            hits = [r for key, r in keyed if fits(key, want)]
-            if hits:
-                return hits[0] if len(hits) == 1 else None
-        hits = [r for key, r in keyed if len(tokens) > 1 and all(t in key for t in tokens)]
-        return hits[0] if len(hits) == 1 else None
+            if hits := [r for key, r in keyed if fits(key, want)]:
+                return hits
+        return [r for key, r in keyed if len(tokens) > 1 and all(t in key for t in tokens)]
 
     def _values(self) -> list[float]:
         out: list[float] = []
@@ -569,9 +597,17 @@ def write(call: Call, ref: dict[str, Any], items: list[dict[str, Any]]) -> dict[
             rows[k] = row
         waiting.clear()
 
+    def wrapper(item: dict[str, Any]) -> bool:
+        return str(item.get("p")).strip().lower().startswith("fl:")
+
     for k, item in enumerate(items):
-        wrapper = str(item.get("p")).strip().lower().startswith("fl:")
-        row = None if wrapper or item.get("r") is None else plug.find(item["p"])
+        if len(items) > 1 and not wrapper(item):
+            try:
+                plug.check(item["p"])
+            except ValueError as exc:
+                raise ValueError(f"item {k}: {exc}. Nothing was changed") from None
+    for k, item in enumerate(items):
+        row = None if wrapper(item) or item.get("r") is None else plug.find(item["p"])
         if row is None:
             waiting.append((k, item, None))
             continue
@@ -595,7 +631,9 @@ def write(call: Call, ref: dict[str, Any], items: list[dict[str, Any]]) -> dict[
                 aim = scale.aim(text, row[2])
         except ValueError as exc:
             where = f"item {k} ({row[1]})" if len(items) > 1 else row[1]
-            raise ValueError(f"{where}: {exc}") from None
+            made = [r[1] for r in rows if r]
+            left = f". Already set: {', '.join(made)}" if made else ""
+            raise ValueError(f"{where}: {exc}{left}") from None
         waiting.append((k, {"p": row[0], "v": aim.x}, (row, scale, aim)))
     send()
     out["params"] = rows
