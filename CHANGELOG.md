@@ -12,7 +12,7 @@ All notable changes to FL-MCP are documented here. The format follows
 - **`-18,5 dB` in `settings`** was cut at its comma. A comma between digits is a decimal point there as well.
 - **A plugin that shows `dBFS` or `dBTP`** refused a value in dB.
 - **Two AI clients that learned parameters of one plugin at the same time** dropped each other's scales, which were then learned again.
-- **Mixer levels, pan, sends and automation written into a project of FL 21 to 24.1** had the numbers that FL uses since 24.2.99, so FL ignored them. The numbers follow the version of the project now, also when two projects are compared.
+- **Mixer levels, pan, sends and automation written into a project of FL 21 to 24.1** had the numbers that FL uses since 24.2.99. A project of that age counts them differently, so they now follow the version of the project, also when two projects are compared.
 - **Automation for `channel:<name>`** went to the last channel of that name when several share it. It is refused, with the numbers of the channels.
 - **`edit` with `song.flp` while `song - remix.flp` was open** let FL save the wrong project before it gave up. The whole name in FL's title has to fit.
 - **After `plan=restore`** the clips have the numbers they had when that backup was made, so an earlier list is right again.
