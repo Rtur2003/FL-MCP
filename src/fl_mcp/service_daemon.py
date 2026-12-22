@@ -21,6 +21,7 @@ from fl_mcp import localonly, paths
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
 DEFAULT_POLL_INTERVAL = 5.0
+STOP_S = 2  # a page with the live view open would hold the server up for ever
 AUTOSTART_NAME = "FLStudioMCPService"
 
 
@@ -362,7 +363,7 @@ def create_asgi_app(
     from starlette.applications import Starlette
     from starlette.middleware import Middleware
     from starlette.requests import Request
-    from starlette.responses import HTMLResponse, JSONResponse, Response
+    from starlette.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
     from starlette.routing import Route
 
     from fl_mcp import clients, dashboard, server
@@ -462,6 +463,15 @@ def create_asgi_app(
 
         return JSONResponse(vault.status())
 
+    async def api_live(request: Request) -> StreamingResponse:
+        from fl_mcp import live
+
+        return StreamingResponse(
+            live.stream(fresh="fresh" in request.query_params),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-store"},
+        )
+
     async def api_poll(_request: Request) -> JSONResponse:
         import anyio
 
@@ -537,6 +547,7 @@ def create_asgi_app(
         Route("/api/service", api_service, methods=["GET"]),
         Route("/api/vault", api_vault, methods=["GET"]),
         Route("/api/guide", api_guide, methods=["GET"]),
+        Route("/api/live", api_live, methods=["GET"]),
         Route("/api/poll", api_poll, methods=["POST"]),
         Route("/api/action", api_action, methods=["POST"]),
         Route("/api/traffic/clear", api_traffic_clear, methods=["POST"]),
@@ -591,7 +602,9 @@ def run_foreground(
         poll_interval=poll_interval,
         stop_callback=request_stop,
     )
-    config = uvicorn.Config(app, host=host, port=actual_port, log_level="warning")
+    config = uvicorn.Config(
+        app, host=host, port=actual_port, log_level="warning", timeout_graceful_shutdown=STOP_S
+    )
     uv_server = uvicorn.Server(config)
 
     url = f"http://{host}:{actual_port}/"

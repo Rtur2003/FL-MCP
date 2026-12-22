@@ -9,12 +9,13 @@ device cannot be heard this way.
 
 from __future__ import annotations
 
+import contextlib
 import math
 import os
 import sys
 import time
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -57,12 +58,15 @@ def missing() -> str | None:
     return None
 
 
-def capture(seconds: float, device: str | None = None) -> tuple[Any, int, str]:
-    """Record the output device (or the named one) for `seconds`: samples, rate, device name."""
+@contextlib.contextmanager
+def output(device: str | None = None) -> Iterator[tuple[Any, str]]:
+    """A recorder that runs on the output device (or the named one), and the device's name."""
     try:
         import soundcard  # its first import initialises COM for the thread it happens in
     except (ImportError, RuntimeError, OSError) as exc:
         raise ListenError(f"audio capture could not start: {exc}") from None
+    # a gap before the first block is expected, and a busy computer makes more
+    warnings.filterwarnings("ignore", message="data discontinuity")
     held = False
     if sys.platform == "win32":  # COM is per thread, and each tool call runs in another one
         import ctypes
@@ -81,17 +85,31 @@ def capture(seconds: float, device: str | None = None) -> tuple[Any, int, str]:
             raise ListenError(
                 f"no output device to listen to ({exc or 'none found'}); name one in {DEVICE_ENV}"
             ) from None
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")  # a gap before the first block is expected
-            try:
-                with mic.recorder(samplerate=RATE, channels=2) as rec:
-                    data = rec.record(numframes=int(seconds * RATE))
-            except RuntimeError as exc:
-                raise ListenError(f"could not record '{mic.name}': {exc}") from None
-        return data, RATE, str(mic.name)
+        try:
+            with mic.recorder(samplerate=RATE, channels=2) as rec:
+                yield rec, str(mic.name)
+        except RuntimeError as exc:
+            raise ListenError(f"could not record '{mic.name}': {exc}") from None
     finally:
         if held:
             ctypes.windll.ole32.CoUninitialize()
+
+
+def default_output() -> str | None:
+    """The device `output` opens when none is named, for a thread that has it open; None when
+    the environment names one or the system has none."""
+    import soundcard
+
+    try:
+        return None if os.environ.get(DEVICE_ENV) else str(soundcard.default_speaker().id)
+    except (IndexError, RuntimeError):
+        return None
+
+
+def capture(seconds: float, device: str | None = None) -> tuple[Any, int, str]:
+    """Record the output device (or the named one) for `seconds`: samples, rate, device name."""
+    with output(device) as (rec, name):
+        return rec.record(numframes=int(seconds * RATE)), RATE, name
 
 
 def measure(x: Any, fs: int) -> dict[str, Any]:

@@ -596,8 +596,18 @@
       flex-direction: column;
     }
 
-    .card+.card {
+    .card+.card,
+    .card+.grid-2,
+    .grid-2+.card {
       margin-top: 10px;
+    }
+
+    .grid-2>.card+.card {
+      margin-top: 0;
+    }
+
+    #panel-audio .grid-2 {
+      height: auto;
     }
 
     .card h2 {
@@ -1069,6 +1079,135 @@
       color: var(--muted);
     }
 
+    .bands > .empty {
+      grid-column: 1 / -1;
+      align-self: start;
+    }
+
+    .live-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 240px;
+      gap: 10px;
+    }
+
+    @media (max-width: 960px) {
+      .live-grid {
+        grid-template-columns: minmax(0, 1fr);
+      }
+    }
+
+    .live-plots {
+      position: relative;
+      display: grid;
+      gap: 6px;
+    }
+
+    .live-plots canvas {
+      display: block;
+      width: 100%;
+      background: var(--well);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+    }
+
+    #liveSpectrum {
+      height: 190px;
+    }
+
+    #liveHistory {
+      height: 112px;
+    }
+
+    .live-tip {
+      position: absolute;
+      top: 6px;
+      padding: 2px 7px;
+      background: var(--panel-hi);
+      border: 1px solid var(--border-strong);
+      border-radius: 3px;
+      font-family: var(--mono);
+      font-size: 0.68rem;
+      font-variant-numeric: tabular-nums;
+      pointer-events: none;
+      white-space: nowrap;
+    }
+
+    .live-readouts {
+      margin: 0;
+      padding: 4px 10px;
+      background: var(--well);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+    }
+
+    .live-readouts > div {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 2px 8px;
+      padding: 7px 0;
+      border-bottom: 1px solid #1c1e23;
+    }
+
+    .live-readouts > div:last-child {
+      border-bottom: 0;
+    }
+
+    .live-readouts dt {
+      color: var(--muted);
+      font-size: 0.75rem;
+    }
+
+    .live-readouts dd {
+      margin: 0;
+      font-family: var(--mono);
+      font-size: 0.95rem;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .live-readouts dd small {
+      color: var(--dim);
+      font-size: 0.66rem;
+      font-weight: 400;
+    }
+
+    .live-readouts dd.over {
+      color: #ff9ea1;
+    }
+
+    .live-key {
+      display: inline-block;
+      width: 12px;
+      height: 2px;
+      margin-inline-end: 6px;
+      vertical-align: middle;
+      background: var(--steel);
+    }
+
+    .live-key.short {
+      background: var(--accent);
+    }
+
+    .corr-track {
+      position: relative;
+      flex-basis: 100%;
+      height: 6px;
+      margin-top: 3px;
+      background: linear-gradient(90deg, transparent calc(50% - 0.5px), var(--border-strong) 0 calc(50% + 0.5px), transparent 0), var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 2px;
+    }
+
+    .corr-track i {
+      position: absolute;
+      inset-block: 0;
+      width: 3px;
+      margin-inline-start: -1.5px;
+      background: var(--text);
+    }
+
     .card h2.sub-head {
       margin-top: 12px;
     }
@@ -1289,6 +1428,10 @@
       max-width: 68ch;
       color: var(--muted);
       font-size: 0.74rem;
+    }
+
+    .card-actions [hidden] {
+      display: none;
     }
 
     .card-actions {
@@ -1789,6 +1932,28 @@
     </section>
 
     <section class="panel-section" id="panel-audio" role="tabpanel" aria-labelledby="tab-audio" hidden>
+      <div class="card">
+        <h2>Live <span class="meta-note" id="liveMeta"></span></h2>
+        <div class="live-grid">
+          <div class="live-plots">
+            <canvas id="liveSpectrum" role="img" aria-label="Third-octave spectrum. Not running."></canvas>
+            <canvas id="liveHistory" role="img" aria-label="Loudness of the last minute. Not running."></canvas>
+            <span class="live-tip" id="liveTip" hidden></span>
+          </div>
+          <dl class="live-readouts">
+            <div><dt><span class="live-key"></span>Momentary</dt><dd id="liveM">--</dd></div>
+            <div><dt><span class="live-key short"></span>Short-term</dt><dd id="liveS">--</dd></div>
+            <div><dt>Integrated</dt><dd id="liveI">--</dd></div>
+            <div><dt>Highest true peak</dt><dd id="liveTp">--</dd></div>
+            <div><dt>Stereo correlation</dt><dd id="liveCorr">--</dd><span class="corr-track" aria-hidden="true"><i id="liveCorrMark" hidden></i></span></div>
+          </dl>
+        </div>
+        <div class="card-actions">
+          <button type="button" class="primary" id="liveBtn" aria-describedby="liveNote">Start</button>
+          <button type="button" id="liveFreshBtn" aria-describedby="liveNote" hidden>Measure from here</button>
+          <span class="meta-note" id="liveNote">Measures whatever the output device plays, at the volume the system gives it, while this tab is open. Nothing is recorded.</span>
+        </div>
+      </div>
       <div class="grid-2">
         <div class="card">
           <h2>7-Band Spectrum (%) <span class="meta-note" id="audioMeta"></span></h2>
@@ -1947,6 +2112,7 @@
       }
       if (focus) btn.focus();
       if (btn.id === "tab-roll" && latest) drawRoll(latest.studio || {});
+      syncLive();
     }
 
     for (const t of tabs) {
@@ -2715,6 +2881,185 @@
       $("audioStats").innerHTML = items.map(([k, v]) => `<li><span>${k}</span><strong class="mono">${v}</strong></li>`).join("") + adviceHtml;
       renderGates(au.gates);
     }
+
+    // live view: one stream from the server while it runs and this tab is on the screen
+    const LIVE_HZ = ["20", "25", "31.5", "40", "50", "63", "80", "100", "125", "160", "200", "250", "315", "400", "500", "630", "800",
+      "1k", "1.25k", "1.6k", "2k", "2.5k", "3.15k", "4k", "5k", "6.3k", "8k", "10k", "12.5k", "16k", "20k"];
+    const LIVE_FLOOR = -78;
+    const LIVE_NOTE = $("liveNote").textContent;
+    const live = { on: false, source: null, now: null, hold: [], past: [], hover: -1 };
+
+    function syncLive(fresh = false) {
+      const wanted = live.on && document.visibilityState === "visible" && !$("panel-audio").hidden;
+      if (live.source && (fresh || !wanted)) {
+        live.source.close();
+        live.source = null;
+      }
+      if (wanted && !live.source) {
+        live.source = new EventSource(`/api/live${fresh ? "?fresh" : ""}`);
+        live.source.onmessage = (e) => showLive(JSON.parse(e.data));
+        live.source.onerror = () => {  // reconnecting by itself it would ask for a fresh start again
+          live.source.close();
+          live.source = null;
+          $("liveMeta").textContent = "No answer from the Studio's server. Trying again.";
+          setTimeout(syncLive, 2000);
+        };
+      }
+      if (!$("panel-audio").hidden) drawLive();
+    }
+
+    function setLive(on, note = LIVE_NOTE) {
+      live.on = on;
+      $("liveBtn").textContent = on ? "Stop" : "Start";
+      $("liveFreshBtn").hidden = !on;
+      $("liveNote").textContent = note;
+      $("liveMeta").textContent = on ? "Opening the output device" : live.now ? "Stopped" : "";
+      if (on) startLive();
+      else syncLive();
+    }
+
+    function startLive() {
+      live.now = null;
+      live.past = [];
+      live.hold = [];
+      syncLive(true);
+    }
+
+    function showLive(r) {
+      if (r.error) {
+        setLive(false, `Could not listen: ${r.error}`);
+        announce(`Could not listen: ${r.error}`);
+        return;
+      }
+      const before = live.now;
+      if (before && r.t <= before.t) live.past = [];  // the meter started again
+      live.now = r;
+      live.past.push([r.t, r.m, r.s]);
+      while (live.past[0][0] < r.t - 60) live.past.shift();
+      live.hold = r.bands.map((db, i) => {
+        const h = live.hold[i];
+        if (!h || db >= h.db) return { db, at: r.t };
+        const age = r.t - h.at;
+        return age < 0 ? { db, at: r.t } : age > 1.5 ? { db: Math.max(db, h.db - 1.2), at: h.at } : h;
+      });
+      const level = (v, unit, quiet = -70) => v == null ? "--" : v <= quiet ? "Silent" : `${v.toFixed(1)} <small>${unit}</small>`;
+      $("liveMeta").textContent = `${r.device}, ${Math.floor(r.t / 60)}:${String(Math.floor(r.t % 60)).padStart(2, "0")}`;
+      $("liveM").innerHTML = level(r.m, "LUFS");
+      $("liveS").innerHTML = level(r.s, "LUFS");
+      $("liveI").innerHTML = level(r.i, "LUFS");
+      $("liveTp").innerHTML = level(r.tp, "dBTP", -119);
+      $("liveTp").classList.toggle("over", r.tp > -1);
+      $("liveCorr").textContent = r.corr == null ? "--" : r.corr.toFixed(2);
+      $("liveCorr").classList.toggle("over", r.corr != null && r.corr < 0);
+      $("liveCorrMark").hidden = r.corr == null;
+      $("liveCorrMark").style.left = `${50 + 50 * (r.corr ?? 0)}%`;
+      if (!before || Math.floor(r.t) !== Math.floor(before.t)) {
+        const top = r.bands.indexOf(Math.max(...r.bands));
+        $("liveSpectrum").setAttribute("aria-label", r.bands[top] > LIVE_FLOOR
+          ? `Third-octave spectrum. Loudest at ${LIVE_HZ[top]} Hz with ${r.bands[top].toFixed(0)} dB.` : "Third-octave spectrum. Silent.");
+        $("liveHistory").setAttribute("aria-label", `Loudness of the last minute. Short-term now ${r.s == null ? "not known yet" : `${r.s} LUFS`}.`);
+      }
+      drawLive();
+    }
+
+    function liveCanvas(cv) {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = cv.clientWidth;
+      const h = cv.clientHeight;
+      if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
+        cv.width = Math.round(w * dpr);
+        cv.height = Math.round(h * dpr);
+      }
+      const ctx = cv.getContext("2d");
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+      ctx.font = "10px 'JetBrains Mono', Consolas, monospace";
+      ctx.lineWidth = 1;
+      return [ctx, w, h];
+    }
+
+    const LIVE_PAD = 34;  // room for the scale left of both plots
+
+    function liveScale(ctx, w, values, y) {
+      for (const v of values) {
+        ctx.fillStyle = "#1e2127";
+        ctx.fillRect(LIVE_PAD, Math.round(y(v)), w - LIVE_PAD - 6, 1);
+        ctx.fillStyle = "#8790a0";
+        ctx.textAlign = "right";
+        ctx.fillText(String(v), LIVE_PAD - 6, y(v) + 3.5);
+      }
+    }
+
+    function drawLive() {
+      const [ctx, w, h] = liveCanvas($("liveSpectrum"));
+      const base = h - 18;
+      const y = (db) => 10 + (clamp(db, LIVE_FLOOR, 0) / LIVE_FLOOR) * (base - 10);
+      liveScale(ctx, w, [0, -24, -48, -72], y);
+      const step = (w - LIVE_PAD - 6) / LIVE_HZ.length;
+      const bands = live.now ? live.now.bands : [];
+      const fill = ctx.createLinearGradient(0, 10, 0, base);
+      fill.addColorStop(0, "#ff7a2f");
+      fill.addColorStop(1, "#9c5527");
+      LIVE_HZ.forEach((hz, i) => {
+        const x = LIVE_PAD + i * step;
+        if (i % 3 === 2) {
+          ctx.fillStyle = "#8790a0";
+          ctx.textAlign = "center";
+          ctx.fillText(hz, x + step / 2, h - 5);
+        }
+        if (!bands.length) return;
+        ctx.fillStyle = i === live.hover ? "#ff9e5e" : fill;
+        ctx.fillRect(x + 1, y(bands[i]), step - 2, base - y(bands[i]));
+        if (live.hold[i].db > LIVE_FLOOR) {
+          ctx.fillStyle = "#9da5b4";
+          ctx.fillRect(x + 1, y(live.hold[i].db) - 1, step - 2, 1);
+        }
+      });
+      const tip = $("liveTip");
+      tip.hidden = !(bands.length && live.hover >= 0);
+      if (!tip.hidden) {
+        tip.textContent = `${LIVE_HZ[live.hover]} Hz  ${bands[live.hover].toFixed(1)} dB`;
+        const x = LIVE_PAD + (live.hover + 0.5) * step;
+        tip.style.left = `${clamp(x - tip.offsetWidth / 2, 2, w - tip.offsetWidth - 2)}px`;
+      }
+
+      const [cx, hw, hh] = liveCanvas($("liveHistory"));
+      const ly = (v) => 8 + (clamp(v, -44, 0) / -44) * (hh - 28);
+      liveScale(cx, hw, [0, -14, -28, -42], ly);
+      const past = live.past;
+      const end = past.length ? past[past.length - 1][0] : 0;
+      const lx = (t) => hw - 6 - ((end - t) / 60) * (hw - LIVE_PAD - 6);
+      cx.fillStyle = "#8790a0";
+      for (const [ago, align] of [[60, "left"], [40, "center"], [20, "center"], [0, "right"]]) {
+        cx.textAlign = align;
+        cx.fillText(ago ? `${ago} s ago` : "now", lx(end - ago), hh - 5);
+      }
+      for (const [col, color, width] of [[1, "#9da5b4", 1], [2, "#ff7a2f", 2]]) {
+        cx.strokeStyle = color;
+        cx.lineWidth = width;
+        cx.lineJoin = "round";
+        cx.beginPath();
+        let open = false;
+        for (const point of past) {
+          if (point[col] == null) continue;
+          cx[open ? "lineTo" : "moveTo"](lx(point[0]), ly(point[col]));
+          open = true;
+        }
+        cx.stroke();
+      }
+    }
+
+    $("liveBtn").addEventListener("click", () => setLive(!live.on));
+    $("liveFreshBtn").addEventListener("click", startLive);
+    $("liveSpectrum").addEventListener("pointermove", (e) => {
+      const step = ($("liveSpectrum").clientWidth - LIVE_PAD - 6) / LIVE_HZ.length;
+      const i = Math.floor((e.offsetX - LIVE_PAD) / step);
+      live.hover = i >= 0 && i < LIVE_HZ.length ? i : -1;
+      drawLive();
+    });
+    $("liveSpectrum").addEventListener("pointerleave", () => { live.hover = -1; drawLive(); });
+    document.addEventListener("visibilitychange", () => syncLive());
+    window.addEventListener("resize", () => { if (!$("panel-audio").hidden) drawLive(); });
 
     const GATE_NAME = {
       loudness: "Loudness", true_peak: "True peak", crest: "Crest factor", mono: "Stereo correlation",

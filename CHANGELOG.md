@@ -14,6 +14,7 @@ All notable changes to FL-MCP are documented here. The format follows
 - **`fl-mcp vault download` checks the SoundFonts it fetches** against the SHA-256 the catalog already named, as it does for the models, and reads the sample and reverb repositories at a fixed commit.
 
 ### Added
+- **The Studio shows loudness and spectrum live** (Audio Analyzer tab, `Start`): momentary, short-term and integrated LUFS, the highest true peak, stereo correlation, a third-octave spectrum and the loudness of the last minute, ten times a second. It measures whatever the output device plays, only while the tab is open, and records nothing. Needs the `listen` extra.
 - **`fl-mcp selftest` compares FL's mixer with the curves the server writes by** (`mixer laws`): the fader's dB and the mixer EQ's dB and Hz at 18 positions, on an insert nothing uses, which gets its values back in the same request. The server sets levels and EQ on the master, and in projects it writes without FL, by curves measured on FL Studio 25.2.5; an FL with other curves is now named, with the difference.
 - **`fl-mcp selftest` checks the scale of FL's track meter** (`meter scale`): while the project plays, or with `--deep`, which plays it for 4 to 12 seconds 12 dB lower and puts the master and the song position back, meter values are compared with FL's linear peak. It does not play while FL is set to record, and a difference has to show in two takes before it counts as a failure.
 
