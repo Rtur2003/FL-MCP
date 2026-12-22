@@ -14,6 +14,8 @@ All notable changes to FL-MCP are documented here. The format follows
 
 ### Fixed
 - **Two AI clients at once got each other's answers.** Each client starts a server process of its own, and nothing kept them apart on the MIDI port: with three of them asking at the same time, 381 of 568 calls failed and 4 came back with another call's answer (measured on FL Studio 25.2.5). They take turns now, and the same test gives 363 right answers of 363. Update every client: an older version does not wait for the others.
+- **The Studio's Auto-Setup turned desktop control on without a word.** It leaves it as it is now, and the page says what the button does.
+- **The Studio could register an AI client at an address that was gone when its window closed**, when port 8765 was taken and the window ran on another one. It writes the background service's address, and starts the service when it is not running.
 - **`fl-mcp service stop` could end another program.** After a crash or a restart of the computer the service's process number can belong to something else; the service is now recognised by when it was started.
 - **A second `fl-mcp config --write` replaced the backup of the user's own file.** The first copy stays as `.bak`, later ones are `.bak2`, `.bak3`. A config with comments in it is left as it is, and the message shows the entry to add.
 - **`fl-mcp install` changed loopMIDI's settings and started it with Windows**, though it says that it only copies two scripts. It only copies now; `fl-mcp onboard` still sets the port up, and no longer closes a loopMIDI that has other ports open.

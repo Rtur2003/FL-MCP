@@ -12,7 +12,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from fl_mcp import app as studio_app
-from fl_mcp import clients, server, service_daemon
+from fl_mcp import clients, dashboard, install, server, service_daemon
 from fl_mcp.assets import load_asset
 from fl_mcp.music import theory
 
@@ -307,6 +307,37 @@ def test_interactive_studio_action_endpoint(fl, monkeypatch, tmp_path):
 
         r_scr = client.post("/api/action", json={"action": "install_scripts"}).json()
         assert r_scr["ok"] is True and len(r_scr["installed"]) == 2
+
+
+def test_a_client_is_registered_at_the_services_address_not_the_windows(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(
+        clients, "install_client", lambda name, **kw: seen.update(kw) or {"client": name}
+    )
+    ask = {"action": "install_client", "client": "cursor", "transport": "http"}
+    assert dashboard.dispatch_action(ask, http_port=50123)["ok"] is True
+    assert seen["url"] == "http://127.0.0.1:8765/mcp"
+
+    started = {"running": True, "mcp_url": "http://127.0.0.1:9000/mcp"}
+    monkeypatch.setattr(service_daemon, "start_daemon", lambda: started)
+    dashboard.dispatch_action({**ask, "start_service": True}, http_port=50123)
+    assert seen["url"] == "http://127.0.0.1:9000/mcp"
+
+    def taken():
+        raise RuntimeError("port 8765 is taken")
+
+    seen.clear()
+    monkeypatch.setattr(service_daemon, "start_daemon", taken)
+    res = dashboard.dispatch_action({**ask, "start_service": True}, http_port=50123)
+    assert res["ok"] is False and "port 8765 is taken" in res["error"] and not seen
+    assert dashboard.dispatch_action({**ask, "start_service": True}, http_port=8765)["ok"] is True
+
+
+def test_auto_setup_leaves_desktop_control_as_it_is(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(install, "onboard", lambda **kw: seen.update(kw) or {"ok": True})
+    dashboard.dispatch_action({"action": "onboard"})
+    assert seen["desktop_mode"] is None and seen["auto_install_midi"] is False
 
 
 def test_install_all_and_install_client_action(monkeypatch, tmp_path):
