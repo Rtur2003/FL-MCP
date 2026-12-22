@@ -120,6 +120,8 @@ def test_the_glide_slides_into_the_next_note_only(run):
     slides = [(n.number, n.time, n.length) for n in got if n.slide]
     assert slides == [(48, 144, 48), (51, 336, 48)]
     assert [n.pan for n in got if not n.slide] == [0.5, 0.5, 0.25]
+    beats = run("808 Glide", [Note(36, 0, 96), Note(39, 96, 96)])  # one beat, the default tail
+    assert [(n.number, n.time) for n in beats if n.slide] == [(48, 48)]
 
 
 def test_the_swing_moves_the_off_beats_and_a_quiet_note_stays_quiet(run):

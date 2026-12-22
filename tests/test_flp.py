@@ -663,7 +663,7 @@ def test_fsc_zip_fl26_88b_and_registry_version_sorting(tmp_path, monkeypatch):
 
 
 def _hand_written():
-    """The two faults of the starter templates of earlier versions, which FL opens as silence."""
+    """The faults of the starter templates of earlier versions, which FL opens as silence."""
     p = Flp.parse(template(sampler=True))
     first = next(i for i, e in enumerate(p.events) if e.id == flp.NEW_ARR)
     p.events[first] = Event(flp.NEW_ARR, struct.pack("<H", 1))
@@ -681,7 +681,7 @@ def test_a_template_fl_would_open_as_silence_is_mended():
     said = " ".join(p.verify()["warnings"])
     assert "FL opens an empty playlist" in said and "1 Sampler channels have blank" in said
     done = p.mend()
-    assert len(done) == 2 and p.mend() == []
+    assert len(done) == 4 and p.mend() == []
     again = Flp.parse(p.dumps())
     arrs = [i for i, e in enumerate(again.events) if e.id == flp.NEW_ARR]
     assert [struct.unpack("<H", again.events[i].data)[0] for i in arrs] == [0, 2]
@@ -692,12 +692,37 @@ def test_a_template_fl_would_open_as_silence_is_mended():
 
 
 def test_a_project_without_those_faults_is_not_touched():
-    raw = template(sampler=True)
+    raw = template(sampler=True, inserts=2)
     p = Flp.parse(raw)
     assert p.mend() == [] and p.dumps() == raw
     named = _hand_written()  # a file that says which arrangement is open is FL's own business
     named.events.append(Event(flp.CURRENT_ARR, struct.pack("<H", 1)))
     assert not any("arrangement" in line for line in named.mend())
+
+
+def test_names_and_colours_of_a_hand_written_project_reach_fl():
+    """Measured on FL 25.2.5: a channel without the generator bit is called after its sample, and a
+    project without insert blocks has no mixer names."""
+    p = Flp.parse(template(sampler=True))
+    start, _ = p._channel_spans()[0]
+    p.events.insert(start + 3, Event(flp.PLUGIN_FLAGS, bytes(52)))
+    assert p.rename_insert(3, "Bass") is False
+    assert len(p.mend()) == 3 and p.mend() == []
+    # FL reads a name that stands after the arrangements as the last channel's
+    assert flp.CHAN_NAME not in [e.id for e in p.events[p._first_arrangement() :]]
+    p.set_insert(3, name="Bass", gain_db=-6, sends={4: 1.0})
+    p.set_insert_eq(3, [{"hz": 200, "db": -3}])
+    again = Flp.parse(p.dumps())
+    flags = next(e for e in again.events if e.id == flp.PLUGIN_FLAGS).data
+    assert flags[16] & 0x10 and len(flags) == 52
+    assert {n: flp._text(e.data) for n, e in again.insert_names().items()} == {3: "Bass"}
+    order = [e.id for e in again.events]
+    assert order.count(flp.INSERT_FLAGS) == order.count(flp.INSERT_OUTPUT) == 127
+    last = max(k for k, i in enumerate(order) if i == flp.INSERT_OUTPUT)
+    assert last < order.index(flp.INIT_EVENTS) < order.index(flp.NEW_ARR)
+    # the master is the only one with an audio output, or FL asks for one when it opens the file
+    outputs = [e.data for e in again.events if e.id == flp.INSERT_OUTPUT]
+    assert outputs[0] == bytes(4) and set(outputs[1:]) == {b"\xff" * 4}
 
 
 def test_building_on_a_faulty_template_mends_the_copy_and_says_so(tmp_path):
@@ -706,9 +731,9 @@ def test_building_on_a_faulty_template_mends_the_copy_and_says_so(tmp_path):
     src.write_bytes(raw)
     plan = compose("house", seed=3, length="sketch", roles=("kick", "bass"))
     out = build(src, plan, tmp_path / "o.flp")
-    assert len(out["mended"]) == 2 and src.read_bytes() == raw
+    assert len(out["mended"]) == 4 and src.read_bytes() == raw
     assert Flp.open(tmp_path / "o.flp").mend() == []
-    src.write_bytes(template(sampler=True))
+    src.write_bytes(template(sampler=True, inserts=2))
     assert "mended" not in build(src, plan, tmp_path / "o.flp")
 
 
