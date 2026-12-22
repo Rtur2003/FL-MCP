@@ -5,6 +5,9 @@ All notable changes to FL-MCP are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- **"No answer from FL Studio" named a window that is not FL's**: any window with FL Studio in its title counted, such as a chat or a browser tab. Only windows of FL's own program count now, so the message says when FL is not running.
+
 ## [0.7.0] - 2026-12-22
 
 The controller script is version 11: run `fl-mcp install` and restart FL Studio once. `docs/MIGRATION.md` says which calls behave differently and which projects to build again.

@@ -308,3 +308,27 @@ def test_every_answer_starts_an_echo_pause_that_grows_with_its_length(fl, tmp_pa
     assert (
         len(slept) >= 2 and 0 < slept[0] < slept[-1] <= b.ECHO_GAP_MAX
     )  # the long list waits longest
+
+
+def test_only_fls_own_window_counts_as_its_window(monkeypatch):
+    """A chat about FL Studio was named as the window of an FL that did not run."""
+    monkeypatch.setattr(b.sys, "platform", "win32")
+    windows = {1: ("FL Studio song - Chat", "claude.exe"), 2: ("Notes", "fl64.exe")}
+    monkeypatch.setattr(b, "_titled_windows", lambda: [(h, t) for h, (t, _) in windows.items()])
+    monkeypatch.setattr(b, "_program_of", lambda hwnd: windows[hwnd][1])
+    assert "launch FL Studio first" in b._fl_window_hint()
+    windows[3] = ("Night drive.flp - FL Studio 2025", "fl64.exe")
+    assert b._fl_window_hint() == " (Visible FL window: 'Night drive.flp - FL Studio 2025'.)"
+    windows[4] = ("Welcome to FL Studio", "fl64.exe")
+    assert "blocking dialog 'Welcome to FL Studio'" in b._fl_window_hint()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="needs Windows")
+def test_the_program_of_a_window_is_read():
+    import ctypes
+
+    shell = ctypes.windll.user32.GetShellWindow()
+    if not shell:
+        pytest.skip("no desktop")
+    assert b._program_of(shell) == "explorer.exe"
+    assert b._program_of(0) == ""

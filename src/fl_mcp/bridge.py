@@ -178,39 +178,72 @@ def _misfit(info: dict[str, Any]) -> str:
     )
 
 
+def _program_of(hwnd: int) -> str:
+    """File name of the program a window belongs to, in lower case ("" when unknown)."""
+    import ctypes
+    from ctypes import wintypes
+
+    u32, k32 = ctypes.WinDLL("user32"), ctypes.WinDLL("kernel32")
+    u32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.LPWSTR,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    pid = wintypes.DWORD()
+    u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    handle = k32.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return ""
+    name, size = ctypes.create_unicode_buffer(1024), wintypes.DWORD(1024)
+    k32.QueryFullProcessImageNameW(handle, 0, name, ctypes.byref(size))
+    k32.CloseHandle(handle)
+    return name.value.replace("/", "\\").rsplit("\\", 1)[-1].lower()
+
+
+def _titled_windows() -> list[tuple[int, str]]:
+    """Every visible window with a title."""
+    import ctypes
+
+    u32 = ctypes.windll.user32
+    found: list[tuple[int, str]] = []
+
+    @ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
+    def _cb(hwnd, _lp):
+        n = u32.GetWindowTextLengthW(hwnd) if u32.IsWindowVisible(hwnd) else 0
+        if 0 < n < 256:
+            buf = ctypes.create_unicode_buffer(n + 1)
+            u32.GetWindowTextW(hwnd, buf, n + 1)
+            found.append((hwnd, buf.value.strip()))
+        return 1
+
+    u32.EnumWindows(_cb, 0)
+    return found
+
+
 def _fl_window_hint() -> str:
     """Non-intrusive check for FL Studio blockers (Welcome dialog or not running)."""
     if sys.platform != "win32":
         return ""
     try:
-        import ctypes
-
-        u32 = ctypes.windll.user32
-        titles: list[str] = []
-
-        @ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
-        def _cb(hwnd, _lp):
-            if not u32.IsWindowVisible(hwnd):
-                return 1
-            n = u32.GetWindowTextLengthW(hwnd)
-            if 0 < n < 256:
-                buf = ctypes.create_unicode_buffer(n + 1)
-                u32.GetWindowTextW(hwnd, buf, n + 1)
-                t = buf.value.strip()
-                low = t.lower()
-                if "fl studio" in low or "welcome to fl" in low:
-                    titles.append(t)
-            return 1
-
-        u32.EnumWindows(_cb, 0)
-        if not titles:
-            return " (No visible FL Studio window found — launch FL Studio first.)"
-        for t in titles:
-            if "welcome" in t.lower():
-                return f" (Detected blocking dialog '{t}' — dismiss it to enter the project.)"
-        return f" (Visible FL window: '{titles[0]}'.)"
+        # a chat, a browser tab or a folder can have FL Studio in its title as well
+        titles = [
+            title
+            for hwnd, title in _titled_windows()
+            if re.search("fl studio|welcome to fl", title, re.IGNORECASE)
+            and _program_of(hwnd) in wine.EXES
+        ]
     except Exception:
         return ""
+    if not titles:
+        return " (No visible FL Studio window found — launch FL Studio first.)"
+    for title in titles:
+        if "welcome" in title.lower():
+            return f" (Detected blocking dialog '{title}' — dismiss it to enter the project.)"
+    return f" (Visible FL window: '{titles[0]}'.)"
 
 
 def _close_weak(ref: "weakref.ReferenceType[Bridge]") -> None:
