@@ -129,10 +129,9 @@ reachable by keyboard with a visible focus ring, no decoration that carries no i
 
 ### 0.9.0: runs
 
-- Resumable production runs: a plan with steps, each one checkpointed, that another session or
-  another model can pick up.
-- Roles that hand work to each other (producer, mixer, mastering) with written handoff notes.
-- Project memory that follows the `.flp`, not the chat.
+- Done: a notebook per project, with a plan that another session or another model picks up (each
+  finished step sets a checkpoint) and notes that follow the project's name, not the chat.
+- Roles that hand work to each other (producer, mixer, mastering) through the same notebook.
 
 ### 1.0.0: a contract
 

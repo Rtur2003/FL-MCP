@@ -333,7 +333,7 @@ async def test_playbooks_are_listed_and_opened_with_one_tool():
     assert (await run("fl_api", {"module": "guide", "query": "808 slides"})).startswith("# 808s")
     error = await run("fl_api", {"module": "guide", "query": "xyzzy"}, expect_error=True)
     assert "no playbook matches" in error and "drums" in error
-    assert "guide(17 playbooks)" in await run("fl_api")
+    assert "guide(18 playbooks)" in await run("fl_api")
 
 
 async def test_the_instructions_point_at_the_playbooks():

@@ -665,11 +665,15 @@ async def test_command_line_render_refuses_when_parallel_unavailable(wired, monk
 
 
 async def test_status_include_bar_beat_transform_steps_param_cat_and_profiles(wired, monkeypatch):
-    from fl_mcp import telemetry
+    from fl_mcp import paths
 
     # 1. 3-layer Producer Context & 1-call fl_status(include="summary,probe,log,memory")
-    telemetry.save_memory_note("studio", "Prefer 128 BPM house in F#m.", layer="studio")
-    telemetry.save_memory_note("arrangement", "Keep verse chords sparse.", layer="memory")
+    for path, text in (
+        (paths.context_dir() / "studio.md", "Prefer 128 BPM house in F#m."),
+        (paths.memory_dir() / "arrangement.md", "Keep verse chords sparse."),
+    ):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
     st = await run("fl_status", {"include": "summary,probe,log,memory"})
     assert "summary" in st and "channels" in st["summary"]
     assert st["probe"]["has"]["ui.navigateBrowser"] is True

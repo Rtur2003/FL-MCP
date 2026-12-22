@@ -173,6 +173,14 @@ TOPICS = {
             "the project matters to the user, they ask to see changes before they happen, "
             "want an edit undone, or something changed in a way they did not expect.",
         ),
+        Topic(
+            "handoff",
+            "Go on where the last session stopped",
+            "Keep a plan and notes with an FL Studio project, tick off what is done, and pick up "
+            "the work in a new chat, another client or another model.",
+            "the user comes back to a song, says continue, resume or what is left to do, wants "
+            "something remembered, or the work is too long for one chat.",
+        ),
     )
 }
 

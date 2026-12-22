@@ -132,7 +132,7 @@ SyncFL documents WAV inspection and editing, which is why its chop row reads "pa
   input of the Fruity Limiter on the ducked track through a preset file and keeps the
   limiter's settings; the result was read on FL's own meter (a hat peaked 7.4 dB lower while
   the kick played, 7.3 dB on the master's linear peak).
-- **Playbooks a tool-only client can read.** 17 procedures reach any client through
+- **Playbooks a tool-only client can read.** 18 procedures reach any client through
   `fl_api module=guide`, and a test fails when one names a tool, action or parameter that does
   not exist.
 

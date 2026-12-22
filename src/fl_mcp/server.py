@@ -39,6 +39,7 @@ from fl_mcp import (
     listen,
     mastering,
     mixing,
+    notebook,
     popupkeys,
     produce,
     render,
@@ -66,9 +67,10 @@ INSTRUCTIONS = (
     "roll through fl_notes (the user runs Tools > Scripting > FL MCP once). Inspect with "
     "fl_status/fl_list, change with fl_set; use fl_api + fl_call only for anything else. Before "
     "a set of edits call fl_transport action=checkpoint: action=rollback takes the project back "
-    "to it; action=draft queues edits for the user to read first. After a change to the sound, "
-    "measure again. Before a task read its playbook: fl_api module=guide lists them (drums, bass, "
-    "arrange, sound, vocal, mix, master, reference, deliver, review, safe)."
+    "to it; action=draft queues edits for the user to read first; action=note keeps a plan and "
+    "notes with the project for the next session. After a change to the sound, measure again. "
+    "Before a task read its playbook: fl_api module=guide lists them (drums, bass, arrange, sound, "
+    "vocal, mix, master, reference, deliver, review, safe, handoff)."
 )
 DESK_NOTE = (
     " fl_desk is on: in stealth/polite mode screenshots use PrintWindow and shortcuts use "
@@ -209,6 +211,8 @@ async def fl_status(
         status["traffic"] = telemetry.brief()
     if "memory" in inc:
         status["memory"] = telemetry.load_context_layers(status.get("title"))
+    elif notes := notebook.brief(status.get("title")):
+        status["notebook"] = notes
     if gate.metered:
         status["account"] = await anyio.to_thread.run_sync(gate.status)
     staged = draft.brief()
@@ -235,6 +239,18 @@ async def fl_list(
     return _out(data)
 
 
+async def _notebook(text: str) -> dict[str, Any]:
+    title = (await _fl({"o": "status"})).get("title")
+    if not text.strip():
+        return notebook.read(title)
+    _require_writable("write notes", stage=False)
+    res = await _thread(notebook.write, title, text)
+    if re.search(r"^\W*\[x\]", text, re.IGNORECASE | re.MULTILINE) and not draft.on():
+        # a step is done: from here on a rollback comes back to this point
+        res["checkpoint"] = (await _fl({"o": "undo", "a": "mark"})).get("mark")
+    return res
+
+
 async def fl_transport(
     action: Literal[
         "play",
@@ -255,6 +271,7 @@ async def fl_transport(
         "draft",
         "apply",
         "discard",
+        "note",
     ],
     value: Annotated[
         float | None,
@@ -263,16 +280,21 @@ async def fl_transport(
             "draft: 1 on, 0 off (omit: toggle, draft lists); undo/redo: steps; rollback: entry n"
         ),
     ] = None,
+    text: Annotated[
+        str | None,
+        Field(description="note for later sessions; '[ ] step' plans, '[x]' ticks, '[-]' removes"),
+    ] = None,
 ) -> str:
     """Playback and project control. history lists edits made here; rollback undoes to the
-    last checkpoint or to before entry n. draft stages edits; apply runs them, discard drops
-    them."""
+    last checkpoint or before entry n. draft stages edits until apply or discard."""
     if action in ("tempo", "position", "loop") and value is None:
         raise ToolError(f"{action} needs a value")
     if action == "draft":
         return _out(draft.brief() if value is None else draft.set_on(bool(value)))
     if action == "discard":
         return _out({"discarded": draft.drop(), "draft": draft.on()})
+    if action == "note":
+        return _out(await _notebook(text or ""))
     if action == "apply":
         return _out(await _apply_staged())
     if action in ("history", "checkpoint", "rollback"):
@@ -333,8 +355,8 @@ async def fl_set(
     arm: Annotated[bool | None, Field(description="mixer rec arm")] = None,
     select: bool | None = None,
 ) -> str:
-    """Change properties on a channel, mixer track, pattern or playlist track:
-    name, color, volume, pan, mute, solo, select; channel fx; mixer send/level/stereo/arm."""
+    """Change a channel, mixer track, pattern or playlist track. Channels only: fx; mixer
+    only: send, level, stereo, arm."""
     given = dict(
         name=name,
         color=color,
@@ -517,8 +539,8 @@ async def fl_notes(
     apply: Annotated[bool, Field(description="run desktop script now")] = False,
     preview: Annotated[bool, Field(description="trigger live MIDI preview")] = False,
 ) -> str:
-    """Piano roll & live notes: queue/apply notes or chords (beat or bar|beat), transform
-    grooves/scales, delete notes, clear roll/queue, read state.json, or preview live."""
+    """Piano roll: queue or apply notes and chords (beat or bar|beat), transform groove or
+    scale, delete, clear, read back, or preview live."""
     folder = notes_dir()
     if clear == "queue":
         _require_writable("clear note queue")
@@ -1038,9 +1060,8 @@ async def fl_ui(
     expand: Annotated[bool, Field(description="open folders while stepping")] = False,
     index: Annotated[int | None, Field(ge=0, description="load: mixer track of an effect")] = None,
 ) -> str:
-    """Drive FL Studio's UI without mouse: window (show/hide/focus), key (navigation/editing
-    keys), browser (step/scan/goto/select/preview), load (find query, add effect on mixer index
-    or generator channel), form."""
+    """FL's UI without a mouse: window, key (navigation/editing keys), browser, load (add the
+    plugin named query: an effect on mixer track index, or a generator channel), form."""
     if action == "load":
         _require_writable("load plugin")
         return _out(await _thread(uiload.load, bridge.call, query or "", index))
@@ -1657,9 +1678,8 @@ async def fl_api(
     ] = "",
     query: Annotated[str, Field(description="guide: topic or words; else name filter")] = "",
 ) -> str:
-    """Playbooks and API reference, no FL needed. module=guide lists task playbooks and
-    query=<topic> opens one: read it before a task. Other modules: FL scripting functions for
-    fl_call, midi constants."""
+    """Playbooks and API reference, no FL needed. module=guide lists playbooks, query=<topic>
+    opens one: read it before a task. Other modules: functions and constants for fl_call."""
     api = _api()
     if module == "guide":
         if not query.strip():
@@ -2208,6 +2228,16 @@ def careful_edit(request: str) -> str:
         "make the edits (they are staged, not applied), list what is waiting and ask the user "
         "before fl_transport action=apply.",
         "safe",
+    )
+
+
+@mcp.prompt(title="Continue the project", description="Go on where the last session stopped")
+def continue_project(focus: str = "") -> str:
+    aim = f" Work on this first: {focus}." if focus else ""
+    return _task(
+        "Go on with the open FL Studio project: read its notebook, compare it with what is there, "
+        f"say where the work stands, then do the next open step and tick it.{aim}",
+        "handoff",
     )
 
 

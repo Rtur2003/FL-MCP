@@ -7,7 +7,7 @@ MCP server for **FL Studio**. Any MCP client that can start a local server (Clau
 - **Local.** The server runs on your machine and talks to FL Studio through a virtual MIDI port. No cloud is involved in controlling FL.
 - **14 tools, about 4k tokens** for the whole list (a test holds the line). Flat schemas (no `$ref`/`anyOf`/`title`) and plain JSON results, so small and strict models can use them. An opt-in 15th tool, `fl_desk`, adds screen and keyboard control.
 - **Beyond the API.** Where FL's scripting API stops (load a plugin, write notes, export audio, create channels), a ladder of other routes takes over: FL's own UI driven from inside FL, generated `.flp` projects, FL's command-line render, and the desktop. See `docs/CAPABILITIES.md`.
-- **Playbooks for every client.** 17 playbooks (drums, bass, arrangement, sound design, vocals, reference matching, mixing, mastering, delivery, review, careful editing and more) tell a model which calls to make, in what order, and which numbers to check. One source, four readers: the tool call `fl_api module=guide`, MCP resources, MCP prompts and Claude Code skills. A test fails when a playbook names a tool, action or parameter that does not exist.
+- **Playbooks for every client.** 18 playbooks (drums, bass, arrangement, sound design, vocals, reference matching, mixing, mastering, delivery, review, careful editing and more) tell a model which calls to make, in what order, and which numbers to check. One source, four readers: the tool call `fl_api module=guide`, MCP resources, MCP prompts and Claude Code skills. A test fails when a playbook names a tool, action or parameter that does not exist.
 - **Look before it happens.** `fl_transport action=draft value=1` stages every edit instead of applying it. You read the queue, drop what you do not want, then `apply` runs the rest under one checkpoint.
 - **Knows what you changed by hand.** FL Studio tells the controller script what changed, and the script tells its own edits from yours. `fl_status` returns `changed` once per client, so a model stops working from a picture of the project that is no longer true.
 - **Hears what plays.** `fl_mix action=listen` records the output for a few seconds while the project plays and returns loudness, crest, stereo width and a seven-band spectrum, with no render (the `listen` extra). Give it tracks and it hears each one alone and names the bands two of them crowd.
@@ -15,6 +15,7 @@ MCP server for **FL Studio**. Any MCP client that can start a local server (Clau
 - **Safe link to FL:** a small controller script inside FL answers framed MIDI CC messages. No `exec`/`eval`, no network, no SysEx. Only allowlisted FL API modules are reachable.
 - **Fast.** A MIDI frame orders each request and a file in the script's folder carries anything long, so a read returns in 12 to 16 ms whether the answer is 200 bytes or 6 kB (measured on FL Studio 25.2.5; `docs/FL_STUDIO_NOTES.md`).
 - **Reads projects without FL.** `fl_produce action=audit` checks a `.flp` for missing samples, empty patterns, unrouted channels and an empty playlist; `action=diff` compares two versions of a project. 239 real projects audit in 4 seconds.
+- **Goes on tomorrow.** `fl_transport action=note` keeps a plan and notes with the project. A new chat, or another model in another client, sees the next open step in its first `fl_status`, and you can read, write and tick in the Studio window.
 - **Reversible.** Every edit is journaled. `fl_transport action=checkpoint` marks a point and `rollback` returns to it, restoring the names, colours, mutes, step sequencer grids and mixer EQ bands that FL's own undo leaves behind.
 - **Audio, not only notes.** `fl_audio action=chop` slices a loop by transients or grid, re-orders it, and stutters, gates, tape-stops, stretches, pumps and sweeps it, then hands the slices back as notes on sampler channels. A project built that way matches the engine sample for sample in an FL Studio render.
 - Windows and macOS, FL Studio 2024+ (scripting API 33+). Python 3.10-3.12 (`python-rtmidi` has no wheels for 3.13+; the commands below have `uv` fetch 3.12).
@@ -93,7 +94,7 @@ fl-mcp templates          # list auto-discovered .flp project templates
 /plugin install fl-studio@fl-mcp
 ```
 
-The plugin starts the server and adds 17 skills, one per playbook (**setup**, **produce**, **compose**, **sample**, **mix**, **plugins**, **automation**, **drums**, **bass**, **arrange**, **sound**, **vocal**, **reference**, **master**, **deliver**, **review**, **safe**), and four subagents: `producer`, `mix-engineer`, `mastering-engineer` and a read-only `project-reviewer`. See `plugin/README.md`.
+The plugin starts the server and adds 18 skills, one per playbook (**setup**, **produce**, **compose**, **sample**, **mix**, **plugins**, **automation**, **drums**, **bass**, **arrange**, **sound**, **vocal**, **reference**, **master**, **deliver**, **review**, **safe**, **handoff**), and four subagents: `producer`, `mix-engineer`, `mastering-engineer` and a read-only `project-reviewer`. See `plugin/README.md`.
 
 ## Tools
 
@@ -107,7 +108,7 @@ The plugin starts the server and adds 17 skills, one per playbook (**setup**, **
 | `fl_library` | indexes sample packs, `.sf2` & `.fst`; multi-role CSV `find` (`kick,snare,hat`), acoustic closeness `similar`, and genre drum kits |
 | `fl_ui` | drives FL UI without mouse (`TQuickPopupMenuWindow` on Windows / JXA `Add` menu on macOS): focus windows, press keys, walk browser, `load` plugins/samples |
 | `fl_status` | FL version, tempo, state; `changed` lists what was edited by hand since this client last looked; `include="summary,probe,log,memory"` returns 1-call project summary + 3-layer context/memory + cached API probe + traffic telemetry |
-| `fl_transport` | play, pause, stop, record, loop mode, metronome, tempo, position (bar), save, `undo`/`redo` by steps, `history` of the server's edits, `checkpoint` and `rollback`; `draft` stages edits, `apply` runs them, `discard` drops them |
+| `fl_transport` | play, pause, stop, record, loop mode, metronome, tempo, position (bar), save, `undo`/`redo` by steps, `history` of the server's edits, `checkpoint` and `rollback`; `draft` stages edits, `apply` runs them, `discard` drops them; `note` keeps the project's plan and notes |
 | `fl_set` | name, color, volume, pan, mute, solo, stereo width (`stereo`, 1 wide to -1 mono), disk record arm (`arm`), routing (`fx`, `send`/`level`), select across channel/mixer/pattern/playlist |
 | `fl_steps` | step sequencer: `on`/`off`/`clear` or velocity `grid` (`z.x.\|o...*4` tiling) with `swing`; warns if pattern length exceeds grid |
 | `fl_notes` | queue/apply piano roll notes, chord progressions (`Am7@0:4` or `bar\|beat` `Dm7@2\|1:n/8`), `transform=` DSL (`humanize`, `swing`, `transpose`, `snap`, `legato`, `ramp`, `ratchet`), `delete`, `clear`, `preview`, `_BAKED` pyscript fallback |
@@ -157,7 +158,7 @@ fl-mcp desktop on         # same as `polite`; or name `stealth`, `polite` or `fo
 
 ## Playbooks, prompts and resources
 
-A playbook is a short procedure for one job: the calls to make, their order, the numbers to check and the mistakes to avoid. There are 17:
+A playbook is a short procedure for one job: the calls to make, their order, the numbers to check and the mistakes to avoid. There are 18:
 
 | Playbook | Use it when |
 | --- | --- |
@@ -165,13 +166,13 @@ A playbook is a short procedure for one job: the calls to make, their order, the
 | `produce`, `compose`, `arrange` | making a track from a plan, writing a note-level score, turning a loop into a song |
 | `drums`, `bass`, `sound`, `sample` | programming a groove, writing an 808 or bassline, designing a sound, chopping audio |
 | `vocal`, `mix`, `reference`, `master`, `deliver` | seating a vocal, balancing, matching a reference track, mastering to a target, exporting files |
-| `review`, `safe` | judging a project without changing it, editing someone's project carefully |
+| `review`, `safe`, `handoff` | judging a project without changing it, editing someone's project carefully, going on in a new chat |
 
 Every client reaches them, whatever it supports:
 
 - **A tool call**: `fl_api module=guide` lists them with one line each, and `fl_api module=guide query="kick and 808 fight"` returns the one that fits. This works in clients that only know tools.
 - **Resources**: `fl://guide/<name>`, beside `fl://live/traffic`, `fl://live/studio`, `fl://info/paths` and `fl://example/score`.
-- **Prompts**: `make_beat`, `drum_groove`, `bassline`, `arrange_song`, `design_sound`, `seat_vocal`, `match_reference`, `mix_check`, `master`, `deliver`, `review_project`, `careful_edit`, `load_plugin` and `fix_connection` carry the task and the playbook, so clients that show prompts as slash commands get one-step workflows.
+- **Prompts**: `make_beat`, `drum_groove`, `bassline`, `arrange_song`, `design_sound`, `seat_vocal`, `match_reference`, `mix_check`, `master`, `deliver`, `review_project`, `careful_edit`, `continue_project`, `load_plugin` and `fix_connection` carry the task and the playbook, so clients that show prompts as slash commands get one-step workflows.
 - **Claude Code skills**: generated from the same files (`python scripts/build_plugin.py`; a test fails if they drift).
 
 ## Working on a real project

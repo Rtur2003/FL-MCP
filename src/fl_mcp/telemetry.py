@@ -9,6 +9,7 @@ live AI <-> FL Studio activity started by Claude, Cursor, Codex, or any client.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import threading
@@ -16,7 +17,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from fl_mcp import paths
+from fl_mcp import notebook, paths
 
 MAX_FILE_BYTES = 384 * 1024
 KEEP_LINES = 500
@@ -385,28 +386,17 @@ def clear_traffic() -> int:
     return n
 
 
-def _project_slug(title: str | None) -> str:
-    import re
-
-    cleaned = re.sub(r"\s*-\s*FL Studio.*$", "", (title or "").strip(), flags=re.IGNORECASE)
-    slug = re.sub(r"[^a-z0-9_-]+", "-", cleaned.lower()).strip("-")
-    return slug or "untitled"
-
-
 def load_context_layers(project_title: str | None = None) -> dict[str, Any]:
-    """Read 3-layer producer memory: global studio.md, project brief, and sparse memory index."""
+    """The notes for every project (studio.md), the project's notebook and the index of the files
+    in the memory folder."""
     cdir = paths.context_dir()
     mdir = paths.memory_dir()
     studio_file = cdir / "studio.md"
-    proj_file = cdir / f"project-{_project_slug(project_title)}.md" if project_title else None
-
-    def _read_trimmed(p: Path | None, limit: int = 1600) -> str:
-        if p is None or not p.is_file():
-            return ""
-        try:
-            return p.read_text(encoding="utf-8").strip()[:limit]
-        except OSError:
-            return ""
+    studio = ""
+    with contextlib.suppress(OSError):
+        studio = studio_file.read_text(encoding="utf-8-sig", errors="replace").strip()[:4000]
+    book = notebook.read(project_title) if notebook.brief(project_title) else {}
+    book.pop("all", None)  # the same as `studio`
 
     memories: list[dict[str, Any]] = []
     if mdir.is_dir():
@@ -426,23 +416,7 @@ def load_context_layers(project_title: str | None = None) -> dict[str, Any]:
     return {
         "context_dir": str(cdir),
         "memory_dir": str(mdir),
-        "studio": _read_trimmed(studio_file),
-        "project": _read_trimmed(proj_file),
+        "studio": studio,
+        "project": book,
         "memory_index": memories,
     }
-
-
-def save_memory_note(name: str, content: str, *, layer: str = "memory") -> Path:
-    """Persist a global studio note, project brief, or topic memory markdown file."""
-    import re
-
-    slug = re.sub(r"[^a-z0-9_-]+", "-", name.strip().lower()).strip("-") or "note"
-    if layer == "studio":
-        target = paths.context_dir() / "studio.md"
-    elif layer == "project":
-        target = paths.context_dir() / f"project-{slug}.md"
-    else:
-        target = paths.memory_dir() / f"{slug}.md"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(content.strip() + "\n", encoding="utf-8")
-    return target
