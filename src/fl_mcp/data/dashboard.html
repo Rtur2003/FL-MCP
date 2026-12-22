@@ -612,8 +612,17 @@
       margin-top: 10px;
     }
 
-    .grid-2>.card+.card {
+    .grid-2>.card+.card,
+    .grid-equal>.card+.card {
       margin-top: 0;
+    }
+
+    .line-icon {
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.75;
+      stroke-linecap: round;
+      stroke-linejoin: round;
     }
 
     #panel-audio .grid-2 {
@@ -718,8 +727,17 @@
     #panel-audio,
     #panel-audio .grid-2,
     #panel-mixer,
-    #panel-mixer .grid-2 {
+    #panel-mixer .grid-2,
+    #panel-roll,
+    #panel-roll .grid-2,
+    #panel-setup {
       height: auto;
+    }
+
+    /* at least the window, and taller when the plan is long */
+    #panel-roll:not([hidden]) {
+      display: grid;
+      min-height: 100%;
     }
 
     .findings {
@@ -1364,7 +1382,7 @@
 
     .client-path {
       display: block;
-      max-width: 230px;
+      max-width: clamp(140px, 15vw, 230px);
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
@@ -2118,7 +2136,7 @@
         <div class="card">
           <h2>
             <span style="display:inline-flex;align-items:center;gap:6px">
-              <svg width="13" height="13" aria-hidden="true"><use href="/assets/lucide-sprite.svg#lucide-database"></use></svg>
+              <svg class="line-icon" width="13" height="13" aria-hidden="true"><use href="/assets/lucide-sprite.svg#lucide-database"></use></svg>
               <span>AI Models, Audio Packs &amp; Rulebooks Vault</span>
             </span>
             <span style="display:inline-flex;gap:5px">
@@ -2138,7 +2156,7 @@
         <div class="card">
           <h2>
             <span style="display:inline-flex;align-items:center;gap:6px">
-              <svg width="13" height="13" aria-hidden="true"><use href="/assets/lucide-sprite.svg#lucide-cpu"></use></svg>
+              <svg class="line-icon" width="13" height="13" aria-hidden="true"><use href="/assets/lucide-sprite.svg#lucide-cpu"></use></svg>
               <span>DSP, AI &amp; Desktop Frameworks</span>
             </span>
             <span class="meta-note" id="vaultMeta"></span>
