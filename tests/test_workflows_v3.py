@@ -50,12 +50,21 @@ def test_mute_reports_failure_when_coreaudio_throws(monkeypatch):
     done = capture.set_fl_app_mute(True)
     assert done == {"ok": True, "muted": True, "detail": "sessions=3 hits=1"}
 
+    def slow(cmd, **_kw):
+        raise capture.subprocess.TimeoutExpired("powershell", 30)
+
+    monkeypatch.setattr(capture.subprocess, "run", slow)
+    late = capture.set_fl_app_mute(True)
+    assert late["ok"] is False and "timed out" in late["detail"]
+
 
 @pytest.mark.skipif(
     sys.platform != "win32" or not shutil.which("powershell"), reason="Windows PowerShell only"
 )
-def test_mute_script_parses_and_runs_for_real():
-    res = capture.set_fl_app_mute(False)
+def test_mute_script_parses_and_runs_for_real(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)  # PowerShell may write its module cache into the folder it is in
+    # a program that does not run: an open FL Studio keeps its sound as it is
+    res = capture.set_fl_app_mute(False, proc_name="fl-mcp-no-such-program")
     assert "ParserError" not in res["detail"], res
     if not res["ok"]:
         pytest.skip(f"no usable audio endpoint here: {res['detail'][:120]}")

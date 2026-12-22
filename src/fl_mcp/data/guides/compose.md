@@ -62,7 +62,8 @@ A channel: `id`, `name`, `kind` (`sf2`, `wav` or `sampler`), the sound (`sf2` or
 from `fl_library`), `insert`, `level_db` (relative to the channel default), `pan`, and
 `events`: `[[start, length, midi_note, velocity], ...]`. With `time_unit` in seconds a channel
 can also take `mode` (instrument physics such as `pedal_keys` or `mono_wind`), `pre_ms`, `lo`,
-`hi` and `audit_mel`. `"enabled": false` switches a channel off in the Channel Rack.
+`hi` and `audit_mel`. `"enabled": false` switches a channel off in the Channel Rack, `color` is `"#rrggbb"`.
+A field that nothing reads is listed under `ignored` in the answer.
 
 The notes stay as they are written unless a channel has a `mode` or the score has
 `resolve_harmony`. The answer then lists under `harmony_audit.changed` what the solver did to each

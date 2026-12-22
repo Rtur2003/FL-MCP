@@ -2483,12 +2483,17 @@ def build_from_score(
         time unit (see `automation_target` for targets and units)
     """
     from fl_mcp.music import articulation as artic
+    from fl_mcp.music import score as scores
     from fl_mcp.music.theory import (
         _DEFAULT_SKIP_CHANNELS,
         audit_ensemble_harmony,
         resolve_ensemble_harmony,
     )
 
+    try:
+        ignored = scores.check(score)
+    except ValueError as exc:
+        raise FlpError(str(exc)) from None
     flp = Flp.open(template)
     mended = flp.mend()
     bpm = 120.0 if score.get("tempo") is None else float(score["tempo"])
@@ -2504,14 +2509,15 @@ def build_from_score(
     audio_specs: list[dict[str, Any]] = list(score.get("audio") or [])
     if not ch_specs and not audio_specs:
         raise FlpError("score needs at least one channel in 'channels' or one file in 'audio'")
+    keys = scores.channel_keys(ch_specs)
 
     # Optional ensemble harmony solver (E20) when working in seconds
     raw_by_ch = {
-        str(c.get("id") or c.get("name") or f"ch{idx}"): [
-            [float(e[0]), float(e[1]), int(e[2]), int(e[3]) if len(e) > 3 else 100]
+        key: [
+            [float(e[0]), float(e[1]), int(e[2]), int(float(e[3])) if len(e) > 3 else 100]
             for e in (c.get("events") or [])
         ]
-        for idx, c in enumerate(ch_specs)
+        for key, c in zip(keys, ch_specs, strict=True)
     }
     harmony_audit: dict[str, Any] | None = None
     physics: dict[str, str] = {}
@@ -2520,8 +2526,7 @@ def build_from_score(
     if unit == "seconds":
         extra_bounds = {float(x) for x in (score.get("chord_bounds") or [])}
         bounds = sorted(extra_bounds | set(artic.slot_boundaries(chord_slots)))
-        for idx, c in enumerate(ch_specs):
-            key = str(c.get("id") or c.get("name") or f"ch{idx}")
+        for key, c in zip(keys, ch_specs, strict=True):
             mode = c.get("mode")
             if not mode or mode == "wav" or c.get("kind") in ("wav", "sampler"):
                 continue
@@ -2539,8 +2544,8 @@ def build_from_score(
         resolve_harmony = bool(score.get("resolve_harmony"))
     if unit == "seconds":
         quiet = {
-            str(c.get("id") or c.get("name") or f"ch{idx}")
-            for idx, c in enumerate(ch_specs)
+            key
+            for key, c in zip(keys, ch_specs, strict=True)
             if c.get("kind") in ("wav", "sampler") or c.get("mode") in ("wav", "perc")
         }
         skip = frozenset({*_DEFAULT_SKIP_CHANNELS, *(k.lower() for k in quiet)})
@@ -2552,8 +2557,7 @@ def build_from_score(
             harmony_audit["changed"] = _note_changes(raw_by_ch, solved)
         raw_by_ch = solved
         if chord_slots:
-            for idx, c in enumerate(ch_specs):
-                key = str(c.get("id") or c.get("name") or f"ch{idx}")
+            for key, c in zip(keys, ch_specs, strict=True):
                 if c.get("audit_mel") and raw_by_ch.get(key):
                     melody_audit[key] = [
                         list(x)
@@ -2566,17 +2570,11 @@ def build_from_score(
     has_local_sampler = any(c.kind == "sampler" for c in flp.channels())
     ch_iids: dict[str, int] = {}
 
-    for idx, spec in enumerate(ch_specs):
-        key = str(spec.get("id") or spec.get("name") or f"ch{idx}")
+    for idx, (key, spec) in enumerate(zip(keys, ch_specs, strict=True)):
         label = str(spec.get("name") or key)
         kind = str(spec.get("kind") or ("wav" if spec.get("wav") else "sf2")).lower()
-        insert = int(spec.get("insert", idx + 1))
-        col_raw = spec.get("color")
-        rgb = (
-            (int(col_raw[0]), int(col_raw[1]), int(col_raw[2]))
-            if isinstance(col_raw, (list, tuple)) and len(col_raw) >= 3
-            else (120, 160, 210)
-        )
+        insert = idx + 1 if spec.get("insert") is None else int(spec["insert"])
+        rgb = scores.color("color", spec.get("color")) or (120, 160, 210)
         pan = float(spec["pan"]) if spec.get("pan") is not None else None
         vol: float | None = None
         if spec.get("level_db") is not None:
@@ -2659,6 +2657,9 @@ def build_from_score(
                 "that gets one"
             )
 
+    # a grace note before the first beat plays on it
+    raw_by_ch = {k: [[max(0.0, e[0]), *e[1:]] for e in evs] for k, evs in raw_by_ch.items()}
+
     # Slice notes by sections (or build one master section if none provided)
     raw_secs = score.get("sections") or [[0.0, "Main"]]
     sec_list = sorted((max(0.0, float(s[0])), str(s[1])) for s in raw_secs)
@@ -2668,6 +2669,8 @@ def build_from_score(
         (float(e[0]) + float(e[1]) for evs in raw_by_ch.values() for e in evs),
         default=4.0,
     )
+    if max(to_tick(max_end_unit), to_tick(sec_list[-1][0])) > 0xFFFFFF:
+        raise FlpError("the score is longer than FL's playlist can be: is time_unit right?")
     existing_pats = flp.patterns()
     pat_iid = max(existing_pats, default=0)
     clips: list[tuple[int, int, int, int]] = []
@@ -2727,6 +2730,7 @@ def build_from_score(
         "tempo": bpm,
         "ppq": ppq,
         "channels": ch_iids,
+        **({"ignored": ignored} if ignored else {}),
         "sections": len(sec_list),
         "clips": len(clips),
         **({"audio": audio_clips} if audio_clips else {}),

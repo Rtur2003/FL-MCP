@@ -16,28 +16,45 @@ from typing import Any
 
 import mido
 
+from fl_mcp.flp import _score_tempo, _seconds_at
+from fl_mcp.music import score as scores
+
 _MIN_CHAPTER_S = 10.0  # YouTube ignores chapters shorter than 10 s
 _MIN_CHAPTERS = 3
+TICKS = 480  # to the beat, in the MIDI files
 
 
-def write_midi(events: Sequence[Sequence[Any]], out_mid: str | Path, *, bpm: float = 120.0) -> Path:
-    """Write `[start_sec, dur_sec, pitch, vel]` events as a single-track Standard MIDI File."""
+def write_midi(
+    events: Sequence[Sequence[Any]],
+    out_mid: str | Path,
+    *,
+    bpm: float = 120.0,
+    tempo: Sequence[tuple[int, float]] = (),
+) -> Path:
+    """Write `[start_sec, dur_sec, pitch, vel]` events as a single-track Standard MIDI File.
+
+    `tempo` adds (tick, bpm) changes, 480 ticks to the beat; they do not move the notes, which
+    are placed by `bpm`."""
     if not (math.isfinite(bpm) and bpm > 0):
         raise ValueError(f"bpm must be above 0, not {bpm}")
-    tpb = 480
+    tpb = TICKS
     ticks_per_sec = tpb * bpm / 60.0
     mid = mido.MidiFile(ticks_per_beat=tpb)
     track = mido.MidiTrack()
     mid.tracks.append(track)
     track.append(mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(bpm), time=0))
-    msgs: list[tuple[int, int, mido.Message]] = []
+    msgs: list[tuple[int, int, Any]] = [
+        (tick, -1, mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(new)))
+        for tick, new in tempo
+        if tick > 0
+    ]
     for row in events:
-        t, d, p, v = row[:4]
+        t, d, p, v = (*row[:3], row[3] if len(row) > 3 else 100)
         if not all(math.isfinite(float(x)) for x in (t, d, p, v)):
             raise ValueError(f"not an event of start, length, pitch and velocity: {row!r}")
         t0 = max(0, round(float(t) * ticks_per_sec))
         t1 = max(t0 + 20, round((float(t) + float(d)) * ticks_per_sec))
-        note = max(0, min(127, int(p)))
+        note = max(0, min(127, int(float(p))))
         vel = max(1, min(127, round(float(v))))
         msgs.append((t0, 1, mido.Message("note_on", note=note, velocity=vel)))
         msgs.append((t1, 0, mido.Message("note_off", note=note, velocity=0)))
@@ -60,6 +77,7 @@ def export_channel_midis(
     skip: Sequence[str] = (),
     combined: str | None = "FULL_SUITE",
     bpm: float = 120.0,
+    tempo: Sequence[tuple[int, float]] = (),
 ) -> dict[str, str]:
     """One `.mid` per non-empty channel plus an optional combined file; returns name -> path.
 
@@ -78,12 +96,12 @@ def export_channel_midis(
             n += 1
             stem = f"{safe}_{n}"
         taken.add(stem.lower())
-        written[name] = str(write_midi(events, folder / f"{stem}.mid", bpm=bpm))
+        written[name] = str(write_midi(events, folder / f"{stem}.mid", bpm=bpm, tempo=tempo))
         everything.extend(events)
     if combined and everything:
-        everything.sort(key=lambda r: (float(r[0]), int(r[2])))
+        everything.sort(key=lambda r: (float(r[0]), float(r[2])))
         written[combined if combined not in written else f"{combined} (all channels)"] = str(
-            write_midi(everything, folder / f"{combined}.mid", bpm=bpm)
+            write_midi(everything, folder / f"{combined}.mid", bpm=bpm, tempo=tempo)
         )
     return written
 
@@ -211,20 +229,36 @@ def package(
     album: str = "",
 ) -> dict[str, Any]:
     """Ship a score: per-channel MIDI, `chapters.txt`, and (with `wav`) a tagged MP3."""
+    scores.check(score)
     folder = Path(out_dir).expanduser()
     folder.mkdir(parents=True, exist_ok=True)
     channels: dict[str, list[Any]] = {}
     skip: list[str] = []
-    for idx, spec in enumerate(score.get("channels") or []):
-        key = str(spec.get("id") or spec.get("name") or f"ch{idx}")
+    specs = score.get("channels") or []
+    for key, spec in zip(scores.channel_keys(specs), specs, strict=True):
         channels[key] = list(spec.get("events") or [])
         if spec.get("kind") in ("wav", "sampler"):
             skip.append(key)
     bpm = 120.0 if score.get("tempo") is None else float(score["tempo"])
-    # events are in seconds, so write them against a fixed 120 BPM grid (1 beat = 0.5 s)
-    midis = export_channel_midis(channels, folder / "MIDI", skip=skip, bpm=120.0)
     total = max((float(e[0]) + float(e[1]) for evs in channels.values() for e in evs), default=None)
-    chapters = youtube_chapters(score.get("sections") or [], total)
+    sections = [[float(s[0]), s[1]] for s in score.get("sections") or []]
+    if str(score.get("time_unit") or "seconds").lower() == "beats":
+        tempo = _score_tempo(dict(score), bpm, TICKS, False)
+        beat = 60.0 / tempo[0][1]
+        placed = {
+            key: [[float(e[0]) * beat, float(e[1]) * beat, *e[2:]] for e in events]
+            for key, events in channels.items()
+        }
+        midis = export_channel_midis(
+            placed, folder / "MIDI", skip=skip, bpm=tempo[0][1], tempo=tempo[1:]
+        )
+        sections = [[_seconds_at(tempo, at * TICKS, TICKS), name] for at, name in sections]
+        if total is not None:
+            total = _seconds_at(tempo, total * TICKS, TICKS)
+    else:
+        # events are in seconds, so write them against a fixed 120 BPM grid (1 beat = 0.5 s)
+        midis = export_channel_midis(channels, folder / "MIDI", skip=skip, bpm=120.0)
+    chapters = youtube_chapters(sections, total)
     chapters_file = folder / "chapters.txt"
     chapters_file.write_text(chapters["text"] + "\n", encoding="utf-8")
     result: dict[str, Any] = {

@@ -9,6 +9,8 @@ import statistics
 from pathlib import Path
 from typing import Any
 
+from fl_mcp.music import score as scores
+
 GRID = 0.25  # a 1/16 note in beats
 ON_GRID = 1 / 96  # starts closer than this to the grid count as quantized
 
@@ -105,7 +107,7 @@ def describe_score(score: dict[str, Any]) -> dict[str, Any]:
                 float(e[0]) * per_beat,
                 float(e[1]) * per_beat,
                 int(e[2]),
-                int(e[3]) if len(e) > 3 else 100,
+                int(float(e[3])) if len(e) > 3 else 100,
             ]
             for e in ch.get("events") or []
         ]
@@ -172,4 +174,5 @@ def inspect_score(path: str | Path, out_dir: Path | None = None) -> dict[str, An
     score = json.loads(src.read_text(encoding="utf-8-sig"))
     if not isinstance(score, dict):
         raise ValueError("score json must be an object with a 'channels' list")
-    return describe_score(score)
+    ignored = scores.check(score)
+    return {**describe_score(score), **({"ignored": ignored} if ignored else {})}

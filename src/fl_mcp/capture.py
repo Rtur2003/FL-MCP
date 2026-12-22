@@ -215,13 +215,17 @@ def set_fl_app_mute(muted: bool, *, proc_name: str = "FL64") -> dict[str, Any]:
     if sys.platform != "win32":
         return {"ok": False, "reason": "Windows CoreAudio only"}
     mode = "on" if muted else "off"
-    res = subprocess.run(
-        _mute_command(mode, proc_name),
-        capture_output=True,
-        text=True,
-        timeout=30.0,
-        check=False,
-    )
+    try:
+        res = subprocess.run(
+            _mute_command(mode, proc_name),
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=30.0,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"ok": False, "muted": muted, "detail": str(exc)[:200]}
     out = (res.stdout or res.stderr or "").strip()
     # PowerShell exits 0 when CoreAudio throws; only the script's own summary means it ran.
     return {"ok": res.returncode == 0 and "sessions=" in out, "muted": muted, "detail": out}
