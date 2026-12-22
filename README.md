@@ -30,7 +30,7 @@ uv tool install --python 3.12 "fl-mcp[audio] @ https://github.com/Rtur2003/FL-MC
 fl-mcp onboard --install-midi
 ```
 
-Close FL Studio first. Add `--desktop` to turn the opt-in screen and keyboard control on as well.
+Close FL Studio first. If the terminal does not know `fl-mcp`, run `uv tool update-shell` and open a new one. Add `--desktop` to turn the opt-in screen and keyboard control on as well. Run the first line again to update.
 
 `fl-mcp onboard` installs the FL Studio controller & piano roll scripts (FL 20–26+), ensures the virtual MIDI port (`loopMIDI` on Windows / CoreMIDI IAC on macOS), pairs FL Studio's F10 MIDI settings automatically in Registry on Windows (when FL is closed), starts the persistent background Studio + HTTP MCP daemon, and registers detected AI clients across **12 clients** (`claude-desktop`, `claude-code`, `cursor`, `vscode`, `windsurf`, `gemini`, `antigravity`, `codex`, `cline`, `roo-code`, `zed`, `opencode`). Use `fl-mcp config <client|all> --write --transport http` or Studio's **One-Click Auto-Setup** button for individual control.
 
