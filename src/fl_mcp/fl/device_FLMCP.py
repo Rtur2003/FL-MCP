@@ -665,8 +665,6 @@ def _value_now(item):
         return _read_steps(i, name, was)
     if k == "eq":
         return _try(_EQ_READ[name[0]], i, int(name[1]))
-    if k == "tempo":
-        return _tempo()
     return _try(_GETTERS[k][name], i)
 
 
@@ -737,11 +735,6 @@ def _put_value(k, i, name, val):
         if _try(_EQ_READ[name[0]], i, int(name[1])) == val:
             return 0
         _try(_EQ_WRITE[name[0]], i, int(name[1]), val)
-        return 1
-    if k == "tempo":
-        if _tempo() == val:
-            return 0
-        _set_tempo(val)
         return 1
     if _try(_GETTERS[k][name], i) == val:
         return 0
@@ -1320,14 +1313,6 @@ def _op_status(r):
     return d
 
 
-def _set_tempo(bpm):
-    fn = getattr(mixer, "setCurrentTempo", None)
-    if fn is None or _try(fn, float(bpm)) is None:
-        general.processRECEvent(
-            midi.REC_Tempo, int(round(bpm * 1000)), midi.REC_Control | midi.REC_UpdateControl
-        )
-
-
 def _op_tr(r):
     a, v = r.get("a"), r.get("v")
     if a == "play":
@@ -1353,10 +1338,13 @@ def _op_tr(r):
             transport.globalTransport(midi.FPT_Metronome, 1)
     elif a == "tempo":
         bpm = _num(v, 10, 522, "tempo")
-        was = _tempo()
-        if was:
-            _journal["old"].append(["tempo", 0, "bpm", was])  # FL's undo does not keep it
-        _set_tempo(bpm)
+        fn = getattr(mixer, "setCurrentTempo", None)
+        if fn is not None and _try(fn, float(bpm)) is not None:
+            pass
+        else:
+            general.processRECEvent(
+                midi.REC_Tempo, int(round(bpm * 1000)), midi.REC_Control | midi.REC_UpdateControl
+            )
     elif a == "position":
         bar = _num(v, 1, 100000, "bar")
         transport.setSongPos(int(round((bar - 1) * general.getRecPPB())), midi.SONGLENGTH_ABSTICKS)
