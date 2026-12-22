@@ -989,6 +989,8 @@ class FakeFL:
     @staticmethod
     def param_text(kind, x):
         """How a plugin shows normalised value x (a few families seen in FL's own plugins)."""
+        if callable(kind):
+            return kind(x)
         if kind == "db":
             return f"{-60 + 60 * x:.1f} dB"
         if kind == "hz":

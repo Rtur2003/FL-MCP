@@ -183,7 +183,9 @@ def test_flp_init_events_reeverb2_markers_time_sig_donor_and_tempo_map():
     vals = base.patch_fruity_reeverb2(
         decay_s=2.4, wet=115, lowcut_hz=180, highcut_hz=8000, size=0.8
     )
-    assert vals is not None and vals[6] == 24 and vals[8] == 115 and vals[3] == 18 and vals[2] == 80
+    assert (
+        vals is not None and vals[6] == 24 and vals[13] == 147 and vals[1] == 180 and vals[2] == 80
+    )
 
     # End marker update preserves upper flag byte 0x04
     upd = base.set_end_marker(768)
@@ -481,7 +483,7 @@ def test_flp_reeverb2_send_bus_wet_guard():
     base.events.append(Event(PLUGIN_NAME, _utf16("Fruity Reeverb 2")))
     base.events.append(Event(PLUGIN_PARAMS, struct.pack("<16i", *([0] * 16)) + b"\x00\x00"))
     vals = base.patch_fruity_reeverb2(decay_s=3.5, wet=40, send_bus=True)
-    assert vals is not None and vals[8] == 100
+    assert vals is not None and vals[13] == 128 and vals[11] == 0
 
 
 def test_resolve_ensemble_harmony_cleans_clashes_mud_shorts_and_dead_air():

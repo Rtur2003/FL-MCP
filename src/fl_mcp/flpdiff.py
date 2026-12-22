@@ -10,7 +10,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from fl_mcp import flp
+from fl_mcp import flp, wine
 
 DEFAULT_CHANNEL_NAMES = {"", "Sampler", "Audio Clip", "Layer", "Hybrid", "Automation clip"}
 CHANNEL_KEYS = ("name", "kind", "mixer", "volume", "pan", "sample")
@@ -71,7 +71,8 @@ def audit(path: str | Path) -> dict[str, Any]:
 
     Checks: missing absolute sample files (warn), empty patterns and patterns never placed in
     the playlist (info), channels with no notes and no playlist clip (info), default or duplicate
-    channel names (info), 4+ channels all routed to Master (warn), empty playlist (warn).
+    channel names (info), 4+ channels all routed to Master (warn), empty playlist (warn), clips
+    and channels FL plays as silence (warn).
     """
     project = _open(path)
     chans = _channels(project)
@@ -88,7 +89,8 @@ def audit(path: str | Path) -> dict[str, Any]:
     for iid, ch in chans.items():
         where = f"channel {iid} '{ch['name']}'"
         sample = ch["sample"]
-        if sample and Path(sample).is_absolute() and not Path(sample).is_file():
+        there = wine.from_fl(sample) if sample else None
+        if there and there.is_absolute() and not there.is_file():
             add("warn", "sample file not found on disk", f"{where}: {sample}")
         if ch["name"] in DEFAULT_CHANNEL_NAMES:
             add("info", "channel left on its default name", where)
@@ -121,6 +123,8 @@ def audit(path: str | Path) -> dict[str, Any]:
 
     if not clips:
         add("warn", "playlist has no clips; Song mode would render silence", "playlist")
+    for cause in project.silence_causes():
+        add("warn", cause, "project")
 
     findings.sort(key=lambda f: f["level"] != "warn")
     return {
@@ -287,7 +291,7 @@ def _mixer(project: flp.Flp) -> dict[int, dict[str, Any]]:
         elif lo == 0x1FC1:
             slot["pan"] = round(value / 6400, 3)
         elif lo == 0x1FC2:
-            slot["stereo"] = round(value / 6400, 3)
+            slot["stereo"] = round(-value / 64, 3)
         elif lo >= 0x2000:
             slot["sends"][lo - 0x2000] = round(value / 12800, 3)
     return inserts

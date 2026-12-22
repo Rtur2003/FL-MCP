@@ -6,6 +6,7 @@ import difflib
 import functools
 import inspect
 import json
+import math
 import os
 import re
 import secrets
@@ -22,11 +23,12 @@ from mcp.server.mcpserver import Image
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.tools import Tool
 from mcp.types import ToolAnnotations
-from pydantic import BeforeValidator, Field, model_validator
+from pydantic import BeforeValidator, ConfigDict, Field, model_validator
 from pydantic_core import PydanticCustomError
 
 from fl_mcp import (
     __version__,
+    atlas,
     audio,
     chain,
     chop,
@@ -35,19 +37,25 @@ from fl_mcp import (
     flp,
     flpdiff,
     guides,
+    hum,
+    knobs,
     library,
     listen,
+    masking,
     mastering,
     mixing,
     notebook,
     popupkeys,
     produce,
     render,
+    roundtrip,
+    separate,
     sidechain,
     telemetry,
     uiload,
     units,
 )
+from fl_mcp import sections as sectioned
 from fl_mcp.bridge import Bridge, FLError
 from fl_mcp.commerce import Gate, LicenseError, Spend
 from fl_mcp.music import GENRES, compose, theory
@@ -59,7 +67,9 @@ INSTRUCTIONS = (
     "(if calls time out, the user should run `fl-mcp doctor`). Indices: channels and mixer tracks "
     "0-based (mixer 0 = Master, 1-125 inserts), patterns and playlist tracks 1-based. Volume 0-1 "
     "(0.8 = 0 dB), pan -1..1, colors #RRGGBB. MIDI note 60 is C4 (FL's piano roll labels it C5). "
-    "FL's API cannot create channels or plugins or place playlist clips. To make music fast use "
+    "FL's API cannot create channels or plugins or place playlist clips; fl_produce action=edit "
+    "changes clips and automation points in the project file and loads it again. To make music "
+    "fast use "
     "fl_produce: one call builds a genre-aware song plan, writes drums into the Channel Rack and "
     "exports a MIDI file with everything (and a ready .flp when given a template project). fl_mix "
     "measures while the project plays (peaks, loudness, each track alone, how far a sidechain "
@@ -181,14 +191,12 @@ async def _hand_edits(epoch: Any) -> dict[str, Any] | None:
 
 
 async def fl_status(
-    probe: Annotated[bool, Field(description="also list this FL build's API features")] = False,
+    probe: Annotated[bool, Field(description="also this FL's API features")] = False,
     log: Annotated[bool, Field(description="script errors and traffic")] = False,
-    include: Annotated[
-        str | None, Field(description="comma list: 'summary,probe,log,memory'")
-    ] = None,
+    include: Annotated[str | None, Field(description="'summary,probe,log,memory'")] = None,
 ) -> str:
-    """Project snapshot: FL version, title, tempo, play/record, loop, position, current slots.
-    include='summary' returns channels+mixer+patterns+plugins in 1 call; 'memory' adds notes."""
+    """Project snapshot: FL version, title, tempo, transport, current slots. include summary =
+    channels+mixer+patterns+plugins, memory = saved notes."""
     inc = {x.strip().lower() for x in (include or "").split(",") if x.strip()}
     status = await _fl({"o": "status"})
     status["desktop"] = desk.mode()
@@ -227,11 +235,9 @@ async def fl_status(
 
 async def fl_list(
     kind: Literal["channels", "mixer", "patterns", "playlist", "plugins"],
-    start: Annotated[
-        int, Field(ge=0, description="first index; use 'next' from the last page")
-    ] = 0,
+    start: Annotated[int, Field(ge=0, description="'next' of the last page")] = 0,
     count: Annotated[int, Field(ge=1, le=200)] = 50,
-    include_unused: Annotated[bool, Field(description="also list default/empty items")] = False,
+    include_unused: Annotated[bool, Field(description="also default/empty items")] = False,
 ) -> str:
     """List project items. Returns {cols,rows,next,max}."""
     req = {"o": "list", "k": kind, "s": start, "n": count, "a": int(include_unused)}
@@ -359,11 +365,11 @@ async def fl_set(
     pan: Annotated[float | None, Field(description="-1 left .. 1 right")] = None,
     mute: bool | None = None,
     solo: bool | None = None,
-    fx: Annotated[int | None, Field(description="channel mixer track")] = None,
-    send: Annotated[int | None, Field(description="mixer route track")] = None,
+    fx: Annotated[int | None, Field(description="its mixer track")] = None,
+    send: Annotated[int | None, Field(description="track to route to")] = None,
     level: Annotated[float | None, Field(description="send 0-1, -1 unroute")] = None,
     stereo: Annotated[float | None, Field(description="1 wide, -1 mono")] = None,
-    arm: Annotated[bool | None, Field(description="mixer rec arm")] = None,
+    arm: bool | None = None,
     select: bool | None = None,
 ) -> str:
     """Change a channel, mixer track, pattern or playlist track. Channels only: fx; mixer
@@ -406,20 +412,20 @@ async def fl_set(
 
 async def fl_steps(
     channel: Index,
-    on: Annotated[
-        list[int] | None, Field(description="steps to turn on, 0-based, 16 per bar")
-    ] = None,
-    off: Annotated[list[int] | None, Field(description="steps to turn off")] = None,
-    clear: Annotated[bool, Field(description="turn all steps off first")] = False,
-    pattern: Annotated[int, Field(ge=0, description="pattern to edit, 0 = current")] = 0,
+    on: Annotated[list[int] | None, Field(description="0-based, 16 steps per bar")] = None,
+    off: list[int] | None = None,
+    clear: Annotated[bool, Field(description="all steps off first")] = False,
+    pattern: Annotated[int, Field(ge=0, description="0 = current")] = 0,
     velocity: Annotated[int | None, Field(ge=0, le=127)] = None,
     pitch: Annotated[int | None, Field(ge=0, le=127, description="MIDI note for 'on'")] = None,
     length: Annotated[int, Field(ge=1, le=256, description="steps to report")] = 16,
-    grid: Annotated[str | None, Field(description="velocity grid (. 0-9 a-z; | ignored)")] = None,
+    grid: Annotated[
+        str | None, Field(description="velocities 'z.o.|x.z.' (. 0-9 a-z), '*4' tiles")
+    ] = None,
     swing: Annotated[int, Field(ge=0, le=48, description="off-16th swing ticks")] = 0,
 ) -> str:
-    """Step sequencer of one channel. Pass on/off/clear or a velocity grid ('z.o.|x.z.' or
-    '*4' to tile) with swing. Returns active steps and a strip per bar."""
+    """Step sequencer of one channel. Pass on/off/clear, or grid with swing. Returns active
+    steps and a strip per bar."""
     if clear or on or off or grid is not None:
         _require_writable("edit steps")
     if grid is not None:
@@ -467,7 +473,7 @@ _NOTE_EXTRA_KEYS = frozenset(
 
 
 def _note(row: list[Any]) -> list[Any]:
-    if len(row) not in (3, 4, 5):
+    if len(row) not in (3, 4, 5) or not all(isinstance(v, (int, float)) for v in row[:4]):
         raise ToolError("each note is [midi_note, start_beat, length_beats, velocity?, extra?]")
     pitch, start, length = row[:3]
     raw_vel = row[3] if len(row) >= 4 else 100
@@ -477,7 +483,7 @@ def _note(row: list[Any]) -> list[Any]:
         velocity = round(float(raw_vel))
     if not (0 <= pitch <= 127 and float(pitch).is_integer()):
         raise ToolError(f"midi_note must be an integer 0-127, got {pitch}")
-    if start < 0 or length <= 0:
+    if not (0 <= start < math.inf and 0 < length < math.inf):
         raise ToolError(f"start must be >= 0 and length > 0, got {start}, {length}")
     if not 1 <= velocity <= 127:
         raise ToolError(f"velocity must be 1-127, got {velocity}")
@@ -532,25 +538,23 @@ def _delete_spec(row: list[float]) -> list[float]:
 async def fl_notes(
     notes: Annotated[
         list[list[Any]] | None,
-        Field(description="[midi, start, len, vel?, extra?]; 4/4 bar=4"),
+        Field(description="[midi, start, len, vel?, extra?]; 4/4 bar=4; vel 1-127 or 0.0-1.0"),
     ] = None,
     chords: Annotated[str | None, Field(description="'Am7@0:4, G7@1|1:n/8'")] = None,
-    delete: Annotated[
-        list[list[float]] | None, Field(description="[midi] or [midi,start] remove")
-    ] = None,
+    delete: Annotated[list[list[float]] | None, Field(description="[midi] or [midi,start]")] = None,
     transform: Annotated[
         str | None,
         Field(description="'humanize=10,swing=60,transpose=-2,snap=A minor,legato,ratchet=3'"),
     ] = None,
     clear: Literal["roll", "queue"] | None = None,
-    replace: Annotated[bool, Field(description="clear existing notes first")] = False,
-    channel: Annotated[int, Field(ge=-1, description="channel, -1=current")] = -1,
-    pattern: Annotated[int, Field(ge=0, description="pattern, 0=current")] = 0,
-    read: Annotated[bool, Field(description="read exported notes/queue")] = False,
+    replace: Annotated[bool, Field(description="clear old notes first")] = False,
+    channel: Annotated[int, Field(ge=-1, description="-1 = current")] = -1,
+    pattern: Annotated[int, Field(ge=0, description="0 = current")] = 0,
+    read: Annotated[bool, Field(description="exported notes/queue")] = False,
     apply: Annotated[bool, Field(description="run desktop script now")] = False,
-    preview: Annotated[bool, Field(description="trigger live MIDI preview")] = False,
+    preview: Annotated[bool, Field(description="play live over MIDI")] = False,
 ) -> str:
-    """Piano roll: queue or apply notes and chords (beat or bar|beat), transform groove or
+    """Piano roll: queue or apply notes and chords, transform groove or
     scale, delete, clear, read back, or preview live."""
     folder = notes_dir()
     if clear == "queue":
@@ -617,13 +621,21 @@ async def fl_notes(
             raise ToolError("preview needs notes or chords")
         target_ch = channel if channel >= 0 else (await _fl({"o": "status"}))["ch"]
         played = rows[:16]
-        for item in played:
-            pitch, _start, _len, vel = item[:4]
-            await _fl({"o": "note", "c": target_ch, "n": int(pitch), "v": int(vel)})
-        await anyio.sleep(0.25)
-        for item in played:
-            pitch = item[0]
-            await _fl({"o": "note", "c": target_ch, "n": int(pitch), "v": 0})
+        on, stuck = [], []
+        try:
+            for item in played:
+                on.append(int(item[0]))
+                await _fl({"o": "note", "c": target_ch, "n": on[-1], "v": int(item[3])})
+            await anyio.sleep(0.25)
+        finally:  # no note stays on, also when the client gives up on the call
+            with anyio.CancelScope(shield=True):
+                for pitch in on:
+                    try:
+                        await _fl({"o": "note", "c": target_ch, "n": pitch, "v": 0})
+                    except ToolError:
+                        stuck.append(pitch)
+        if stuck:
+            raise ToolError(f"notes {stuck} may still sound: fl_transport action=stop ends them")
         return _out({"previewed": len(played), "channel": target_ch})
     if not rows and not del_rows and not replace_flag:
         raise ToolError("pass notes, chords, delete, clear, or read=true")
@@ -676,46 +688,53 @@ async def fl_notes(
 
 async def fl_param(
     target: Literal["channel", "mixer"],
-    index: Annotated[Index, Field(description="channel index or mixer track")],
-    slot: Annotated[int, Field(ge=-1, le=24, description="mixer effect slot 0-24")] = -1,
-    view: Annotated[
-        Literal["params", "info", "presets", "io", "enum"], Field(description="read")
-    ] = "params",
-    find: Annotated[str, Field(description="list: names containing this")] = "",
+    index: Index,
+    slot: Annotated[int, Field(ge=-1, le=24, description="mixer slot")] = -1,
+    view: Literal["params", "info", "presets", "io", "enum", "learn"] = "params",
+    find: Annotated[str, Field(description="name filter")] = "",
     param: Annotated[
         str | None, Field(description="name, index, or fl:mix|mute|slots|focus")
     ] = None,
-    value: Annotated[float | None, Field(description="0-1 position of 'param'")] = None,
+    value: Annotated[float | None, Field(description="0-1 for 'param'")] = None,
     real: Annotated[str | None, Field(description="'-6 dB', '2.5 kHz', '120 ms', '4:1'")] = None,
     settings: Annotated[
         str | None, Field(description="'Threshold=-18 dB, Ratio=4:1, Gain=0.6' (0-1 or real)")
     ] = None,
-    preset: Annotated[str | None, Field(description="preset name, or +1 / -1")] = None,
-    start: Annotated[int, Field(ge=0, description="first item to list")] = 0,
+    preset: Annotated[str | None, Field(description="name, or +1 / -1")] = None,
+    start: Annotated[int, Field(ge=0)] = 0,
     limit: Annotated[int, Field(ge=1, le=120)] = 40,
 ) -> str:
-    """Any plugin on a channel or mixer slot, stock or third party. Lists parameters; view reads
-    info, presets, io, or enum options. Sets param or settings (including fl:mix, fl:mute,
-    fl:slots, fl:focus), or loads preset."""
+    """Any plugin on a channel or mixer slot: list parameters, view
+    info, presets, io or enum options, set param or settings, load preset. A real value on a new
+    parameter first learns its scale (view=learn: in advance)."""
     if target == "mixer" and slot < 0:
         raise ToolError("mixer needs slot 0-24")
-    req: dict[str, Any] = {"o": "param", "t": target, "i": index, "s": slot}
+    where: dict[str, Any] = {"t": target, "i": index, "s": slot}
+    req: dict[str, Any] = {"o": "param", **where}
     p_key = param.strip().lower() if param is not None else ""
     if settings:
         try:
-            req.update(a="many", set=units.parse_settings(settings))
+            items = units.parse_settings(settings)
         except ValueError as exc:
             raise ToolError(str(exc)) from None
+        _require_writable("execute 'param'")
+        return _out(await _thread(knobs.write, bridge.call, where, items))
     elif value is not None or real is not None or p_key == "fl:focus":
         if param is None:
             raise ToolError("value and real need param: a name or index (list them first)")
         if value is not None and real is not None:
             raise ToolError("give value or real, not both")
-        val = 1.0 if value is None and real is None else value
-        req.update(a="set", p=int(param) if param.strip().isdigit() else param)
-        req["v" if val is not None else "r"] = val if val is not None else real
+        item = {"r": real} if real is not None else {"v": 1.0 if value is None else value}
+        item["p"] = int(param) if param.strip().isdigit() else param
+        _require_writable("execute 'param'")
+        out = await _thread(knobs.write, bridge.call, where, [item])
+        out["param"] = out.pop("params")[0]
+        return _out(out)
     elif preset:
         req.update(a="preset", **({"d": int(preset)} if units.is_steps(preset) else {"q": preset}))
+    elif view == "learn":
+        _require_writable("execute 'param'")
+        return _out(await _thread(knobs.learn, bridge.call, where, param, find, start, limit))
     elif view == "enum":
         if param is None:
             raise ToolError("view='enum' needs param: a name or index")
@@ -765,14 +784,16 @@ async def fl_library(
         str | None, Field(description="kick,snare,hat (CSV ok) bass fx chords pad lead")
     ] = None,
     genre: Genre | None = None,
-    query: Annotated[str | None, Field(description="words in names and folders")] = None,
+    query: Annotated[str | None, Field(description="words in name or folder")] = None,
     path: Annotated[str | None, Field(description="info/similar: sample file")] = None,
     limit: Annotated[int, Field(ge=1, le=50)] = 10,
 ) -> str:
-    """Sounds and plugins on disk. scan indexes samples/plugins; find ranks by name & sound;
-    similar ranks audio closeness to path; kit builds a genre drum kit; plugins/info inspect."""
+    """Samples and plugins on disk. scan indexes them; find ranks by name and sound; similar by
+    closeness to path; kit picks a genre drum kit; plugins ranks installed plugins by what they
+    do (query='warm tape', role=effect|generator|reverb..)."""
     if action == "scan":
         _require_writable("rebuild library index", stage=False)
+        await _thread(atlas.scan, True)
         return _out(await _thread(library.scan, 45.0))
     if action == "similar":
         if not path:
@@ -810,13 +831,7 @@ async def fl_library(
                     "rows": [[p["name"], p["kind"], p["format"], p["path"]] for p in presets],
                 }
             )
-        rows = await _thread(library.list_plugins, query, role, limit)
-        return _out(
-            {
-                "cols": ["name", "kind", "format"],
-                "rows": [[p["name"], p["kind"], p["format"]] for p in rows],
-            }
-        )
+        return _out(await _thread(atlas.search, query, role, limit))
     if action == "info":
         if not path:
             raise ToolError("info needs path")
@@ -888,6 +903,24 @@ def _parse_sections(spec: str) -> list[tuple[float, str]]:
     return out
 
 
+def _section_side(spec: str) -> list[tuple[float, str]] | None:
+    """Sections of one track: named times, the markers of a .flp, or None to find them."""
+    spec = spec.strip()
+    if spec.lower() in ("", "auto"):
+        return None
+    if spec.lower().endswith(".flp"):
+        return sectioned.project_marks(spec)
+    return _parse_sections(spec)
+
+
+def _stem_source(path: str) -> Path | list[str] | None:
+    """A stem folder or a comma list of files; None for one file."""
+    p = Path(path).expanduser()
+    if "," in path and not p.exists():
+        return [s.strip() for s in path.split(",") if s.strip()]
+    return None if p.is_file() else p
+
+
 async def fl_audio(
     action: Literal[
         "analyze",
@@ -898,29 +931,47 @@ async def fl_audio(
         "masking",
         "arc",
         "stems",
+        "separate",
         "chop",
         "status",
     ] = "analyze",
-    path: Annotated[str | None, Field(description="audio file; default latest export")] = None,
+    path: Annotated[
+        str | None, Field(description="audio file, or stem folder/list; default latest export")
+    ] = None,
     project: Annotated[str | None, Field(description="render: .flp; default just saved")] = None,
-    reference: Annotated[str | None, Field(description="compare/masking: ref; arc: secs")] = None,
+    reference: Annotated[
+        str | None, Field(description="compare/masking: other file; arc: secs")
+    ] = None,
     fmt: Literal["wav", "mp3", "ogg", "flac", "mid", "zip"] = "wav",
     genre: Genre | None = None,
     target: Annotated[
-        float | None, Field(ge=-30, le=0, description="LUFS goal; default the genre's or -14")
+        float | None, Field(ge=-30, le=0, description="LUFS; default the genre's or -14")
     ] = None,
-    ceiling: Annotated[float, Field(ge=-6, le=0, description="true peak limit, dBTP")] = -1.0,
-    out_dir: Annotated[str | None, Field(description="render: output folder")] = None,
-    split_mixer: Annotated[bool, Field(description="render: collect split mixer stems")] = False,
+    ceiling: Annotated[float, Field(ge=-6, le=0, description="dBTP limit")] = -1.0,
+    out_dir: Annotated[str | None, Field(description="folder for new files")] = None,
+    split_mixer: Annotated[bool, Field(description="render: one stem per track")] = False,
     ops: Annotated[
-        str | None, Field(description="chop recipe: 'slice grid=1/8; order 0 3 2r'")
+        str | None,
+        Field(
+            description="chop: 'slice grid=1/8; order 0 3 2r'; transcribe: 'hum grid=1/16' or "
+            "grid=off"
+        ),
     ] = None,
-    bpm: Annotated[float | None, Field(description="chop: tempo")] = None,
+    bpm: Annotated[float | None, Field(description="chop/hum: tempo")] = None,
+    sections: Annotated[
+        str | None,
+        Field(
+            description="compare per section: 'auto', or 'mix | reference', each side auto, "
+            "'0:Verse,30:Chorus' or a .flp with markers"
+        ),
+    ] = None,
 ) -> str:
-    """Audio tools. analyze: LUFS/TP/crest/stereo/spectrum/advice; render: export
-    wav/mp3/ogg/flac/mid/zip (+split_mixer stems); compare: vs reference; transcribe: BPM+key;
-    masking: vocal vs backing EQ; arc: per-section LUFS; stems: stem balance; master: limiter;
-    chop: slice/reorder/stutter/gate/stretch audio (sample guide)."""
+    """analyze: LUFS/TP/crest/stereo/spectrum/advice; render: export the project; compare: vs
+    reference; transcribe: BPM+key, with ops='hum' one hummed or sung voice as fl_notes rows
+    (fmt=mid: file too); separate: song into drums/bass/other/vocals files; masking: which stem
+    hides which, with EQ moves, or vocal path vs backing reference; arc:
+    per-section LUFS; stems: stem balance; master: limiter; chop:
+    slice/reorder/stutter/gate/stretch (sample guide)."""
     if action == "status":
         return _out({"analysis": audio.available(), **await _thread(render.status)})
     if action == "chop":
@@ -936,15 +987,35 @@ async def fl_audio(
         mine = path or await _thread(render.newest_audio)
         if not mine:
             raise ToolError("compare needs path: no audio was exported recently")
-        return _out(await _thread(audio.compare, mine, reference))
+        if not sections:
+            return _out(await _thread(audio.compare, mine, reference))
+        mix_side, _, ref_side = sections.partition("|")
+        marks = [await _thread(_section_side, side) for side in (mix_side, ref_side)]
+        return _out(await _thread(sectioned.compare, mine, reference, *marks))
     if action == "transcribe":
         mine = path or await _thread(render.newest_audio)
         if not mine:
             raise ToolError("transcribe needs path: no audio was exported recently")
+        if ops:
+            if fmt == "mid":
+                _require_writable("write a MIDI file", stage=False)
+            return _out(await _thread(hum.run, mine, ops, bpm, fmt == "mid", out_dir))
         return _out(await _thread(audio.transcribe, mine))
+    if action == "separate":
+        _require_writable("write stems", stage=False)
+        mine = path or await _thread(render.newest_audio)
+        if not mine:
+            raise ToolError("separate needs path: the song to take apart")
+        return _out(await _thread(separate.run, mine, out_dir))
     if action == "masking":
         if not reference:
-            raise ToolError("masking needs reference: backing/instrumental track")
+            several = _stem_source(path) if path else None
+            if several is None:
+                raise ToolError(
+                    "masking needs path= a folder or comma list of stems, or a vocal in path "
+                    "and reference: backing/instrumental track"
+                )
+            return _out(await _thread(masking.matrix, several))
         mine = path or await _thread(render.newest_audio)
         if not mine:
             raise ToolError("masking needs path: foreground/vocal track")
@@ -958,13 +1029,7 @@ async def fl_audio(
     if action == "stems":
         target_stems: Any
         if path:
-            p_obj = Path(path).expanduser()
-            if "," in path and not p_obj.exists():
-                target_stems = [s.strip() for s in path.split(",") if s.strip()]
-            elif p_obj.is_file():
-                target_stems = p_obj.parent
-            else:
-                target_stems = p_obj
+            target_stems = _stem_source(path) or Path(path).expanduser().parent
         else:
             mine = await _thread(render.newest_audio)
             if not mine:
@@ -1064,14 +1129,14 @@ async def fl_ui(
     action: Literal["window", "key", "browser", "form", "load"],
     window: _WINDOWS | None = None,
     mode: Literal["state", "show", "hide", "focus"] = "state",
-    keys: Annotated[str | None, Field(description="comma list: 'down,enter,f8'")] = None,
+    keys: Annotated[str | None, Field(description="'down,enter,f8'")] = None,
     browse: _BROWSE = "caption",
-    query: Annotated[str | None, Field(description="goto/load: part of an item name")] = None,
+    query: Annotated[str | None, Field(description="goto/load: part of the name")] = None,
     count: Annotated[int, Field(ge=1, le=400, description="scan/goto: steps")] = 60,
     expand: Annotated[bool, Field(description="open folders while stepping")] = False,
-    index: Annotated[int | None, Field(ge=0, description="load: mixer track of an effect")] = None,
+    index: Annotated[int | None, Field(ge=0, description="load: mixer track")] = None,
 ) -> str:
-    """FL's UI without a mouse: window, key (navigation/editing keys), browser, load (add the
+    """FL's UI without a mouse: window, key, browser, load (add the
     plugin named query: an effect on mixer track index, or a generator channel), form."""
     if action == "load":
         _require_writable("load plugin")
@@ -1236,13 +1301,13 @@ async def fl_call(
     calls: Annotated[
         str,
         Field(
-            description='JSON array of calls [["module.function", arg...], ...], e.g. '
-            '[["mixer.setTrackVolume",1,0.8]]. FL constants as "midi.NAME" ("midi.A|midi.B" ORs)'
+            description='JSON [["module.function", arg...], ...], e.g. '
+            '[["mixer.setTrackVolume",1,0.8]]. Constants: "midi.NAME" ("midi.A|midi.B" ORs)'
         ),
     ],
 ) -> str:
-    """Raw FL scripting API for anything the other tools do not cover (fl_api lists the
-    functions). Positional arguments only. Runs the calls in order and returns their results."""
+    """Raw FL scripting API for what the other tools do not cover (fl_api lists functions).
+    Positional arguments only. Runs in order, returns each result."""
     try:
         batch = json.loads(calls)
     except ValueError as exc:
@@ -1290,43 +1355,40 @@ def _build_score(template_path: str, score_path: str) -> dict[str, Any]:
 
 
 async def fl_produce(
-    action: Annotated[
-        Literal[
-            "make",
-            "plan",
-            "apply",
-            "queue",
-            "midi",
-            "flp",
-            "arrange",
-            "score",
-            "inspect",
-            "diff",
-            "audit",
-            "show",
-            "genres",
-        ],
-        Field(
-            description="make = plan + deliver; arrange = loop->song .flp; score = json->.flp; "
-            "diff/audit = compare/check .flp"
-        ),
+    action: Literal[
+        "make",
+        "plan",
+        "apply",
+        "queue",
+        "midi",
+        "flp",
+        "arrange",
+        "score",
+        "inspect",
+        "diff",
+        "audit",
+        "edit",
+        "show",
+        "genres",
     ] = "make",
     genre: Genre | None = None,
     key: Annotated[str | None, Field(description="'A minor', 'F# dorian'; default random")] = None,
     bpm: Annotated[int | None, Field(ge=40, le=220)] = None,
     length: Annotated[
-        Literal["sketch", "short", "full"], Field(description="about 20, 60 or 90 bars")
+        Literal["sketch", "short", "full"], Field(description="20, 60 or 90 bars")
     ] = "short",
     mood: Literal["dark", "bright", "chill", "aggressive", "epic"] | None = None,
     energy: Annotated[float, Field(ge=0, le=1)] = 0.75,
     seed: Annotated[int | None, Field(ge=0)] = None,
-    roles: Annotated[str | None, Field(description="only these, e.g. 'kick,bass,lead'")] = None,
+    roles: Annotated[str | None, Field(description="only these: 'kick,bass,lead'")] = None,
     plan: Annotated[
-        str | None, Field(description="plan id; score: .json path; diff: newer .flp")
+        str | None,
+        BeforeValidator(_as_json),
+        Field(description="plan id; score: .json path; diff: newer .flp; edit: JSON edits"),
     ] = None,
     channels: Annotated[str | None, Field(description="'kick=0,bass=3'")] = None,
     pattern: Annotated[str | None, Field(description="queue/show: name or index")] = None,
-    role: Annotated[str | None, Field(description="queue: part to send to the piano roll")] = None,
+    role: Annotated[str | None, Field(description="queue: part to send")] = None,
     template: Annotated[
         str | None, Field(description=".flp path or 'auto'; inspect: 'list', .mid, score .json")
     ] = None,
@@ -1336,10 +1398,11 @@ async def fl_produce(
         Field(description="flp: 'auto' (a kit) or 'kick=path; snare=path'"),
     ] = None,
 ) -> str:
-    """Fast production. make: builds a genre-aware plan and delivers steps, tempo, markers,
-    pan, EQ & MIDI. With template (.flp/.zip), flp builds a project and arrange expands a
-    loop into sections keeping its melodies. queue: send part to piano roll.
-    score: template + plan=score.json builds a multi-section .flp."""
+    """make: plan a genre track and deliver steps, tempo, markers, pan, EQ and MIDI. From
+    template (.flp/.zip): flp builds a project, arrange grows a loop into sections and keeps
+    its melodies, score builds a JSON score. queue: a part to the piano roll. diff/audit:
+    compare/check .flp. edit: the open project's playlist clips and automation points; lists them
+    without plan."""
     if action == "genres":
         return _out({k: [g.name, *g.bpm, g.default_scale] for k, g in GENRES.items()})
     if action == "score":
@@ -1368,6 +1431,19 @@ async def fl_produce(
             return _out(await _thread(flpdiff.audit, files[0]))
         except (OSError, flp.FlpError) as exc:
             raise ToolError(str(exc)) from None
+    if action == "edit":
+        if not plan:
+            return _out(await _thread(roundtrip.show, bridge.call, template, pattern))
+        _require_writable("edit the project file", stage=False)
+        if draft.on():
+            raise ToolError(
+                "draft mode is on and an edit that loads the project again cannot be staged: "
+                "apply or discard the staged edits, then fl_transport action=draft value=0"
+            )
+        try:
+            return _out(await _thread(roundtrip.edit, bridge.call, template, plan))
+        finally:
+            _FEED["epoch"] = None  # what FL reports next is the load, not a hand
     if action == "arrange":
         _require_writable("arrange project", stage=False)
         if not template:
@@ -1468,9 +1544,9 @@ async def fl_mix(
     action: Literal[
         "meter", "listen", "balance", "doctor", "chain", "fix", "bus", "sidechain"
     ] = "meter",
-    seconds: Annotated[float, Field(ge=1, le=30, description="how long to play")] = 6.0,
-    bar: Annotated[float | None, Field(ge=1, description="start at this bar")] = None,
-    plan: Annotated[str | None, Field(description="plan id; default latest")] = None,
+    seconds: Annotated[float, Field(ge=1, le=30, description="play time")] = 6.0,
+    bar: Annotated[float | None, Field(ge=1, description="start bar")] = None,
+    plan: Annotated[str | None, Field(description="default latest")] = None,
     targets: Annotated[
         str | None,
         Field(
@@ -1483,9 +1559,9 @@ async def fl_mix(
     style: Annotated[str | None, Field(description="doctor/fix: 'acoustic' etc.")] = None,
     apply: Annotated[bool, Field(description="chain/sidechain: set starting values")] = False,
 ) -> str:
-    """Measure and shape the mix. meter: peaks, '1->5' duck depth; listen: live
+    """meter: peaks, '1->5' duck depth; listen: live
     LUFS/stereo/spectrum; balance: hit target peaks; doctor: ranked issues; fix: auto pan,
-    HPF/mud EQ, clip gain; bus: route sends; sidechain: key a Fruity Limiter from another track;
+    HPF/mud EQ, clip gain; bus: route sends; sidechain: key a limiter from another track;
     chain: check/set compressor/limiter/reverb/delay."""
     if action == "listen" and targets:
         try:
@@ -1578,8 +1654,10 @@ async def fl_mix(
         }
         telemetry.update_snapshot(peaks=peaks_out)
         note = (
-            "peak_db is dBFS from FL's track meters: exact for a sustained sound and for the "
-            "master, 1 to 3 dB low for a short hit (snare, clap, hat)"
+            "peak_db is dBFS from FL's track meters: exact for the master and for a sustained "
+            "sound. A short hit (snare, clap, hat) reads within 0.1 dB over several bars of a "
+            "loop and up to 5 dB low when only one or two hits fall in the window: "
+            "action=listen with targets reads each track alone at its real peak"
         )
         return _out({**peaks_out, "note": note})
     _require_writable("balance mixer faders")
@@ -1897,7 +1975,12 @@ def _known_only(tool: str, model: Any) -> Any:
         return data
 
     strict = type(
-        model.__name__, (model,), {"_known": model_validator(mode="before")(classmethod(known))}
+        model.__name__,
+        (model,),
+        {
+            "model_config": ConfigDict(allow_inf_nan=False),
+            "_known": model_validator(mode="before")(classmethod(known)),
+        },
     )
     return strict
 

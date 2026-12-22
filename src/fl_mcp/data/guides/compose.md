@@ -37,6 +37,8 @@ Where reference scores come from:
   music21 corpus. Export MIDI and inspect it. A composition can be in the public domain while one
   edition or recording of it is not: read the licence before a file is redistributed.
 - The user's own `.mid` exports and `.flp` projects (`inspect` reads `.flp` too).
+- A melody the user hums: `fl_audio(action="transcribe", path=<recording>, ops="hum", fmt="mid")`
+  writes the `.mid` for `inspect`.
 
 ## Score fields
 
@@ -49,16 +51,41 @@ Times are in `time_unit`: `"seconds"` (default) or `"beats"`.
 | `time_signatures` | `[[time, numerator, denominator], ...]` |
 | `sections` | `[[time, name], ...]`: one pattern, one playlist clip and one marker per section |
 | `channels` | list of parts, see below |
-| `inserts` | `{"<insert>": {"name", "gain_db", "pan", "stereo", "sends"}}` |
+| `audio` | `[{"wav", "start", "length", "offset_s", "insert", "gain_db", "pan", "name", "track"}]`: files in the playlist, see below |
+| `inserts` | `{"<insert>": {"name", "gain_db", "pan", "stereo", "sends", "eq", "comp"}}`, see below |
 | `automation` | `[{"target", "points": [[time, value], ...], "curve"}]`, see below |
 | `chords` | `[[t0, t1, "Am7"], ...]` in seconds: pedal and let-ring boundaries, melody audit |
-| `hall` | Fruity Reeverb 2 on a send: `size`, `decay_s`, `predelay_ms`, `wet`, `lowcut_hz`, `highcut_hz` |
+| `hall` | Fruity Reeverb 2 on a send: `insert`, `size`, `decay_s`, `predelay_ms`, `damping_hz`, `wet`, `lowcut_hz`, `highcut_hz` |
 
 A channel: `id`, `name`, `kind` (`sf2`, `wav` or `sampler`), the sound (`sf2` or `wav`: a path
 from `fl_library`), `insert`, `level_db` (relative to the channel default), `pan`, and
 `events`: `[[start, length, midi_note, velocity], ...]`. With `time_unit` in seconds a channel
 can also take `mode` (instrument physics such as `pedal_keys` or `mono_wind`), `pre_ms`, `lo`,
-`hi` and `audit_mel`.
+`hi` and `audit_mel`. `"enabled": false` switches a channel off in the Channel Rack.
+
+An `audio` entry places a recording, a stem or a loop as an audio clip. Only `wav` is needed:
+`start` is 0 and `length` is the rest of the file. `offset_s` (seconds) starts inside the file.
+The file plays at its own speed whatever the tempo is, so a loop must already have the song's
+tempo. Files on the same `insert` share a playlist track; give `track` when they overlap.
+A score can hold only `audio`, for example to mix stems.
+
+## Mixer
+
+`sends` is `{"<target insert>": level}`: 1 is 0 dB, 0.8 is -4.7 dB, 0.5 is -12.7 dB. `hall.insert` is the
+insert that holds the reverb; send to it, and its dry signal is off.
+
+```json
+"inserts": {"3": {"name": "Vocal", "sends": {"9": 0.6},
+  "eq": [{"hz": 90, "type": "high_pass", "slope": 24}, {"hz": 300, "db": -3, "octaves": 1.5},
+         {"hz": 10000, "db": 2, "type": "high_shelf"}],
+  "comp": {"threshold_db": -20, "ratio": 3, "attack_ms": 10, "release_ms": 120, "gain_db": 2}}},
+"hall": {"insert": 9, "decay_s": 2.2, "predelay_ms": 25, "lowcut_hz": 180, "highcut_hz": 8000}
+```
+
+An EQ has up to seven bands. `type` is `peak` (default), `low_shelf`, `high_shelf`, `low_pass` or
+`high_pass`; `octaves` is the width of a peak at half its gain (0.1 to 5, default 1); `slope` is 12,
+24, 36 or 48 dB per octave for a pass filter. The compressor needs `threshold_db` and `ratio`; `knee` is
+`hard`, `medium`, `vintage` or `soft`. The EQ comes before the compressor.
 
 ## Automation
 

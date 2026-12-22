@@ -21,12 +21,14 @@ import zlib
 from collections.abc import Iterator
 from typing import Any
 
-from fl_mcp import locks
+from fl_mcp import locks, wine
 
 log = logging.getLogger("fl_mcp")
 
 PROTO = 1
 SCRIPT_VERSION = 11  # FL script revision (file transfer, undo journal, change feed)
+# semantic version of the link: another PROTO breaks it, a later script revision only adds to it
+PROTOCOL_VERSION = f"{PROTO}.{SCRIPT_VERSION}.0"
 REQ_CH, RES_CH = 14, 15
 BEGIN, DATA, SUM_A, SUM_B = 102, 103, 104, 105
 MAX_REQ = 16384
@@ -51,6 +53,20 @@ def _env_float(name: str, default: float) -> float:
 
 class FLError(Exception):
     """Expected failure; the message is meant for the model and the user."""
+
+
+def parse_version(text: str) -> tuple[int, int, int]:
+    m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", text)
+    if m is None:
+        raise ValueError(f"not a version: {text!r}")
+    return int(m[1]), int(m[2]), int(m[3])
+
+
+def compatible(have: str, need: str) -> bool:
+    """Whether what was written for version `need` works with version `have`: the same major
+    version, and nothing `need` relies on is missing."""
+    a, b = parse_version(have), parse_version(need)
+    return a[0] == b[0] and a >= b
 
 
 def dumps(obj: Any) -> bytes:
@@ -112,6 +128,16 @@ def match_port(names: list[str], wanted: str) -> str | None:
     return next((n for n in names if w in n.lower()), None)
 
 
+# the port with which the system itself lets two programs hear each other
+LOOPS = {"darwin": "iac", "linux": "midi through"}
+
+
+def find_port(names: list[str], wanted: str) -> str | None:
+    """The port with the wanted name, else the system's own loop port."""
+    loop = LOOPS.get(sys.platform)
+    return match_port(names, wanted) or (match_port(names, loop) if loop else None)
+
+
 def _disk_script_version() -> int | None:
     try:
         from fl_mcp.install import targets
@@ -123,6 +149,33 @@ def _disk_script_version() -> int | None:
         return int(m.group(1)) if m else None
     except Exception:
         return None
+
+
+def _misfit(info: dict[str, Any]) -> str:
+    """Why the script that answered cannot serve this server, or '' when it can."""
+    proto, ver = info.get("proto"), info.get("ver", 0)
+    try:
+        if compatible(f"{proto}.{ver}.0", PROTOCOL_VERSION):
+            return ""
+    except ValueError:
+        pass  # an answer without the two numbers comes from no script this server knows
+    if isinstance(proto, int) and proto > PROTO:
+        return (
+            f"This FL MCP server is outdated: the script in FL Studio speaks protocol {proto}, "
+            f"the server {PROTO}. Update fl-mcp, or run `fl-mcp install` to put the server's own "
+            "script back, then restart FL Studio."
+        )
+    disk_ver = _disk_script_version()
+    if disk_ver is not None and disk_ver >= SCRIPT_VERSION:
+        return (
+            f"FL MCP script in FL Studio is outdated (v{ver}, need "
+            f"v{SCRIPT_VERSION}); disk already has v{disk_ver} — restart FL "
+            "Studio (or run `fl-mcp install` / close stale hidden FL64.exe)."
+        )
+    return (
+        f"FL MCP script in FL Studio is outdated (v{ver}, need "
+        f"v{SCRIPT_VERSION}): run `fl-mcp install`, then restart FL Studio."
+    )
 
 
 def _fl_window_hint() -> str:
@@ -200,10 +253,7 @@ class Bridge:
             outs, ins = mido.get_output_names(), mido.get_input_names()
         except Exception as exc:
             raise FLError(f"MIDI backend unavailable: {exc}") from exc
-        out_name, in_name = match_port(outs, self.port), match_port(ins, self.port)
-        if sys.platform == "darwin":
-            out_name = out_name or match_port(outs, "iac")
-            in_name = in_name or match_port(ins, "iac")
+        out_name, in_name = find_port(outs, self.port), find_port(ins, self.port)
         try:
             if out_name and in_name:
                 self._out = mido.open_output(out_name)
@@ -272,7 +322,10 @@ class Bridge:
         box, want = info.get("box"), os.environ.get("FL_MCP_BOX", "").strip()
         self.box = None
         self._sum = "c" if info.get("sum") == "c" else "s"
-        if not isinstance(box, str) or want == "0" or not os.path.isdir(box):
+        if not isinstance(box, str) or want == "0":
+            return
+        box = str(wine.from_fl(box))
+        if not os.path.isdir(box):
             return
         box = os.path.abspath(box)
         named = bool(want) and os.path.normcase(os.path.abspath(want)) == os.path.normcase(box)
@@ -326,21 +379,8 @@ class Bridge:
                 if self.info is None and req.get("o") != "ping":
                     self.info = self._roundtrip(dumps({"o": "ping"}), timeout)
                     self._use_box(self.info)
-                    if self.info.get("proto") != PROTO or self.info.get("ver", 0) < SCRIPT_VERSION:
-                        live_ver = self.info.get("ver", 0)
+                    if msg := _misfit(self.info):
                         self.info = None
-                        disk_ver = _disk_script_version()
-                        if disk_ver is not None and disk_ver >= SCRIPT_VERSION:
-                            msg = (
-                                f"FL MCP script in FL Studio is outdated (v{live_ver}, need "
-                                f"v{SCRIPT_VERSION}); disk already has v{disk_ver} — restart FL "
-                                "Studio (or run `fl-mcp install` / close stale hidden FL64.exe)."
-                            )
-                        else:
-                            msg = (
-                                f"FL MCP script in FL Studio is outdated (v{live_ver}, need "
-                                f"v{SCRIPT_VERSION}): run `fl-mcp install`, then restart FL Studio."
-                            )
                         self._log_midi(**base, error=msg)
                         raise FLError(msg)
                 packed = self._pack(req)

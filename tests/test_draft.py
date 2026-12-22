@@ -265,6 +265,21 @@ async def test_a_preview_is_not_an_edit_but_writing_notes_is(wired):
     assert played["previewed"] == 1 and draft.pending() == []
 
 
+async def test_a_preview_that_breaks_off_leaves_no_note_sounding(wired, monkeypatch):
+    f, plain = wired.fake, wired.script.channels.midiNoteOn
+
+    def breaks(ch, note, velocity, *rest):
+        if velocity and note == 67:
+            raise RuntimeError("no more voices")
+        plain(ch, note, velocity, *rest)
+
+    monkeypatch.setattr(wired.script.channels, "midiNoteOn", breaks)
+    notes = [[60, 0, 1], [64, 0, 1], [67, 0, 1], [71, 0, 1]]
+    args = {"notes": notes, "preview": True, "channel": 0}
+    assert "no more voices" in await run("fl_notes", args, expect_error=True)
+    assert f.auditioned == [(0, 60, 100), (0, 64, 100), (0, 60, 0), (0, 64, 0), (0, 67, 0)]
+
+
 async def test_screen_input_is_refused_not_staged(wired):
     draft.set_on(True)
     with pytest.raises(ToolError, match="screen input cannot be staged"):

@@ -204,9 +204,10 @@ def test_the_studio_listens_and_shows_what_it_heard(studio, monkeypatch):
     assert audio["live"] is True and audio["heard_s"] == 2.0 and audio["lufs_i"] < 0
 
     level[0] = 0.0
+    studio.fake.peaks[0] = 0.4  # FL makes sound; the device hears none of it
     quiet = studio.act(action="listen", seconds=99)  # capped at 30 s
     assert quiet["ok"] is False and "nothing reached the output device" in quiet["error"]
-    assert heard[-1][0] == 30.0
+    assert "-8.0 dBFS" in quiet["error"] and heard[-1][0] == 30.0
     assert dashboard.build_state()["studio"]["audio"]["heard_s"] == 2.0  # the last real one
 
     monkeypatch.setattr(listen, "missing", lambda: "listening needs the soundcard package")

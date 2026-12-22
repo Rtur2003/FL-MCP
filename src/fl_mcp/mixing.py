@@ -41,9 +41,10 @@ def meter(
 ) -> dict[int, dict[str, float]]:
     """Play (from `bar` if given), sample peaks of `tracks`, stop again if we started playback.
 
-    Peaks are dBFS. The track meter reads a sustained sound to a tenth of a dB and a short hit
-    (snare, clap, hat) 1 to 3 dB low; the master is read from FL's own linear peak instead
-    where the script reports it."""
+    Peaks are dBFS. The track meter reads a sustained sound to a tenth of a dB. A short hit
+    (snare, clap, hat) it reads within 0.1 dB over several bars of a loop and up to 5 dB low
+    when only one or two hits fall in the window, at any interval; the master is read from FL's
+    own linear peak instead where the script reports it, which is right for a single hit."""
     was_playing = call({"o": "status"})["play"]
     if bar is not None:
         call({"o": "tr", "a": "position", "v": bar})
@@ -88,6 +89,8 @@ def balance(
     **kw: Any,
 ) -> dict[str, Any]:
     """Move faders so each peak lands on its target (dBFS); keep the master under the ceiling."""
+    if not all(map(math.isfinite, targets.values())):
+        raise ValueError("every target needs a level in dBFS, as in '1=-8,2=-9'")
     tracks = sorted({0, *targets})
     moved: dict[int, float] = {}
     skipped: dict[int, str] = {}
@@ -292,6 +295,8 @@ def setup_bus(
 
     if bus_track < 1:
         raise ValueError("bus_track must be >= 1")
+    if not math.isfinite(send_level):
+        raise ValueError("the send level is a number from 0 to 1, as in '1,2->10@0.35'")
     level = max(0.0, min(1.0, float(send_level)))
     ops: list[dict[str, Any]] = []
     if name:

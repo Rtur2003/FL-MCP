@@ -197,9 +197,8 @@ def test_playlist_new_format_keeps_the_unknown_tail():
     p.events[next(i for i, e in enumerate(p.events) if e.id == 233)].data = item(0, 1, 384, 1, tail)
     p.set_playlist([(384, 2, 384, 2)], "append")
     data = next(e.data for e in p.events if e.id == 233)
-    assert (
-        len(data) == 120 and data[60 + 32 : 120] == tail and data[:60] == item(0, 1, 384, 1, tail)
-    )
+    assert len(data) == 120 and data[:60] == item(0, 1, 384, 1, tail)
+    assert data[60 + 36 :] == tail[4:]  # its first four bytes are the clip's number
     assert Flp.parse(p.dumps()).playlist_items()[1]["pattern"] == 2
 
 
@@ -317,6 +316,7 @@ def test_real_projects_round_trip_losslessly():
     for name in ("fl2084.flp", "multi.flp"):
         raw = (Path(FIXTURES) / name).read_bytes()
         assert Flp.parse(raw).dumps() == raw
+        assert Flp.parse(raw).mend() == []
 
 
 @real
@@ -660,3 +660,416 @@ def test_fsc_zip_fl26_88b_and_registry_version_sorting(tmp_path, monkeypatch):
         key=paths.fl_version_sort_key,
         reverse=True,
     ) == ["FL Studio 26", "FL Studio 25", "FL Studio 9"]
+
+
+def _hand_written():
+    """The two faults of the starter templates of earlier versions, which FL opens as silence."""
+    p = Flp.parse(template(sampler=True))
+    first = next(i for i, e in enumerate(p.events) if e.id == flp.NEW_ARR)
+    p.events[first] = Event(flp.NEW_ARR, struct.pack("<H", 1))
+    p.events[first + 1 : first + 1] = [Event(flp.CHAN_NAME, txt("Arrangement"))]
+    second = next(i for i, e in enumerate(p.events) if e.id == flp.NEW_ARR and i > first)
+    p.events[second] = Event(flp.NEW_ARR, struct.pack("<H", 2))
+    for e in p.events:
+        if e.id == flp.CHAN_PARAMS:
+            e.data, e.raw = bytes(158), None
+    return Flp.parse(p.dumps())
+
+
+def test_a_template_fl_would_open_as_silence_is_mended():
+    p = _hand_written()
+    said = " ".join(p.verify()["warnings"])
+    assert "FL opens an empty playlist" in said and "1 Sampler channels have blank" in said
+    done = p.mend()
+    assert len(done) == 2 and p.mend() == []
+    again = Flp.parse(p.dumps())
+    arrs = [i for i, e in enumerate(again.events) if e.id == flp.NEW_ARR]
+    assert [struct.unpack("<H", again.events[i].data)[0] for i in arrs] == [0, 2]
+    assert again.events[arrs[0] + 1].id == flp.ARR_NAME
+    assert [e.data for e in again.events if e.id == flp.CHAN_PARAMS] == [flp.SAMPLER_DEFAULTS]
+    said = " ".join(again.verify()["warnings"])
+    assert "empty playlist" not in said and "blank" not in said
+
+
+def test_a_project_without_those_faults_is_not_touched():
+    raw = template(sampler=True)
+    p = Flp.parse(raw)
+    assert p.mend() == [] and p.dumps() == raw
+    named = _hand_written()  # a file that says which arrangement is open is FL's own business
+    named.events.append(Event(flp.CURRENT_ARR, struct.pack("<H", 1)))
+    assert not any("arrangement" in line for line in named.mend())
+
+
+def test_building_on_a_faulty_template_mends_the_copy_and_says_so(tmp_path):
+    src = tmp_path / "t.flp"
+    raw = _hand_written().dumps()
+    src.write_bytes(raw)
+    plan = compose("house", seed=3, length="sketch", roles=("kick", "bass"))
+    out = build(src, plan, tmp_path / "o.flp")
+    assert len(out["mended"]) == 2 and src.read_bytes() == raw
+    assert Flp.open(tmp_path / "o.flp").mend() == []
+    src.write_bytes(template(sampler=True))
+    assert "mended" not in build(src, plan, tmp_path / "o.flp")
+
+
+def test_clips_on_a_muted_playlist_track_are_reported():
+    p = Flp.parse(template(clips=2))
+    at = next(i for i, e in enumerate(p.events) if e.id == flp.PLAYLIST) + 1
+    tracks = [struct.pack("<I", n) + bytes(8) + bytes([n != 1]) + bytes(53) for n in (1, 2)]
+    p.events[at:at] = [Event(flp.TRACK_DATA, data) for data in tracks]
+    assert p.muted_tracks() == {1}
+    assert any("muted playlist tracks stay silent: 1" in w for w in p.verify()["warnings"])
+    p.events[at].data, p.events[at].raw = tracks[1], None
+    assert not any("muted" in w for w in p.verify()["warnings"])
+
+
+def test_stereo_separation_is_written_the_way_fl_counts_it():
+    """Rendered by FL Studio 25.2.5: 64 is mono, -64 doubles the side, -512 makes it 9 times."""
+    raws = [flp.stereo_raw(v) for v in (-1, -0.5, 0, 0.08, 0.5, 1, 3, -3)]
+    assert raws == [64, 32, 0, -5, -32, -64, -64, 64]
+    p = Flp.parse(template())
+    p.set_mixer_stereo(1, 0.5)
+    p.set_insert(3, stereo=-1.0)
+    records = {k: v for _, k, v in struct.iter_unpack("<IIi", p.first(flp.INIT_EVENTS).data)}
+    assert records == {0x70401FC2: -32, 0x70C01FC2: 64}
+    assert flp.automation_target("insert:1:stereo")[1](1.0) == -64
+
+
+def _clips(p, kind="<IHHIHH"):
+    data = p._playlist_event(0).data
+    size = p._record_size(data)
+    return [data[k : k + size] for k in range(0, len(data), size)]
+
+
+def test_audio_clips_are_placed_cut_and_audible():
+    p = Flp.parse(template(version="25.2.5.5319", wide=True, sampler=True))
+    p.events[next(i for i, e in enumerate(p.events) if e.id == flp.PLAYLIST)].data = b""
+    p.set_tempo(90)
+    iid = p.add_audio_clip("C:/s/Vocal take.wav", 144, 216, 2, insert=4, gain_db=-6, offset_s=1.0)
+    again = Flp.parse(p.dumps())
+    made = next(c for c in again.channels() if c.iid == iid)
+    assert (made.name, made.kind) == ("Vocal take", "audio") and again.song_mode is True
+    assert again.playlist_items()[-1] == {
+        "position": 144, "channel": iid, "kind": "channel", "length": 216, "track": 2,
+    }  # fmt: skip
+    [rec] = _clips(again)
+    assert len(rec) == 80 and struct.unpack_from("<ff", rec, 24) == (1000.0, 2500.0)
+    assert struct.unpack_from("<f", rec, flp.CLIP_GAIN_AT)[0] == pytest.approx(0.501, abs=1e-3)
+    assert again.silence_causes() == []
+    s, e = again._channel_spans()[iid]
+    params = next(x.data for x in again.events[s:e] if x.id == flp.CHAN_PARAMS)
+    assert params == flp.AUDIO_CLIP_DEFAULTS
+
+    dead = bytearray(rec)
+    struct.pack_into("<f", dead, flp.CLIP_GAIN_AT, 0.0)
+    ev = again._playlist_event(0)
+    ev.data, ev.raw = bytes(dead), None
+    assert again.silence_causes() == ["1 audio clips have a gain of 0 and play silence"]
+
+
+def test_audio_clips_say_what_they_cannot_do():
+    p = Flp.parse(template(sampler=True))
+    before = p.dumps()
+    with pytest.raises(FlpError, match="FL Studio 21 or newer"):
+        p.add_audio_clip("a.wav", 0, 96, 1, gain_db=-3)
+    for bad in ((-1, 96, 1), (0, 0, 1), (0, 96, 0), (0, 96, 501)):
+        with pytest.raises(FlpError):
+            p.add_audio_clip("a.wav", *bad)
+    assert p.dumps() == before
+    assert p.add_audio_clip("a.wav", 0, 96, 1) == 4 and len(_clips(p)[0]) == 32
+    with pytest.raises(FlpError, match="needs one Sampler channel"):
+        Flp.parse(template()).add_audio_clip("a.wav", 0, 96, 1)
+
+
+def test_new_pattern_clips_do_not_inherit_from_the_first_clip():
+    """In 33 of 50 real projects the first record is an audio or automation clip, often cut."""
+    p = Flp.parse(template(version="25.2.5.5319", wide=True, sampler=True))
+    cut = p._playlist_event(0)
+    cut.data, cut.raw = flp._clip_record(80, 0, 3, 96, 1, 7, 0.25, (500.0, 900.0)), None
+    p.set_playlist([(0, 1, 384, 2), (384, 1, 384, 2)], mode="merge")
+    old, *new = _clips(p)
+    assert struct.unpack_from("<ff", old, 24) == (500.0, 900.0)
+    assert [r[24:32] for r in new] == [b"\xff" * 8] * 2
+    assert [struct.unpack_from("<I16xf", r, 32) for r in new] == [(8, 1.0), (9, 1.0)]
+
+
+def test_a_score_takes_audio_files_beside_or_instead_of_notes(tmp_path):
+    import wave
+
+    with wave.open(str(tmp_path / "take.wav"), "wb") as fh:
+        fh.setnchannels(1)
+        fh.setsampwidth(2)
+        fh.setframerate(8000)
+        fh.writeframes(bytes(2 * 8000 * 3))
+    src = tmp_path / "t.flp"
+    src.write_bytes(template(sampler=True))
+    take = str(tmp_path / "take.wav")
+    score = {
+        "tempo": 120,
+        "time_unit": "beats",
+        "audio": [
+            {"wav": take, "start": 4, "insert": 2},
+            {"wav": take, "start": 12, "length": 2, "insert": 2, "name": "Tail"},
+            {"wav": take, "start": 0, "length": 4, "insert": 3, "offset_s": 0.5},
+        ],
+    }
+    out = flp.build_from_score(src, score, tmp_path / "o.flp")
+    ticks = [c["ticks"] for c in out["audio"]]
+    assert ticks == [[384, 960], [1152, 1344], [0, 384]] and out["end_ticks"] == 1344
+    assert [c["track"] for c in out["audio"]] == [2, 2, 3]
+    made = Flp.open(tmp_path / "o.flp")
+    assert len(made.playlist_items()) == 3 and made.verify()["end_marker_ticks"] == 1344
+    (tmp_path / "odd.wav").write_bytes(b"not a wave file")
+    for spec, says in (
+        ({"wav": str(tmp_path / "none.wav"), "length": 4}, "no audio file at"),
+        ({"wav": str(tmp_path / "odd.wav")}, "pass length"),
+        ({"wav": take, "offset_s": 3.0}, r"offset_s 3 is past the end .*3\.00 s"),
+        ({"wav": take, "offset_s": 5.0, "length": 4}, "past the end"),
+    ):
+        with pytest.raises(FlpError, match=says):
+            flp.build_from_score(src, {"audio": [spec]}, tmp_path / "o.flp")
+    with pytest.raises(FlpError, match="one file in 'audio'"):
+        flp.build_from_score(src, {}, tmp_path / "o.flp")
+
+
+def test_sample_paths_are_written_in_full(tmp_path, monkeypatch):
+    """FL looks for a relative path elsewhere, and the audit skips it."""
+    import wave
+
+    with wave.open(str(tmp_path / "take.wav"), "wb") as fh:
+        fh.setparams((1, 2, 8000, 8000, "NONE", ""))
+        fh.writeframes(bytes(2 * 8000))
+    src = tmp_path / "t.flp"
+    src.write_bytes(template(sampler=True))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    factory = "%FLStudioFactoryData%/Data/Patches/Packs/Kick.wav"
+    score = {
+        "channels": [
+            {"id": "a", "kind": "wav", "wav": "take.wav", "events": [[0, 1, 60]]},
+            {"id": "b", "kind": "wav", "wav": factory, "events": [[0, 1, 60]]},
+        ],
+        "audio": [{"wav": "take.wav"}, {"wav": "~/take.wav", "length": 1}],
+    }
+    flp.build_from_score(src, score, tmp_path / "o.flp")
+    events = Flp.open(tmp_path / "o.flp").events
+    made = [flp._text(e.data) for e in events if e.id == flp.SAMPLE_PATH][-4:]
+    full = str(tmp_path / "take.wav")
+    assert made == [full, factory, full, full]
+
+
+def test_an_audio_clip_leaves_the_sound_of_its_seed_channel_behind():
+    p = Flp.parse(template(version="25.2.5.5319", wide=True, sampler=True))
+    seed = next(c.iid for c in p.channels() if c.kind == "sampler")
+    s, e = p._channel_spans()[seed]
+    block = [x for x in p.events[s:e] if x.id not in flp._NEW_CHANNEL]
+    odd = [
+        Event(eid, bytes([7]) * len(data))
+        for eid, values in flp._NEW_CHANNEL.items()
+        for data in values
+    ]
+    p.events[s:e] = [*block, *odd, Event(209, b"another size")]
+    p.set_channel_enabled(seed, False)
+    p = Flp.parse(p.dumps())
+    plain = p.add_audio_clip("a.wav", 0, 96, 1)
+    loud = p.add_audio_clip("a.wav", 96, 96, 1, volume=1.0, pan=-1.0)
+
+    def values(iid):
+        s, e = p._channel_spans()[iid]
+        return [(x.id, x.data) for x in p.events[s:e] if x.id in flp._NEW_CHANNEL]
+
+    fresh = [(eid, data) for eid, row in flp._NEW_CHANNEL.items() for data in row]
+    assert values(plain) == [*fresh, (209, b"another size")]
+    assert dict(values(loud))[flp.CHAN_LEVELS][:8] == struct.pack("<II", 0, 12800)
+    assert dict(values(seed))[flp.CHAN_ENABLED] == b"\x00"
+
+
+def test_a_muted_clip_is_named_and_does_not_mute_new_ones():
+    """Rendered in FL 25.2.5: of ten flag values, those with 0x2000 were silent."""
+    p = Flp.parse(template(version="25.2.5.5319", wide=True, sampler=True))
+    ev = p._playlist_event(0)
+    first = bytearray(ev.data)
+    for flags, muted in ((0x3040, True), (0x2040, True), (0x8040, False), (0x40, False)):
+        struct.pack_into("<H", first, flp.CLIP_FLAGS_AT, flags)
+        ev.data, ev.raw = bytes(first), None
+        causes = ["1 playlist clips are muted and stay silent"] if muted else []
+        assert p.silence_causes() == causes
+    struct.pack_into("<H", first, flp.CLIP_FLAGS_AT, 0x3040)
+    ev.data, ev.raw = bytes(first), None
+    p.set_playlist([(0, 1, 384, 2), (384, 1, 384, 2)], mode="replace")
+    assert [r[18:20] for r in _clips(p)] == [b"\x40\x00"] * 2 and p.silence_causes() == []
+
+
+def test_every_clip_has_its_own_number():
+    """FL gives each clip its own: so in 63 of 80 projects, the others were written by FL-MCP."""
+    p = Flp.parse(template(version="25.2.5.5319", wide=True, sampler=True))
+    p.set_playlist([(0, 1, 384, 2), (384, 1, 384, 2)])
+    p.add_audio_clip("a.wav", 0, 96, 3)
+    p.set_playlist([(0, 1, 384, 4)], mode="merge")
+    numbers = [struct.unpack_from("<I", r, 32)[0] for r in _clips(p)]
+    assert len(numbers) == 5 and len(set(numbers)) == 5
+
+
+@pytest.mark.parametrize(
+    ("values", "message"),
+    [
+        ({"gain_db": float("nan")}, "gain of an audio clip must be a number"),
+        ({"offset_s": float("nan")}, "offset_s >= 0"),
+        ({"offset_s": float("inf")}, "offset_s >= 0"),
+        ({"seconds": -2}, "must be above 0"),
+        ({"seconds": 0}, "must be above 0"),
+        ({"seconds": float("nan")}, "must be above 0"),
+    ],
+)
+def test_an_audio_clip_refuses_what_is_no_length_or_gain(values, message):
+    p = Flp.parse(template(version="25.2.5.5319", wide=True, sampler=True))
+    before = p.dumps()
+    with pytest.raises(FlpError, match=message):
+        p.add_audio_clip("a.wav", 0, 96, 1, **values)
+    assert p.dumps() == before
+
+
+def test_audio_clips_follow_a_tempo_change(tmp_path):
+    """FL cuts an audio clip by its span in milliseconds, whatever the tempo does."""
+    import wave
+
+    take = str(tmp_path / "take.wav")
+    with wave.open(take, "wb") as fh:
+        fh.setparams((1, 2, 8000, 8000 * 3, "NONE", ""))
+        fh.writeframes(bytes(2 * 8000 * 3))
+    src = tmp_path / "t.flp"
+    src.write_bytes(template(version="25.2.5.5319", wide=True, sampler=True))
+    audio = [{"wav": take, "start": 2}, {"wav": take, "start": 2, "length": 4}]
+    steps = [[0, 120], [4, 60]]
+    ways = (
+        {"tempo_map": steps},
+        {"automation": [{"target": "tempo", "points": steps, "curve": "hold"}]},
+    )
+    for way in ways:
+        score = {"tempo": 120, "time_unit": "beats", "audio": audio, **way}
+        out = flp.build_from_score(src, score, tmp_path / "o.flp")
+        # beats 2 to 4 last one second, each beat after that lasts another
+        assert [c["ticks"] for c in out["audio"]] == [[192, 576], [192, 576]]
+        spans = [struct.unpack_from("<ff", r, 24) for r in _clips(Flp.open(tmp_path / "o.flp"))]
+        assert spans.count((0.0, 3000.0)) == 2
+
+
+def _insert_events(p, insert):
+    at = [i for i, e in enumerate(p.events) if e.id == flp.INSERT_FLAGS]
+    end = next(i for i in range(at[insert], len(p.events)) if p.events[i].id == flp.INSERT_OUTPUT)
+    return p.events[at[insert] : end]
+
+
+def test_an_eq_and_a_compressor_say_what_was_measured_in_fl():
+    """Rendered in FL 25: gains, corners and slopes within 0.1 dB, reduction within 0.1 dB."""
+    state = flp.eq2_state(
+        [
+            {"hz": 80, "type": "high_pass", "slope": 24},
+            {"hz": 632.46, "db": -4.5, "octaves": 2},
+            {"hz": 9000, "db": 3, "type": "high_shelf"},
+        ]
+    )
+    v = struct.unpack("<88i", state[:352])
+    assert len(state) == 354 and v[0] == 8 and v[1:37] == v[37:73]
+    assert v[1:4] == (0, -450, 300) and v[4:8] == (0, 0, 0, 0)
+    assert v[8] == 13152 and v[9] == 32768  # 632 Hz is the middle of 20 Hz to 20 kHz
+    assert v[16] == 25412  # two octaves: what FL gives a new band
+    assert v[22:25] == (3, 6, 7) and v[29:32] == (-1, 0, 0)
+    comp = flp.compressor_state(threshold_db=-20, ratio=4, attack_ms=1, release_ms=50, knee="hard")
+    assert struct.unpack("<9i", comp) == (3, -200, 40, 0, 10, 50, 0, 1, 0)
+
+    for bands, message in (
+        ([], "1 to 7 bands"),
+        ([{"hz": 100}] * 8, "1 to 7 bands"),
+        ([{"freq": 100, "db": 3}], "needs 'hz' and takes only db, hz, octaves, slope, type"),
+        ([{"hz": 100, "type": "bell"}], "must be one of low_pass, high_pass"),
+        ([{"hz": 5, "db": 3}], "EQ hz must be a number from 20 to 20000"),
+        ([{"hz": 100}], r"EQ band 1 \(peak\) needs 'db'"),
+        ([{"hz": 100, "db": "loud"}], "EQ db must be a number"),
+        ([{"hz": 100, "type": "low_pass", "slope": 18}], "slope must be 12, 24, 36 or 48"),
+        ([{"hz": 100, "type": "low_pass", "db": 3}], "has no db"),
+    ):
+        with pytest.raises(FlpError, match=message):
+            flp.eq2_state(bands)
+    with pytest.raises(FlpError, match="ratio must be a number from 1 to 30"):
+        flp.compressor_state(threshold_db=-20, ratio=0.5)
+
+
+def test_an_effect_takes_the_first_free_slot_and_is_changed_after_that():
+    p = Flp.parse(template(version="25.2.5.5319", inserts=3))
+    before = [e.encode() for e in _insert_events(p, 1)]
+    assert p.set_insert_eq(2, [{"hz": 100, "db": 1}]) == 0
+    assert p.set_insert_compressor(2, threshold_db=-10, ratio=2) == 1
+    assert p.set_insert_eq(2, [{"hz": 100, "db": 2}]) == 0
+    p = Flp.parse(p.dumps())
+    assert [e.encode() for e in _insert_events(p, 1)] == before
+    own = _insert_events(p, 2)
+    assert [e.id for e in own[1:16]] == [*(201, 212, 155, 128, 41, 213, 98) * 2, 98]
+    assert struct.unpack_from("<3I", own[9].data) == (2, 1, 2)  # insert, slot, effect
+    assert struct.unpack_from("<2i", own[6].data) == (8, 200)
+    for n in range(8):
+        p.set_insert_effect(2, f"Effect {n}", b"")
+    with pytest.raises(FlpError, match="no free effect slot"):
+        p.set_insert_effect(2, "One more", b"")
+    with pytest.raises(FlpError, match="insert 3 is not in the project"):
+        p.set_insert_eq(3, [{"hz": 100, "db": 1}])
+
+
+def test_a_send_opens_its_route():
+    """A level without the route is silence in FL; 1 plays the target at 0 dB (+6.0 dB in all)."""
+    p = Flp.parse(template(inserts=6))
+    p.set_insert(1, sends={5: 0.5})
+    p.set_mixer_send(1, 3, 1.0)
+    p.events.remove(next(e for e in _insert_events(p, 2) if e.id == flp.INSERT_ROUTES))
+    p.set_mixer_send(2, 4, 1.0)
+    routes = [
+        next((e.data for e in _insert_events(p, n) if e.id == flp.INSERT_ROUTES), None)
+        for n in range(4)
+    ]
+    assert routes == [None, b"\x01\0\0\x01\0\x01", b"\x01\0\0\0\x01", b"\x01"]
+    for source, target in ((0, 2), (2, 2), (2, 6)):
+        with pytest.raises(FlpError, match="cannot send mixer insert"):
+            p.set_mixer_send(source, target, 1.0)
+
+
+def test_a_score_sets_up_eq_compressor_send_and_reverb(tmp_path):
+    src = tmp_path / "t.flp"
+    src.write_bytes(template(version="25.2.5.5319", sampler=True, inserts=6))
+    comp = {"threshold_db": -18, "ratio": 3}
+    score = {
+        "channels": [
+            {"id": "a", "kind": "wav", "wav": "a.wav", "insert": 1, "events": [[0, 1, 60]]}
+        ],
+        "inserts": {"1": {"eq": [{"hz": 300, "db": -3}], "comp": comp, "sends": {"5": 0.6}}},
+        "hall": {
+            "insert": 5,
+            "decay_s": 2.4,
+            "lowcut_hz": 180,
+            "predelay_ms": 25,
+            "damping_hz": 6000,
+        },
+    }
+    flp.build_from_score(src, score, tmp_path / "o.flp")
+    made = Flp.open(tmp_path / "o.flp")
+    names = [flp._text(e.data) for e in _insert_events(made, 1) if e.id == flp.PLUGIN_NAME]
+    assert names == [flp.EQ2_NAME, flp.COMP_NAME]
+    hall = next(e.data for e in _insert_events(made, 5) if e.id == flp.PLUGIN_PARAMS)
+    v = struct.unpack("<16i", hall[:64])
+    assert (v[1], v[3], v[6], v[7], v[11], v[13]) == (180, 10, 24, 60, 0, 147)
+
+    del score["hall"]["insert"]
+    with pytest.raises(FlpError, match="no Fruity Reeverb 2 for 'hall': add 'insert'"):
+        flp.build_from_score(src, score, tmp_path / "o.flp")
+    score["inserts"]["1"]["comp"] = {"thresh": -18}
+    with pytest.raises(FlpError, match="comp of insert 1 needs threshold_db and ratio"):
+        flp.build_from_score(src, score, tmp_path / "o.flp")
+
+
+def test_a_channel_can_be_switched_off(tmp_path):
+    p = Flp.parse(template(sampler=True))
+    p.set_channel_enabled(3, False)
+    s, e = Flp.parse(p.dumps())._channel_spans()[3]
+    assert [x.data for x in p.events[s:e] if x.id == flp.CHAN_ENABLED] == [b"\x00"]
+    with pytest.raises(FlpError, match="not found"):
+        p.set_channel_enabled(99, True)

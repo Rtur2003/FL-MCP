@@ -603,17 +603,6 @@ def pick_kit(
     return kit
 
 
-def list_plugins(query: str | None = None, kind: str | None = None, limit: int = 40) -> list[dict]:
-    index = load()
-    q = (query or "").lower()
-    rows = [
-        p
-        for p in index["plugins"]
-        if (not q or q in p["name"].lower()) and (not kind or p["kind"] == kind)
-    ]
-    return rows[:limit]
-
-
 def list_presets(query: str | None = None, kind: str | None = None, limit: int = 40) -> list[dict]:
     """List indexed `.fst` presets (scanning plugin folders on demand if index lacks them)."""
     try:

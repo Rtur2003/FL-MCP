@@ -191,6 +191,18 @@ def test_macos_falls_back_to_the_iac_bus(mido, monkeypatch):
     assert mido.opened == [("out", "IAC Driver Bus 1", False), ("in", "IAC Driver Bus 1", False)]
 
 
+def test_linux_uses_alsas_midi_through_unless_a_port_has_the_name(mido, monkeypatch):
+    loop = "Midi Through:Midi Through Port-0 14:0"
+    mido.outs, mido.ins = [loop], [loop]
+    monkeypatch.setattr(sys, "platform", "linux")
+    Bridge(port="FL MCP")._open()
+    assert mido.opened == [("out", loop, False), ("in", loop, False)]
+    mido.opened.clear()
+    mido.outs, mido.ins = [loop, "FL MCP:FL MCP 128:0"], [loop, "FL MCP:FL MCP 128:0"]
+    Bridge(port="FL MCP")._open()
+    assert mido.opened[0] == ("out", "FL MCP:FL MCP 128:0", False)
+
+
 def test_open_failure_cleans_up_and_explains(mido):
     mido.fail_input = True
     bridge = Bridge(port="FL MCP")

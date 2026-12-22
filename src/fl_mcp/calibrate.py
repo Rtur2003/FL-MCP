@@ -49,6 +49,7 @@ def build_calibration_flp(
     if not channel_specs:
         raise FlpError("calibration needs at least one channel spec")
     proj = Flp.open(template)
+    proj.mend()
     proj.set_tempo(bpm)
     ppq = proj.ppq
     ticks_per_sec = ppq * (bpm / 60.0)

@@ -251,6 +251,10 @@ def test_config_prints_ready_text_for_every_client(capsys):
 
 
 def test_desktop_control_is_switched_with_one_command(monkeypatch, tmp_path, capsys):
+    from fl_mcp import desk
+    from tests.fakedesk import FakeDesk
+
+    monkeypatch.setattr(desk, "make_backend", FakeDesk)  # the real one joins the user's desktop
     monkeypatch.setenv("FL_MCP_DIR", str(tmp_path))
     monkeypatch.delenv("FL_MCP_DESKTOP", raising=False)
     with pytest.raises(SystemExit) as info:
@@ -266,10 +270,10 @@ def test_desktop_test_explains_an_unsupported_system(monkeypatch, tmp_path, caps
     from fl_mcp import desk
 
     monkeypatch.setenv("FL_MCP_DIR", str(tmp_path))
-    monkeypatch.setattr(desk.sys, "platform", "linux")
+    monkeypatch.setattr(desk.sys, "platform", "freebsd14")
     with pytest.raises(SystemExit) as info:
         cli.main(["desktop", "test"])
-    assert info.value.code == 1 and "Windows and macOS" in capsys.readouterr().err
+    assert info.value.code == 1 and "Windows, macOS and Linux" in capsys.readouterr().err
 
 
 def test_desktop_test_takes_a_screenshot_when_fl_is_there(monkeypatch, tmp_path, capsys):

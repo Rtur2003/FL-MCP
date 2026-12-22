@@ -318,7 +318,7 @@ def run_render(tmp_path, flp, fmt="wav", writes=None, timeout=60, proc=None, **k
 
     def popen(cmd):
         calls.append(cmd)
-        return proc or FakeProc()
+        return proc.pop(0) if isinstance(proc, list) else proc or FakeProc()
 
     def sleep(s):
         clock.sleep(s)
@@ -407,6 +407,73 @@ def test_render_failures_say_what_happened(tmp_path):
         render.render(tmp_path / "nope.flp", "wav", 5, Path("FL64.exe"))
     with pytest.raises(ValueError, match="format must be one of"):
         render.render(flp, "aac", 5, Path("FL64.exe"))
+
+
+def test_a_crash_at_the_start_is_tried_again(tmp_path):
+    """Several copies of FL that start together: one can die within a second, code 0x0EEDFADE."""
+    flp = tmp_path / "song.flp"
+    flp.write_bytes(b"FLhd")
+
+    def fl_writes(cmd, clock):  # the copy that dies leaves the start of a file behind
+        out = Path(cmd.split('/O"')[1].rstrip('"'))
+        (out / "song.wav").write_bytes(b"x" * (76 if clock.t < 2 else 3000))
+        os.utime(out / "song.wav", (1001, 1001))
+
+    crash = FakeProc(render._FL_CRASHED)
+    out, calls = run_render(tmp_path, flp, writes=fl_writes, proc=[crash, FakeProc(0)])
+    assert out["starts"] == 2 and len(calls) == 2 and calls[0] == calls[1]
+    assert Path(out["audio"]).stat().st_size == 3000
+    with pytest.raises(ValueError, match="crashed on all 3 starts"):
+        run_render(tmp_path, flp, proc=crash)
+
+
+def test_stems_of_a_start_that_crashed_are_not_taken_for_the_render(tmp_path):
+    flp = tmp_path / "song.flp"
+    flp.write_bytes(b"FLhd")
+
+    def fl_writes(cmd, clock):  # the second start takes 40 s to its first file
+        out = Path(cmd.split('/O"')[1].rstrip('"'))
+        names = ("Kick", "Master") if clock.t < 2 else ("Master",) if clock.t > 40 else ()
+        for name in names:
+            (out / f"song_{name}.wav").write_bytes(b"x" * (76 if clock.t < 2 else 3000))
+            os.utime(out / f"song_{name}.wav", (1001, 1001))
+
+    running = FakeProc(None)
+    crash = FakeProc(render._FL_CRASHED)
+    out, _ = run_render(
+        tmp_path, flp, writes=fl_writes, proc=[crash, running], timeout=200, split_mixer=True
+    )
+    assert out["starts"] == 2 and Path(out["audio"]).name == "song_Master.wav"
+    assert Path(out["audio"]).stat().st_size == 3000
+    assert [Path(s).name for s in out["stems"]] == ["song_Master.wav"]
+
+
+def test_a_file_is_whole_when_fl_has_exited_not_when_it_pauses(tmp_path):
+    """FL writes the 76-byte head of a WAV first, and can think for a while before the rest."""
+    flp = tmp_path / "song.flp"
+    flp.write_bytes(b"FLhd")
+    proc = FakeProc()
+
+    def fl_writes(cmd, clock, whole=20, exits=True):
+        out = Path(cmd.split('/O"')[1].rstrip('"'))
+        (out / "song.wav").write_bytes(b"x" * (76 if clock.t < whole else 3000))
+        os.utime(out / "song.wav", (1001, 1001))
+        proc.code = 0 if exits and clock.t >= whole + 2 else None
+
+    out, _ = run_render(tmp_path, flp, writes=fl_writes, proc=proc)
+    assert Path(out["audio"]).stat().st_size == 3000 and out["seconds"] == 22
+
+    out, _ = run_render(  # a copy that stays open is given half a minute
+        tmp_path, flp, writes=lambda cmd, clock: fl_writes(cmd, clock, 20, False), proc=proc
+    )
+    assert Path(out["audio"]).stat().st_size == 3000 and out["seconds"] == 50
+
+    def nothing(cmd, clock):
+        (Path(cmd.split('/O"')[1].rstrip('"')) / "song.wav").write_bytes(b"")
+        os.utime(Path(cmd.split('/O"')[1].rstrip('"')) / "song.wav", (1001, 1001))
+
+    with pytest.raises(ValueError, match="left an empty file"):
+        run_render(tmp_path, flp, writes=nothing, proc=FakeProc(0))
 
 
 def test_without_fl_the_reason_is_given(tmp_path, monkeypatch):
@@ -532,6 +599,114 @@ def test_hidden_popen_creates_isolated_desktop_and_cleans_handles(monkeypatch):
         render._CREATE_NO_WINDOW | render._BELOW_NORMAL_PRIORITY_CLASS
     )
     assert popen_args["startupinfo"].wShowWindow == render._SW_HIDE
+
+
+def desktop_render(tmp_path, monkeypatch, looks, writes_at=None, timeout=60):
+    """Render on a fake private desktop; `looks` gives the windows FL shows at each second."""
+    flp = tmp_path / "song.flp"
+    flp.write_bytes(b"FLhd")
+    clock, sent, made = Clock(), [], []
+    proc = render._DesktopProcess(1, 2, 3, "FLMCP_Render_test")
+    monkeypatch.setattr(proc, "poll", lambda: None)
+    monkeypatch.setattr(proc, "terminate", lambda: sent.append("terminated"))
+    monkeypatch.setattr(proc, "close", lambda **kw: None)
+    monkeypatch.setattr(proc, "windows", lambda: looks(clock.t))
+
+    class User32:
+        def PostMessageW(self, hwnd, message, w, p):  # noqa: N802
+            sent.append((hwnd.value, message))
+
+    fake = type("Windll", (), {"user32": User32()})()
+    monkeypatch.setattr(render.ctypes, "windll", fake, raising=False)
+
+    def sleep(s):
+        clock.sleep(s)
+        if writes_at is not None and clock.t >= writes_at:
+            out = made[0] / "song.wav"
+            out.write_bytes(b"x" * 100)
+            os.utime(out, (1001, 1001))
+
+    def popen(cmd):
+        made.append(Path(cmd.split('/O"')[1].rstrip('"')))
+        return proc
+
+    args = (flp, "wav", timeout, Path("C:/FL/FL64.exe"), popen, sleep, clock.now, lambda: 1000.0)
+    return lambda: render.render(*args, workdir=tmp_path / "work"), sent
+
+
+MAIN_OPEN = (10, "TFruityLoopsMainForm", "FL Studio 2025", True)
+MAIN_BLOCKED = (10, "TFruityLoopsMainForm", "FL Studio 2025", False)
+
+
+def test_a_dialog_nobody_can_see_is_closed_and_reported(tmp_path, monkeypatch):
+    def looks(t):
+        if t < 3:
+            return [(20, "TMsgForm", "Invalid project data folder", True), MAIN_BLOCKED]
+        if t < 5:
+            return [(21, "TMsgForm", "Warning", True), MAIN_BLOCKED]
+        return [(30, "#32770", "A plugin's own window", True), MAIN_OPEN]
+
+    run, sent = desktop_render(tmp_path, monkeypatch, looks, writes_at=6)
+    out = run()
+    assert out["dialogs"] == ["Invalid project data folder", "Warning"]
+    assert sent.pop() == "terminated"  # this copy never exits by itself
+    assert {hwnd for hwnd, _ in sent} == {20, 21}  # the plugin's window was left alone
+    assert {message for _, message in sent} == {0x0010}
+
+
+def test_a_dialog_that_stays_ends_the_wait_with_its_name(tmp_path, monkeypatch):
+    stuck = [(20, "TMsgForm", "Trial version", True), MAIN_BLOCKED]
+    run, sent = desktop_render(tmp_path, monkeypatch, lambda t: stuck, timeout=900)
+    with pytest.raises(ValueError, match="does not close: 'Trial version'"):
+        run()
+    assert sent[-1] == "terminated" and len(sent) == render._DIALOG_TRIES + 1
+
+
+def test_many_different_dialogs_with_one_title_are_not_a_stuck_one(tmp_path, monkeypatch):
+    def looks(t):
+        return [(100 + int(t), "TMsgForm", "Warning", True), MAIN_BLOCKED] if t <= 20 else []
+
+    run, _ = desktop_render(tmp_path, monkeypatch, looks, writes_at=22)
+    assert run()["dialogs"] == ["Warning"] * 20
+
+
+def test_a_timeout_says_which_dialogs_were_seen(tmp_path, monkeypatch):
+    run, _ = desktop_render(
+        tmp_path,
+        monkeypatch,
+        lambda t: [(20, "TMsgForm", "Warning", True)] if t < 3 else [MAIN_OPEN],
+        timeout=10,
+    )
+    with pytest.raises(ValueError, match="within 10 s. FL Studio showed: Warning."):
+        run()
+
+
+def test_a_render_is_checked_for_silence_gaps_clipping_and_mono(tmp_path):
+    def look(x, name):
+        out = render._examine(wav(tmp_path, x, name))
+        return out, " ".join(out.get("warnings", []))
+
+    lead = np.zeros(FS // 2, dtype="float32")
+    good, said = look(stereo_of(np.concatenate([lead, sine(-12, 2.0)])), "good.wav")
+    assert said == "" and good["start_offset_s"] == pytest.approx(0.5, abs=0.01)
+    assert good["peak_db"] == pytest.approx(-12, abs=0.1)
+
+    silent, said = look(np.zeros((FS, 2), "float32"), "silent.wav")
+    assert "the render is silent" in said and silent["start_offset_s"] == 1.0
+
+    tone = sine(-12, 1.0)
+    hole = np.concatenate([tone, np.zeros(FS * 44, "float32"), tone])
+    assert "silent inside the song at 1-45 s" in look(stereo_of(hole), "hole.wav")[1]
+    for silence, heard in ((5, "silent inside the song at 1-6 s"), (3, "")):
+        cut = np.concatenate([tone, np.zeros(FS * silence, "float32"), tone])
+        assert look(stereo_of(cut), "cut.wav")[1] == heard
+
+    assert "cancel in mono (correlation -1.00)" in look(np.stack([tone, -tone], 1), "anti.wav")[1]
+    assert "clips" in look(stereo_of(np.clip(tone * 8, -1, 1)), "hot.wav")[1]
+    assert look(np.stack([tone, tone * 0], 1), "left.wav")[1] == ""  # one side only is no fault
+
+    (tmp_path / "broken.wav").write_bytes(b"xxxx")
+    assert render._examine(tmp_path / "broken.wav") == {}
 
 
 def test_transcribe_masking_active_rms_and_cli_mid_zip(tmp_path):
