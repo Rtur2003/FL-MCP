@@ -143,7 +143,7 @@ FL's API cannot write notes directly. `fl_notes` and `fl_produce action=queue` w
 ## Desktop control (opt-in)
 
 ```bash
-fl-mcp desktop polite     # default for `on` (`stealth`, `polite`, or `foreground`; restart AI client; `off` undoes it, `test` captures FL)
+fl-mcp desktop on         # same as `polite`; or name `stealth`, `polite` or `foreground`. `off` undoes it, `test` captures FL. Restart the AI client
 ```
 
 `fl_desk` gives the model eyes and hands for what no API covers without interrupting your workflow: `stealth` strictly uses background `PrintWindow` capture and `PostMessage` keystrokes (never steals focus or moves the cursor); `polite` (default) tries background paths first, waits until you are idle before temporary focus if needed, and restores your previous window afterwards; `foreground` switches directly to FL. Input goes to FL windows only, dangerous keys (`alt+f4`, `ctrl+alt+del`, `cmd+q`) are blocked, and moving the mouse to `(0, 0)` triggers an immediate failsafe. Windows uses user32/GDI/dwmapi; macOS uses System Events, CoreGraphics idle detection, and `screencapture` (`cliclick` adds double-click, right-click and drag).
@@ -229,6 +229,7 @@ This repository builds an **unmetered** server: nothing needs a licence. A comme
 | `FL_MCP_TEMPLATES` | unset | extra `.flp` template folders for `template="auto"` (path-separated) |
 | `FL_MCP_PROFILE` | `full` | tool profile (`full`, `compact`, `produce`, `mix`, `read-only`) or `--profile` |
 | `FL_MCP_LISTEN_DEVICE` | system default output | the output device `fl_mix action=listen` records (needed on macOS: a virtual device such as BlackHole) |
+| `FL_MCP_ALLOWED_HOSTS` | unset | names under which a service started with `--host 0.0.0.0` may be reached, besides its IP address and this computer's name (comma-separated) |
 | `FL_MCP_READONLY` | unset | `1` blocks all mutating bridge/project/note operations safely, for the tools and for the Studio window's buttons |
 | `FL_MCP_SERVICE` | unset | licence service address (https); unset means unmetered |
 | `FL_MCP_LICENSE` | unset | licence key to sign in with automatically (set by the desktop extension and the plugin) |

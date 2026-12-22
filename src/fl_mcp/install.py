@@ -170,6 +170,18 @@ def _configure_loopmidi(port: str = DEFAULT_PORT, *, autostart: bool = True) -> 
         pass
 
 
+def _other_loopmidi_ports(port: str) -> list[str]:
+    """The ports the user keeps in loopMIDI besides `port`."""
+    out: list[str] = []
+    try:
+        reg = _winreg()
+        with reg.OpenKey(reg.HKEY_CURRENT_USER, r"Software\Tobias Erichsen\loopMIDI\Ports") as key:
+            while True:
+                out.append(str(reg.EnumValue(key, len(out))[0]))
+    except OSError:
+        return [name for name in out if name != port]
+
+
 def _mido_port_present(port: str = DEFAULT_PORT) -> tuple[bool, list[str], list[str]]:
     from fl_mcp.bridge import match_port
 
@@ -240,9 +252,12 @@ def ensure_loopmidi(
     ok, ins, outs = _mido_port_present(port)
     restarted = False
     started = False
+    others: list[str] = []
     if exe is not None and not ok:
         was_running = is_loopmidi_running()
-        if was_running and restart_if_missing_port:
+        # closing loopMIDI cuts every program that is using one of its ports
+        others = _other_loopmidi_ports(port) if was_running else []
+        if was_running and restart_if_missing_port and not others:
             subprocess.run(
                 ["taskkill", "/F", "/IM", "loopMIDI.exe"],
                 capture_output=True,
@@ -289,6 +304,9 @@ def ensure_loopmidi(
             else (
                 "loopMIDI not installed; install TobiasErichsen.loopMIDI or click Auto-Setup"
                 if exe is None
+                else f"loopMIDI is open with other ports ({', '.join(others)}): add the port "
+                f"'{port}' in its window, or close loopMIDI and run this again"
+                if others
                 else f"loopMIDI running/installed at {exe}, but '{port}' did not appear"
             )
         ),
@@ -583,11 +601,7 @@ def targets(fl_dir: str | Path | None = None) -> tuple[Path, Path]:
     return settings / "Hardware" / "FLMCP" / DEVICE, settings / "Piano roll scripts" / PYSCRIPT
 
 
-def install(
-    fl_dir: str | Path | None = None,
-    notes_dir: str | Path | None = None,
-    port: str = DEFAULT_PORT,
-) -> list[Path]:
+def install(fl_dir: str | Path | None = None, notes_dir: str | Path | None = None) -> list[Path]:
     """Copy the controller script and the piano roll script into FL Studio's user data folder."""
     root = Path(fl_dir).expanduser() if fl_dir else paths.fl_user_dir()
     if not (root / "Settings").is_dir():
@@ -604,7 +618,6 @@ def install(
     text = source.joinpath(PYSCRIPT).read_text(encoding="utf-8")
     script_dst.write_text(text.replace('"@DIR@"', json.dumps(str(folder))), encoding="utf-8")
     folder.mkdir(parents=True, exist_ok=True)
-    _configure_loopmidi(port)
     return [device_dst, script_dst]
 
 
@@ -642,7 +655,7 @@ def onboard(
 
     # 2. FL Studio scripts
     try:
-        installed = install(fl_dir, notes_dir, port=port)
+        installed = install(fl_dir, notes_dir)
         report["steps"]["scripts"] = {"ok": True, "files": [str(p) for p in installed]}
     except SystemExit as exc:
         report["ok"] = False

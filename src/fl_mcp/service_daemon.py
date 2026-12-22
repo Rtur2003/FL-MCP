@@ -16,7 +16,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from fl_mcp import paths
+from fl_mcp import localonly, paths
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
@@ -83,6 +83,54 @@ def is_pid_alive(pid: int) -> bool:
         return True
     except OSError:
         return False
+
+
+def _created_at(pid: int) -> float | None:
+    """When process `pid` was started, in seconds since the epoch; None when that is not known."""
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(0x1000, False, int(pid))
+        if not handle:
+            return None
+        try:
+            created, *rest = (wintypes.FILETIME() for _ in range(4))
+            if not kernel32.GetProcessTimes(
+                handle, ctypes.byref(created), *(ctypes.byref(t) for t in rest)
+            ):
+                return None
+            ticks = (created.dwHighDateTime << 32) + created.dwLowDateTime
+            return ticks / 1e7 - 11_644_473_600  # 100 ns steps since 1601
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        res = subprocess.run(
+            ["ps", "-o", "etime=", "-p", str(pid)],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+        days, _, clock = res.stdout.strip().rpartition("-")
+        age = 0
+        for part in clock.split(":"):
+            age = age * 60 + int(part)
+        return time.time() - age - 86_400 * int(days or 0)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def _is_service(pid: int, started_at: Any) -> bool:
+    """Whether the living process `pid` is the service that wrote `started_at` down.
+
+    The files of a service that was killed stay behind, and its number can go to another program,
+    which then started later than the service."""
+    if pid == os.getpid() or not isinstance(started_at, (int, float)):
+        return True
+    created = _created_at(pid)
+    return created is None or created <= started_at + 5
 
 
 def _read_pid() -> int:
@@ -311,6 +359,7 @@ def create_asgi_app(
 ) -> Any:
     """Build Starlette ASGI app serving Studio UI, assets, REST API, and HTTP/SSE MCP."""
     from starlette.applications import Starlette
+    from starlette.middleware import Middleware
     from starlette.requests import Request
     from starlette.responses import HTMLResponse, JSONResponse, Response
     from starlette.routing import Route
@@ -336,7 +385,9 @@ def create_asgi_app(
                 poller.stop()
 
     async def index(_request: Request) -> HTMLResponse:
-        return HTMLResponse(dashboard.load_html(), headers={"Cache-Control": "no-cache"})
+        return HTMLResponse(
+            dashboard.load_html(), headers={"Cache-Control": "no-cache", **localonly.PAGE_HEADERS}
+        )
 
     async def asset(request: Request) -> Response:
         name = request.path_params.get("name", "")
@@ -488,7 +539,8 @@ def create_asgi_app(
         *mcp_app.routes,
         *sse_app.routes,
     ]
-    return Starlette(routes=routes, lifespan=lifespan)
+    guard = Middleware(localonly.LocalOnly, bound=host)
+    return Starlette(routes=routes, lifespan=lifespan, middleware=[guard])
 
 
 def run_foreground(
@@ -566,13 +618,13 @@ def service_status() -> dict[str, Any]:
     """Return background daemon status (pid, running, endpoints, log path, autostart)."""
     pid = _read_pid()
     info = _read_json(state_path())
-    alive = is_pid_alive(pid) if pid else False
+    alive = bool(pid) and is_pid_alive(pid) and _is_service(pid, info.get("started_at"))
     if pid and not alive:
         _clear_runtime_files()
         info = {}
         pid = 0
     return {
-        "running": bool(alive),
+        "running": alive,
         "pid": pid if alive else None,
         "host": info.get("host") or DEFAULT_HOST,
         "port": info.get("port") or DEFAULT_PORT,
