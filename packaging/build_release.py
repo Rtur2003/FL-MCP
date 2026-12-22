@@ -331,6 +331,10 @@ def build_python_dists(out_dir: Path) -> list[Path]:
             cwd=ROOT,
             check=True,
         )
+        # uv leaves a .gitignore with "*" beside its files, which is no release file
+        ignore = out_dir / ".gitignore"
+        if ignore.is_file() and ignore.read_text(encoding="utf-8").strip() == "*":
+            ignore.unlink()
     else:
         subprocess.run(
             [sys.executable, "-m", "build", "--outdir", str(out_dir)],
@@ -366,6 +370,9 @@ def extract_release_notes(version: str = __version__) -> str:
         f"- `fl-studio-claude-plugin-{version}.zip`: Claude Code plugin & marketplace\n"
         f"- `fl-mcp-fl-scripts-{version}.zip`: Standalone FL scripts & installer\n"
         "- `SHA256SUMS.txt`: SHA-256 verification checksums\n"
+        "\nEvery file is signed by the workflow that built it: "
+        "`gh attestation verify <file> --repo Rtur2003/FL-MCP`. How to check a download: "
+        f"https://github.com/Rtur2003/FL-MCP/blob/v{version}/docs/VERIFY.md\n"
     )
     return header
 
@@ -376,7 +383,8 @@ def write_checksums(out_dir: Path, files: list[Path]) -> Path:
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
         lines.append(f"{digest}  {path.name}")
     target = out_dir / "SHA256SUMS.txt"
-    target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    # sha256sum -c takes a carriage return for part of the file name
+    target.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
     return target
 
 

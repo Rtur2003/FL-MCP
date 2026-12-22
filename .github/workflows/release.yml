@@ -35,7 +35,9 @@ jobs:
           uv run --no-sync pytest
 
       - name: Build universal release bundles
-        run: uv run --no-sync python packaging/build_release.py --out dist
+        run: |
+          uv run --no-sync python packaging/build_release.py --out dist
+          uv run --no-sync python packaging/verify_release.py dist
 
       - uses: actions/upload-artifact@v4
         with:
@@ -102,11 +104,14 @@ jobs:
     needs: [build-universal, build-native-apps]
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-      id-token: write
-      attestations: write
-      artifact-metadata: write
+      contents: write # the release and its files
+      id-token: write # the short-lived signing certificate
+      attestations: write # the signed provenance, kept by GitHub
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
       - name: Download all release artifacts
         uses: actions/download-artifact@v4
         with:
@@ -120,11 +125,33 @@ jobs:
           sha256sum *.whl *.tar.gz *.mcpb *.zip > SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt
 
-      - name: Attest where the files were built
+      - name: Check the folder against its checksums
+        run: python3 packaging/verify_release.py release-assets
+
+      - name: Sign where the files were built
+        id: attest
         if: startsWith(github.ref, 'refs/tags/v')
         uses: actions/attest@v4
         with:
-          subject-checksums: release-assets/SHA256SUMS.txt
+          subject-path: |
+            release-assets/*.whl
+            release-assets/*.tar.gz
+            release-assets/*.mcpb
+            release-assets/*.zip
+            release-assets/SHA256SUMS.txt
+
+      - name: Check the signature of every file
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          for file in release-assets/*.whl release-assets/*.tar.gz release-assets/*.mcpb \
+              release-assets/*.zip release-assets/SHA256SUMS.txt; do
+            gh attestation verify "$file" --bundle "$BUNDLE" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+              --source-ref "$GITHUB_REF" --deny-self-hosted-runners
+          done
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -137,6 +164,17 @@ jobs:
             release-assets/*.mcpb
             release-assets/*.zip
             release-assets/SHA256SUMS.txt
+
+      - name: Check the published files as a user would
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --dir published
+          python3 packaging/verify_release.py published
+          for file in published/*; do
+            gh attestation verify "$file" --repo "$GITHUB_REPOSITORY"
+          done
 
   mcp-registry:
     needs: publish-release
