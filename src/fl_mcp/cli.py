@@ -712,6 +712,10 @@ def main(argv: list[str] | None = None) -> None:
         choices=["stealth", "polite", "foreground"],
         help="also enable desktop control (default mode: polite)",
     )
+    gone = sub.add_parser(
+        "uninstall", help="list what setup, onboard and service put here; --yes removes it"
+    )
+    gone.add_argument("--yes", action="store_true", help="remove what the list shows")
     onb = sub.add_parser(
         "onboard", help="autonomous one-shot setup: scripts, virtual MIDI, FL F10, daemon, clients"
     )
@@ -910,6 +914,10 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit(_config(args))
     elif args.cmd == "setup":
         raise SystemExit(_setup(args))
+    elif args.cmd == "uninstall":
+        from fl_mcp import uninstall
+
+        raise SystemExit(uninstall.run(args.yes))
     elif args.cmd == "onboard":
         raise SystemExit(_onboard(args))
     elif args.cmd == "dashboard":

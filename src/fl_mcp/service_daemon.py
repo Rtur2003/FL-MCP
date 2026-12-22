@@ -795,6 +795,11 @@ def _systemd_unit_path() -> Path:
     return cfg / "systemd" / "user" / "fl-mcp.service"
 
 
+def _systemd_link(unit: Path) -> Path:
+    """What `systemctl --user enable` makes: without it the unit does not start at login."""
+    return unit.parent / "default.target.wants" / unit.name
+
+
 def _render_launchd_plist(argv: list[str], log_file: Path) -> str:
     from xml.sax.saxutils import escape
 
@@ -856,7 +861,8 @@ def autostart_status() -> dict[str, Any]:
         p = _launchd_plist_path()
         return {"enabled": p.is_file(), "backend": "launchd", "path": str(p)}
     unit = _systemd_unit_path()
-    return {"enabled": unit.is_file(), "backend": "systemd", "path": str(unit)}
+    enabled = unit.is_file() and os.path.lexists(_systemd_link(unit))
+    return {"enabled": enabled, "backend": "systemd", "path": str(unit)}
 
 
 def enable_autostart(port: int = DEFAULT_PORT, *, poll: bool = True) -> dict[str, Any]:
@@ -879,6 +885,10 @@ def enable_autostart(port: int = DEFAULT_PORT, *, poll: bool = True) -> dict[str
     unit = _systemd_unit_path()
     unit.parent.mkdir(parents=True, exist_ok=True)
     unit.write_text(_render_systemd_unit(argv), encoding="utf-8")
+    link = _systemd_link(unit)
+    link.parent.mkdir(exist_ok=True)
+    if not os.path.lexists(link):
+        os.symlink(unit, link)
     return {"enabled": True, "backend": "systemd", "path": str(unit)}
 
 
@@ -898,7 +908,10 @@ def disable_autostart() -> dict[str, Any]:
         except OSError:
             pass
         return {"enabled": False, "backend": "registry"}
-    target = _launchd_plist_path() if sys.platform == "darwin" else _systemd_unit_path()
-    if target.exists():
-        target.unlink()
+    if sys.platform == "darwin":
+        _launchd_plist_path().unlink(missing_ok=True)
+    else:
+        unit = _systemd_unit_path()
+        _systemd_link(unit).unlink(missing_ok=True)
+        unit.unlink(missing_ok=True)
     return {"enabled": False, "backend": "launchd" if sys.platform == "darwin" else "systemd"}

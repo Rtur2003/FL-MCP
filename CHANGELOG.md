@@ -5,6 +5,9 @@ All notable changes to FL-MCP are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **`fl-mcp uninstall`** lists what the setup put on this computer: client entries, the service and its start at login, the Studio shortcut and the scripts in FL Studio's folder. `--yes` removes it, with a backup of every client config. Another server that is registered as `fl-studio`, your data folder and loopMIDI stay.
+
 ### Changed
 - **A score's notes stay as written**: the harmony solver ran on every score in seconds, moved and lengthened notes, and said nothing about it. It runs only with `"resolve_harmony": true` in the score, and the answer lists its changes under `harmony_audit.changed`. `fl-mcp score --no-harmony` keeps it off in any case.
 
@@ -50,6 +53,7 @@ All notable changes to FL-MCP are documented here. The format follows
 - **Registering a client again erased what the user had set on the `fl-studio` entry**, such as `env` with `FL_MCP_PORT` or a timeout. `setup`, `onboard`, `config --write` and the Studio keep it now.
 - **Claude Code refused a second registration** ("already exists"), so a change from stdio to HTTP never got there. The old entry is replaced, and put back if that fails.
 - **Codex gave up on FL-MCP too early**: its entry had no time limits of its own, and a first start that downloads the package, or an export of a long song, takes more time than Codex waits. The entry now sets both limits.
+- **`fl-mcp service autostart enable` on Linux** wrote the systemd unit but did not enable it, so the service never started at login.
 - **Four buttons of the Studio** (poller, stop, clear log, rescan templates) said "done" when the request had failed.
 - **Autostart on macOS and Linux, and the Linux launcher**, did not start when the path held `&`, `%`, `$` or a quote.
 - **`fl-mcp renders --clean`** counted folders that Windows had kept because a file in them was open.

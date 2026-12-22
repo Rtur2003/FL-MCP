@@ -272,14 +272,19 @@ def test_service_pid_cleanup_and_autostart_generators(tmp_path, monkeypatch, cap
     # Cross-platform autostart unit generation (sandboxed to tmp_path)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     monkeypatch.setattr(sys, "platform", "linux")
+    # Windows lets only some users make links
+    monkeypatch.setattr(os, "symlink", lambda to, at: Path(at).write_text(str(to)))
     res = service_daemon.enable_autostart(port=8899, poll=False)
     unit = Path(res["path"])
+    link = unit.parent / "default.target.wants" / "fl-mcp.service"
+    assert link.read_text() == str(unit)  # systemd starts at login only what is linked there
     assert res["enabled"] and unit.is_file()
     content = unit.read_text(encoding="utf-8")
     assert "ExecStart=" in content and "--port 8899" in content and "--no-poll" in content
     assert service_daemon.autostart_status()["enabled"] is True
+    assert service_daemon.enable_autostart(port=8899)["enabled"] is True  # a second time
     assert service_daemon.disable_autostart()["enabled"] is False
-    assert not unit.exists()
+    assert not unit.exists() and not link.exists()
 
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "mac"))

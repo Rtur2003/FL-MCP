@@ -630,6 +630,27 @@ def _shortcut_exec_parts() -> tuple[str, list[str]]:
     return _pythonw_executable(), ["-m", "fl_mcp.app"]
 
 
+def shortcut_files() -> list[Path]:
+    """What `install_app_shortcut` writes outside the data folder."""
+    os_name = normalize_os()
+    if os_name == "windows":
+        return [_start_menu() / "FL-MCP Studio.lnk"]
+    if os_name == "macos":
+        return [Path.home() / "Applications" / "FL-MCP Studio.app"]
+    share = _data_home()
+    icon = share / "icons" / "hicolor" / "256x256" / "apps" / "fl-mcp-studio.png"
+    return [share / "applications" / "fl-mcp-studio.desktop", icon]
+
+
+def _start_menu() -> Path:
+    roaming = Path(os.environ.get("APPDATA") or (Path.home() / "AppData" / "Roaming"))
+    return roaming / "Microsoft" / "Windows" / "Start Menu" / "Programs"
+
+
+def _data_home() -> Path:
+    return Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share"))
+
+
 def install_app_shortcut(*, base_dir: Path | None = None) -> dict[str, Any]:
     """Install OS-native application launcher (Windows .lnk / macOS .app / Linux .desktop)."""
     os_name = normalize_os()
@@ -642,15 +663,7 @@ def install_app_shortcut(*, base_dir: Path | None = None) -> dict[str, Any]:
         icon_file = icon_dir / "fl-mcp-studio.ico"
         if ico_data:
             icon_file.write_bytes(ico_data[0])
-        programs = (
-            base_dir
-            if base_dir is not None
-            else Path(os.environ.get("APPDATA") or (Path.home() / "AppData" / "Roaming"))
-            / "Microsoft"
-            / "Windows"
-            / "Start Menu"
-            / "Programs"
-        )
+        programs = base_dir if base_dir is not None else _start_menu()
         programs.mkdir(parents=True, exist_ok=True)
         lnk = programs / "FL-MCP Studio.lnk"
         if base_dir is None:
@@ -716,11 +729,7 @@ def install_app_shortcut(*, base_dir: Path | None = None) -> dict[str, Any]:
         launcher.chmod(0o755)
         return {"os": os_name, "arch": normalize_arch(), "path": str(bundle)}
 
-    data_home = (
-        base_dir
-        if base_dir is not None
-        else Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share"))
-    )
+    data_home = base_dir if base_dir is not None else _data_home()
     apps_dir = data_home / "applications"
     icons_dir = data_home / "icons" / "hicolor" / "256x256" / "apps"
     apps_dir.mkdir(parents=True, exist_ok=True)

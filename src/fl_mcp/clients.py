@@ -403,6 +403,21 @@ def _codex_block(name: str, entry: dict[str, Any]) -> str:
     return f"[mcp_servers.{name}]\n" + "".join(rows)
 
 
+def _codex_rest(existing: str) -> str:
+    """A Codex config without the lines of this server."""
+    kept: list[str] = []
+    skip = False
+    for line in existing.splitlines(keepends=True):
+        if _CODEX_SECTION.match(line):
+            skip = True
+            continue
+        if skip and _ANY_TABLE.match(line):
+            skip = False
+        if not skip:
+            kept.append(line)
+    return "".join(kept).rstrip()
+
+
 def _merge_codex_toml(
     existing: str,
     name: str,
@@ -418,17 +433,7 @@ def _merge_codex_toml(
     wanted = _renewed(old, _codex_entry(cmd, args, transport, url))
     if old == wanted:
         return existing
-    kept: list[str] = []
-    skip = False
-    for line in existing.splitlines(keepends=True):
-        if _CODEX_SECTION.match(line):
-            skip = True
-            continue
-        if skip and _ANY_TABLE.match(line):
-            skip = False
-        if not skip:
-            kept.append(line)
-    body = "".join(kept).rstrip()
+    body = _codex_rest(existing)
     block = _codex_block(name, wanted)
     merged = (body + "\n\n" + block) if body else block
     parsed = tl.loads(merged)
@@ -571,6 +576,57 @@ def install_client(
         "written": not dry_run and changed,
         "config": updated,
     }
+
+
+def _is_this_server(entry: Any) -> bool:
+    """Another MCP server for FL Studio may be registered under the same name."""
+    return bool(re.search(r"fl[-_]mcp|:\d+/mcp", json.dumps(entry), re.I))
+
+
+def remove_client(client: str, dry_run: bool = False) -> str | None:
+    """Take this server out of a client's config, with a backup. Returns the config, or None when
+    there is no entry of this server in it."""
+    if client == "claude-code":
+        if not _is_this_server(_in_claude_code()):
+            return None
+        if not dry_run:
+            exe = shutil.which("claude")
+            if not exe:
+                raise RuntimeError(f"run this yourself: claude mcp remove --scope user {NAME}")
+            _claude(exe, "remove", "--scope", "user", NAME)
+        return str(_claude_json())
+    if client == "vscode" and not is_client_installed(client):
+        return None
+    target = config_path(client)
+    if target is None or not target.is_file():
+        return None
+    existing = target.read_text(encoding="utf-8-sig")
+    if NAME not in existing:
+        return None
+    by_hand = f"take {NAME} out of {target} by hand"
+    if client == "codex":
+        tl = _tomllib()
+        before = tl.loads(existing)
+        if not _is_this_server((before.get("mcp_servers") or {}).get(NAME)):
+            return None
+        updated = _codex_rest(existing) + "\n"
+        after = tl.loads(updated)
+        if _others(after, NAME) != _others(before, NAME) or NAME in after.get("mcp_servers", {}):
+            raise ValueError(f"{by_hand}: its lines cannot be told from the others")
+    else:
+        try:
+            data = json.loads(existing)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"{by_hand}: it is not plain JSON (line {exc.lineno})") from None
+        section = data.get(_root_key(client)) if isinstance(data, dict) else None
+        if not isinstance(section, dict) or not _is_this_server(section.get(NAME)):
+            return None
+        del section[NAME]
+        updated = json.dumps(data, indent=2) + "\n"
+    if not dry_run:
+        paths.back_up(target)
+        paths.write_whole(target, updated)
+    return str(target)
 
 
 def install_all(
