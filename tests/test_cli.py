@@ -168,8 +168,6 @@ def test_no_text_sends_anyone_to_a_package_name_that_is_not_ours():
         ]
     commands = 0
     for path in files:
-        if path.name == "CROWNCODE.md":  # says what to do about it
-            continue
         for line in path.read_text("utf-8").splitlines():
             for said in re.findall(
                 r"(?:uvx|uv tool install|pip install) [^`]*?fl-mcp\b[^`]*", line
