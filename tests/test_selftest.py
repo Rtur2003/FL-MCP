@@ -1,6 +1,7 @@
 """The live self-test, run against the FL fake: every check ends in ok, skip or a clear failure."""
 
 import json
+import math
 
 import pytest
 
@@ -290,3 +291,181 @@ def test_stuck_mixer_write_reports_automation_and_restores(fl, home, monkeypatch
     assert checks["mixer write"]["status"] == "fail"
     assert "automation" in checks["mixer write"]["detail"]
     assert seen[:2] == [{"volume": 0.5}, {"volume": 0.8}]
+
+
+def test_mixer_laws_are_compared_on_an_insert_nothing_uses(fl, home, monkeypatch):
+    last = len(fl.fake.tracks) - 2
+    t = selftest.Run(fl.call)
+    t.lists()
+    assert last not in {r[0] for r in t.ctx["mixer"]["rows"]}
+    fl.fake.tracks[last]["vol"] = 0.7124375
+    fl.fake.eq[(last, 1)] = {"g": 0.512345678, "f": 0.505752563, "w": 0.5}
+    moved = []
+    real = fl.script.mixer.setTrackVolume
+    monkeypatch.setattr(
+        fl.script.mixer, "setTrackVolume", lambda i, v, *a: (moved.append(i), real(i, v, *a))
+    )
+    assert t.mixer_laws() == (
+        f"on insert {last}: fader within 0.000 dB, EQ gain within 0.000 dB, "
+        "EQ frequency within 0.000%; put back"
+    )
+    assert set(moved) == {last} and fl.fake.tracks[last]["vol"] == 0.7124375
+    assert fl.fake.eq[(last, 1)] == {"g": 0.512345678, "f": 0.505752563, "w": 0.5}
+
+    t.ctx["mixer"]["rows"] = [[i] for i in range(last + 1)]
+    with pytest.raises(selftest.Skip, match="every insert of the mixer is in use"):
+        t.mixer_laws()
+
+
+def test_mixer_laws_name_the_curve_that_is_not_the_one_fl_mcp_writes_with(fl, home, monkeypatch):
+    last = len(fl.fake.tracks) - 2
+    real = fl.script.mixer.getTrackVolume
+    monkeypatch.setattr(
+        fl.script.mixer, "getTrackVolume", lambda i, *m: real(i, *m) * (1.1 if m == (1,) else 1)
+    )
+    check = by_name(selftest.run(fl.call))["mixer laws"]
+    assert check["status"] == "fail" and "fader at 0.05 is -39.41 dB, not -35.83" in check["detail"]
+    assert "EQ" not in check["detail"].split(". Levels")[0]  # those two hold
+    assert fl.fake.tracks[last]["vol"] == 0.8
+
+
+def test_mixer_laws_put_the_insert_back_when_the_request_fails(fl, home):
+    last = len(fl.fake.tracks) - 2
+
+    def flaky(req):
+        if req["o"] == "call" and len(req["c"]) > 20:
+            fl.call({**req, "c": req["c"][:7]})  # FL did a part of it
+            raise FLError("FL did not answer")
+        return fl.call(req)
+
+    check = by_name(selftest.run(flaky))["mixer laws"]
+    assert check["status"] == "fail" and "FL did not answer" in check["detail"]
+    assert fl.fake.tracks[last]["vol"] == 0.8
+
+
+class Playing:
+    """A master with a hit every 0.4 s that decays 30 dB a second, on a clock each request
+    moves by 15 ms. The linear peak is new every 85 ms and the meter every 80 ms, each showing
+    the peak since its last update; the meter falls no faster than 100 dB a second."""
+
+    def __init__(self, fl, monkeypatch, scale=3.74, level=0.5):
+        self.fl, self.scale, self.level, self.now = fl, scale, level, 100.0
+        monkeypatch.setattr(selftest, "time", self)
+
+    def monotonic(self):
+        return self.now
+
+    perf_counter = monotonic
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+    def sound(self, start, end):
+        """The highest level between two moments; hits differ, and each lasts 0.2 s."""
+        top, n = 0.0, int(start / 0.4)
+        for hit in range(n - 1, int(end / 0.4) + 1):
+            at = max(hit * 0.4, start)
+            if at < min(end, hit * 0.4 + 0.2):
+                loud = self.level * (0.4 + 0.15 * (hit % 5))
+                top = max(top, loud * 10 ** (-30 * (at - hit * 0.4) / 20))
+        return top * (11 ** (self.fl.fake.tracks[0]["vol"] / 0.8) - 1) / 10
+
+    def call(self, req):
+        out = self.fl.call(req)
+        self.now += 0.015
+        if req["o"] != "peaks" or not self.fl.fake.playing:
+            return out
+        step = int(self.now / 0.085) * 0.085
+        self.linear = self.sound(step - 0.085, step)
+        step = int((self.now - 0.03) / 0.08) * 0.08 + 0.03
+        shown = max(self.sound(step - 0.08 * (k + 1), step - 0.08 * k) * 0.4**k for k in range(4))
+        meter = math.log1p(math.expm1(self.scale) * shown) / self.scale
+        return {**out, "m": round(self.linear, 5), "p": [round(meter, 4)]}
+
+
+def meter_check(playing, deep):
+    t = selftest.Run(playing.call)
+    t.check("meter scale", lambda: t.meter_scale(deep))
+    return t.results[0]
+
+
+def test_meter_scale_agrees_with_the_linear_peak_while_the_project_plays(fl, home, monkeypatch):
+    playing = Playing(fl, monkeypatch)
+    fl.fake.tracks[0]["vol"], fl.fake.ticks = 0.7124375, 960
+    check = meter_check(playing, deep=False)
+    assert check["status"] == "skip" and "nothing plays" in check["detail"]
+
+    check = meter_check(playing, deep=True)
+    assert check["status"] == "ok" and "none above FL's linear peak" in check["detail"], check
+    assert fl.fake.playing is False and fl.fake.ticks == 960
+    assert fl.fake.tracks[0]["vol"] == 0.7124375  # it was 12 dB lower while it played
+
+    fl.fake.playing = True  # the user's own playback: only read
+    playing.level = 0.15
+    check = meter_check(playing, deep=False)
+    assert check["status"] == "ok" and fl.fake.playing is True, check
+    assert fl.fake.tracks[0]["vol"] == 0.7124375
+
+
+def test_meter_scale_says_when_this_fl_has_another_one(fl, home, monkeypatch):
+    check = meter_check(Playing(fl, monkeypatch, scale=4.4), deep=True)
+    assert check["status"] == "fail" and "another meter scale" in check["detail"], check
+    # shown lower than expected, it could also be hits the meter missed: no verdict
+    check = meter_check(Playing(fl, monkeypatch, scale=3.2), deep=True)
+    assert check["status"] == "skip" and "too little to tell" in check["detail"], check
+    assert fl.fake.playing is False and fl.fake.tracks[0]["vol"] == 0.8
+
+
+def test_meter_scale_that_is_off_in_one_take_only_is_no_failure(fl, home, monkeypatch):
+    playing = Playing(fl, monkeypatch, scale=4.4)
+    takes = []
+
+    def call(req):
+        if req["o"] == "tr" and req["a"] == "stop":
+            takes.append(playing.scale)
+            playing.scale = 3.74
+        return playing.call(req)
+
+    t = selftest.Run(call)
+    t.check("meter scale", lambda: t.meter_scale(True))
+    assert takes == [4.4, 3.74] and t.results[0]["status"] == "ok", t.results[0]
+    assert fl.fake.playing is False and fl.fake.tracks[0]["vol"] == 0.8
+
+
+def test_meter_scale_is_not_measured_while_recording_or_in_silence(fl, home, monkeypatch):
+    playing = Playing(fl, monkeypatch, level=0.0)
+    check = meter_check(playing, deep=True)
+    assert check["status"] == "skip" and "nothing on the master rose" in check["detail"]
+    assert check["ms"] < 6000 and fl.fake.playing is False
+
+    fl.fake.recording = True
+    check = meter_check(playing, deep=True)
+    assert check["status"] == "skip" and "set to record" in check["detail"]
+    assert fl.fake.playing is False  # playback would have recorded
+
+
+def test_meter_scale_puts_the_master_back_when_the_bridge_stops_answering(fl, home, monkeypatch):
+    playing = Playing(fl, monkeypatch)
+    reads = []
+
+    def flaky(req):
+        if req["o"] == "peaks":
+            reads.append(req)
+            if len(reads) == 5:
+                raise FLError("FL did not answer")
+        return playing.call(req)
+
+    t = selftest.Run(flaky)
+    t.check("meter scale", lambda: t.meter_scale(True))
+    assert t.results[0]["status"] == "fail" and "FL did not answer" in t.results[0]["detail"]
+    assert fl.fake.playing is False and fl.fake.tracks[0]["vol"] == 0.8
+
+
+def test_a_stalled_bridge_or_a_falling_meter_gives_no_meter_values():
+    steady = [(i * 0.02, 0.1, 0.5) for i in range(10)]
+    rows = [*steady, *((0.2 + i * 0.02, 0.1, 0.6) for i in range(4))]
+    rows += [(0.28 + i * 0.02, 0.1, 0.55) for i in range(12)]
+    assert len(selftest._against_linear(rows)) == 1  # the one that rose; not the one that fell
+    late = [(t + 0.07 if t > 0.22 else t, m, p) for t, m, p in rows]
+    assert selftest._against_linear(late) == []
+    assert selftest._against_linear(rows[8:]) == []  # nothing read before it

@@ -610,8 +610,8 @@ def main(argv: list[str] | None = None) -> None:
         nargs="?",
         const="Fruity Balance",
         metavar="PLUGIN",
-        help="also load PLUGIN (default Fruity Balance) through FL's browser and undo it; "
-        "save your project first",
+        help="also load PLUGIN (default Fruity Balance) through FL's browser and undo it, and "
+        "play the project for 4 to 12 seconds; save your project first",
     )
     desktop = sub.add_parser(
         "desktop", help="let the model see and drive FL silently (stealth/polite/foreground)"
