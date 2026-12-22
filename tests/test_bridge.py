@@ -272,6 +272,8 @@ def test_every_answer_starts_an_echo_pause_that_grows_with_its_length(fl, tmp_pa
     fl.bridge.echo_gap = True
     slept: list[float] = []
     monkeypatch.setattr(b.time, "sleep", slept.append)
+    # a stopped clock: on a slow machine the short pause is over before the next call
+    monkeypatch.setattr(b.time, "perf_counter", lambda: 0.0)
     fl.call({"o": "ping"})  # the handshake's answer already makes this call wait
     assert fl.bridge._cooldown_until > 0  # FL hears its own answer again: the next call waits
     events = telemetry.read_traffic(limit=10)["events"]
