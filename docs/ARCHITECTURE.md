@@ -131,7 +131,7 @@ With `cut`, `plan_cuts()` turns each track's worst collision into one move on th
 
 ## The Studio's web server
 
-The Studio window, its JSON interface and the HTTP MCP endpoint are one server on `127.0.0.1` (`service_daemon.py`; `dashboard.py` holds a smaller one on the standard library). A browser lets the page of any website send requests there too, so `localonly.py` looks at each request first: the `Host` must be this computer (another name means a domain was pointed at 127.0.0.1), and an `Origin` must be the server's own. An MCP client that runs as a local web page, such as the MCP Inspector, may use `/mcp` and `/sse` only. Programs send no `Origin` and are answered. A server started with `--host 0.0.0.0` answers to any IP address, to this computer's name and to the names in `FL_MCP_ALLOWED_HOSTS`; it has no password, so do that only on a network you trust.
+The Studio window, its JSON interface and the HTTP MCP endpoint are one server on `127.0.0.1` (`service_daemon.py`; `dashboard.py` holds a smaller one on the standard library). A browser lets the page of any website send requests there too, so `localonly.py` looks at each request first: the `Host` must be this computer (another name means a domain was pointed at 127.0.0.1), and an `Origin` must be the server's own. Programs send no `Origin` and are answered. The rule covers `/mcp` and `/sse` too, in place of the MCP library's own check. Names in `FL_MCP_ALLOWED_HOSTS` are answered as well, for a proxy or a tunnel in front of the server. A server started with `--host 0.0.0.0` also answers to any IP address and to this computer's name; it has no password, so do that only on a network you trust.
 
 ## Self-test and setup
 

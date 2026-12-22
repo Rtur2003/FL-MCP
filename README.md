@@ -229,7 +229,7 @@ This repository builds an **unmetered** server: nothing needs a licence. A comme
 | `FL_MCP_TEMPLATES` | unset | extra `.flp` template folders for `template="auto"` (path-separated) |
 | `FL_MCP_PROFILE` | `full` | tool profile (`full`, `compact`, `produce`, `mix`, `read-only`) or `--profile` |
 | `FL_MCP_LISTEN_DEVICE` | system default output | the output device `fl_mix action=listen` records (needed on macOS: a virtual device such as BlackHole) |
-| `FL_MCP_ALLOWED_HOSTS` | unset | names under which a service started with `--host 0.0.0.0` may be reached, besides its IP address and this computer's name (comma-separated) |
+| `FL_MCP_ALLOWED_HOSTS` | unset | more names under which the service may be reached (comma-separated), for a proxy or tunnel in front of it or a server started with `--host 0.0.0.0` |
 | `FL_MCP_READONLY` | unset | `1` blocks all mutating bridge/project/note operations safely, for the tools and for the Studio window's buttons |
 | `FL_MCP_SERVICE` | unset | licence service address (https); unset means unmetered |
 | `FL_MCP_LICENSE` | unset | licence key to sign in with automatically (set by the desktop extension and the plugin) |

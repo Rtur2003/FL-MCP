@@ -358,6 +358,7 @@ def create_asgi_app(
     stop_callback: Any | None = None,
 ) -> Any:
     """Build Starlette ASGI app serving Studio UI, assets, REST API, and HTTP/SSE MCP."""
+    from mcp.server.transport_security import TransportSecuritySettings
     from starlette.applications import Starlette
     from starlette.middleware import Middleware
     from starlette.requests import Request
@@ -371,8 +372,14 @@ def create_asgi_app(
     global _ACTIVE_POLLER
     _ACTIVE_POLLER = poller
 
-    mcp_app = server.mcp.streamable_http_app(streamable_http_path="/mcp", host=host)
-    sse_app = server.mcp.sse_app(sse_path="/sse", message_path="/messages/", host=host)
+    # `localonly` looks at Host and Origin for every path, these two included
+    checked = TransportSecuritySettings(enable_dns_rebinding_protection=False)
+    mcp_app = server.mcp.streamable_http_app(
+        streamable_http_path="/mcp", host=host, transport_security=checked
+    )
+    sse_app = server.mcp.sse_app(
+        sse_path="/sse", message_path="/messages/", host=host, transport_security=checked
+    )
 
     @contextlib.asynccontextmanager
     async def lifespan(_root: Starlette):
