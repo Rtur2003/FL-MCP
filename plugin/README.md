@@ -8,8 +8,8 @@ Control FL Studio from Claude: produce tracks fast, mix and master with measurem
 ```
 
 The plugin starts the `fl-mcp` server through `uvx` (install [uv](https://docs.astral.sh/uv/)
-first) and adds 17 skills:
-**setup**, **produce**, **compose**, **sample**, **mix**, **plugins**, **automation**, **drums**, **bass**, **arrange**, **sound**, **vocal**, **reference**, **master**, **deliver**, **review** and **safe**.
+first) and adds 18 skills:
+**setup**, **produce**, **compose**, **sample**, **mix**, **plugins**, **automation**, **drums**, **bass**, **arrange**, **sound**, **vocal**, **reference**, **master**, **deliver**, **review**, **safe** and **handoff**.
 
 It also adds 4 subagents: `mix-engineer`, `producer`, `mastering-engineer` and `project-reviewer`.
 

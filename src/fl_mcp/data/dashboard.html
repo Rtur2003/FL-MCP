@@ -130,7 +130,7 @@
 
     body {
       display: grid;
-      grid-template-rows: auto auto 1fr 24px;
+      grid-template: auto auto 1fr 24px / minmax(0, 1fr);
       height: 100vh;
       overflow: hidden;
     }
@@ -250,6 +250,7 @@
     /* View Switcher Tabs in Top Bar */
     .tabs {
       display: inline-flex;
+      flex-wrap: wrap;
       gap: 2px;
       background: var(--well);
       border: 1px solid var(--border);
@@ -293,6 +294,7 @@
 
     .transport-group {
       display: inline-flex;
+      flex-wrap: wrap;
       align-items: center;
       gap: 3px;
       background: var(--well);
@@ -1548,6 +1550,44 @@
       align-self: center;
     }
 
+    .row-list + .row-list:not([hidden]) {
+      margin-top: 8px;
+    }
+
+    .row-list label {
+      display: flex;
+      flex: 1;
+      align-self: center;
+      align-items: baseline;
+      gap: 8px;
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
+    .row-list input[type="checkbox"] {
+      flex: none;
+      align-self: center;
+      margin: 0;
+      accent-color: var(--accent);
+    }
+
+    .row-list .done {
+      color: var(--muted);
+      text-decoration: line-through;
+    }
+
+    .note-form {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 8px;
+    }
+
+    .note-form input {
+      flex: 1 1 180px;
+      min-width: 0;
+    }
+
     .pb-list {
       max-height: none;
     }
@@ -1774,6 +1814,19 @@
           </div>
         </div>
         <div class="stack">
+          <div class="card">
+            <h2>Notebook <span class="meta-note" id="noteMeta"></span></h2>
+            <p class="hint" id="noteHint"></p>
+            <ul class="row-list" id="planList" aria-label="Plan" hidden></ul>
+            <ul class="row-list" id="noteList" aria-label="Notes" hidden></ul>
+            <form id="noteForm" class="note-form">
+              <label for="noteText" class="visually-hidden">A step or a note</label>
+              <input id="noteText" type="text" maxlength="280" autocomplete="off" required
+                placeholder="A step or a note">
+              <button type="submit" value="[ ] ">Add step</button>
+              <button type="submit" value="">Add note</button>
+            </form>
+          </div>
           <div class="card">
             <h2>
               <span>Staged Edits</span>
@@ -2220,7 +2273,7 @@
       renderSetup(doc, data.paths || doc.paths || {}, svc, data.clients || [], data.templates || []);
     }
 
-    const sessionSig = { journal: "", draft: "", hand: "", pb: "" };
+    const sessionSig = { journal: "", draft: "", hand: "", pb: "", note: "" };
     const guideCache = new Map();
     const AREA_LABEL = {
       names: "names", colors: "colours", patterns: "patterns", playlist: "playlist",
@@ -2298,6 +2351,33 @@
         $("draftApplyBtn").textContent = queue.length ? `Apply ${queue.length} staged edit${queue.length === 1 ? "" : "s"}` : "Apply staged edits";
         $("draftApplyBtn").disabled = !queue.length;
         $("draftDiscardBtn").disabled = !queue.length && !ses.damaged;
+      }
+
+      const book = ses.notebook || {};
+      const nSig = JSON.stringify(book);
+      if (nSig !== sessionSig.note) {
+        sessionSig.note = nSig;
+        const plan = book.plan || [];
+        const notes = [...(book.notes || []).slice().reverse().map((t) => [t, ""]), ...((book.all || {}).notes || []).map((t) => [t, "every project"])];
+        const done = plan.filter((s) => s.startsWith("[x]")).length;
+        $("noteMeta").textContent = [book.project, plan.length ? `${done} of ${plan.length} done` : ""].filter(Boolean).join(", ");
+        $("noteHint").textContent = !book.project
+          ? "Save the project in FL Studio first: its notebook is kept under its name."
+          : book.from_version ? `From ${book.from_version}. The first change here copies it to this version.`
+            : plan.length || notes.length ? "Every AI client reads this before it goes on."
+              : "Nothing here yet. AI clients keep their plan and notes with the project, and so can you: the next session reads them first.";
+        const remove = (text) => `<button type="button" class="compact" data-arm data-note="${esc(`[-] ${text}`)}" aria-label="Remove ${esc(text)}">Remove</button>`;
+        $("planList").hidden = !plan.length;
+        $("planList").innerHTML = plan.map((s) => {
+          const [on, text] = [s.startsWith("[x]"), s.slice(4)];
+          return `<li><label><input type="checkbox" data-step="${esc(text)}"${on ? " checked" : ""}><span${on ? ' class="done"' : ""}>${esc(text)}</span></label>${remove(text)}</li>`;
+        }).join("");
+        $("noteList").hidden = !notes.length;
+        $("noteList").innerHTML = notes.map(([text, scope]) => {
+          const [, day, body] = /^(\d{4}-\d\d-\d\d)?\s*([^]*)$/.exec(text);
+          return `<li><span class="n">${esc(day || scope)}</span><span class="call">${esc(body)}</span>${remove(text)}</li>`;
+        }).join("");
+        for (const el of $("noteForm").elements) el.disabled = !book.project;
       }
 
       const edits = (studio.hand_edits || []).slice().reverse();
@@ -3286,6 +3366,10 @@
         await runAction({ action: "draft_mode", on }, on ? "Draft mode on" : "Draft mode off");
         return;
       }
+      if (ev.target.closest("[data-note]")) {
+        await runAction({ action: "note", text: ev.target.closest("[data-note]").dataset.note }, "Removed from the notebook");
+        return;
+      }
       if (ev.target.closest("[data-draft-drop]")) {
         const n = Number(ev.target.closest("[data-draft-drop]").dataset.draftDrop);
         await runAction({ action: "draft_discard", n }, `Dropped staged edit ${n}`);
@@ -3445,6 +3529,20 @@
     $("apartCutBtn").addEventListener("click", () => listenApart(true));
     $("mixCheckBtn").addEventListener("click", () => mixCheck(false));
     $("mixHearBtn").addEventListener("click", hearLoudest);
+
+    $("noteForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const text = $("noteText").value.trim();
+      const out = text && await runAction({ action: "note", text: (e.submitter?.value || "") + text }, "Written to the notebook");
+      if (out?.ok) $("noteText").value = "";
+      $("noteText").focus();
+    });
+    $("planList").addEventListener("change", async (e) => {
+      const { step } = e.target.dataset;
+      const out = await runAction({ action: "note", text: `[${e.target.checked ? "x" : " "}] ${step}` }, `${e.target.checked ? "Ticked" : "Opened"} ${step}`);
+      if (!out?.ok) sessionSig.note = "";  // draw it as it is
+      [...$("planList").querySelectorAll("input")].find((el) => el.dataset.step === step)?.focus();
+    });
 
     $("composeForm").addEventListener("submit", async (e) => {
       e.preventDefault();

@@ -281,7 +281,7 @@ async def test_prompts_carry_the_task_and_the_guides():
         assert names == [
             "make_beat", "mix_check", "master", "fix_connection", "load_plugin", "drum_groove",
             "bassline", "arrange_song", "design_sound", "seat_vocal", "match_reference", "deliver",
-            "review_project", "careful_edit",
+            "review_project", "careful_edit", "continue_project",
         ]  # fmt: skip
         beat = await client.get_prompt("make_beat", {"genre": "house", "mood": "dark"})
         text = beat.messages[0].content.text
@@ -310,6 +310,7 @@ async def test_prompts_carry_the_task_and_the_guides():
             ("deliver", {"formats": "wav, stems"}, "Export the open", "# Export and deliver"),
             ("review_project", {}, "Review the open FL Studio project", "# Review a project"),
             ("careful_edit", {"request": "rename"}, "Do this in the open", "# Edit a real"),
+            ("continue_project", {}, "Go on with the open", "# Go on where"),
         ):  # fmt: skip
             text = (await client.get_prompt(name, args)).messages[0].content.text
             assert text.startswith(opening) and heading in text, name

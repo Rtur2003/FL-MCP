@@ -27,7 +27,18 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from fl_mcp import __version__, desk, draft, guides, localonly, mixing, paths, produce, telemetry
+from fl_mcp import (
+    __version__,
+    desk,
+    draft,
+    guides,
+    localonly,
+    mixing,
+    notebook,
+    paths,
+    produce,
+    telemetry,
+)
 from fl_mcp.bridge import DEFAULT_PORT, Bridge, FLError, match_port
 from fl_mcp.install import targets
 
@@ -169,10 +180,11 @@ def _hand_edits(b: Any, status: dict[str, Any]) -> dict[str, Any]:
     return {"hand_edits": log[-HAND_EDITS_KEPT:], "feed_epoch": epoch}
 
 
-def session_info() -> dict[str, Any]:
-    """Draft mode with its queue, and the playbooks an AI client can open."""
+def session_info(title: str | None = None) -> dict[str, Any]:
+    """Draft mode with its queue, the project's notebook, and the playbooks a client can open."""
     return {
         **draft.brief(),
+        "notebook": notebook.read(title),
         "playbooks": [
             {"key": t.key, "title": t.title, "when": t.when} for t in guides.TOPICS.values()
         ],
@@ -282,7 +294,7 @@ def build_state(
         },
         "traffic": telemetry.read_traffic(limit=limit, kind=kind, only_errors=only_errors),
         "studio": snap,
-        "session": session_info(),
+        "session": session_info(proj_title),
         "context": telemetry.load_context_layers(proj_title),
         "doctor": _lately("doctor", 6, doctor_info, reuse),
         "paths": paths.diagnostics(),
@@ -685,6 +697,8 @@ def _edits(action: str, body: dict[str, Any]) -> str | None:
         return "mute the trigger while measuring" if body.get("measure") else "set a sidechain"
     if action == "mix" and body.get("fix"):
         return "fix the mix"
+    if action == "note":
+        return "write notes"
     return None
 
 
@@ -729,6 +743,10 @@ def dispatch_action(
             return _act_bridge(action, body, get_bridge, bridge_factory)
         if action in ("draft_apply", "checkpoint", "rollback"):
             return _act_session(action, body, get_bridge, bridge_factory)
+        if action == "note":
+            title = (telemetry.read_snapshot().get("status") or {}).get("title")
+            written = notebook.write(title, str(body.get("text") or ""))
+            return {"ok": True, "action": action, "result": written}
         if action == "listen":
             return _act_listen(body, get_bridge)
         if action == "sidechain":
