@@ -1,3 +1,4 @@
+import argparse
 import json
 import os
 import re
@@ -504,3 +505,33 @@ def test_install_only_copies(monkeypatch, tmp_path):
     (tmp_path / "Settings").mkdir()
     assert all(p.is_file() for p in install.install(tmp_path, tmp_path / "notes"))
     assert not registry.written
+
+
+def test_every_command_and_flag_a_text_names_exists(monkeypatch):
+    built = {}
+
+    def stop(parser, *args, **kwargs):
+        built["parser"] = parser
+        raise SystemExit(0)
+
+    monkeypatch.setattr(argparse.ArgumentParser, "parse_args", stop)
+    with pytest.raises(SystemExit):
+        cli.main()
+    commands = next(
+        a.choices for a in built["parser"]._actions if isinstance(a, argparse._SubParsersAction)
+    )
+    root = Path(__file__).parents[1]
+    texts = [root / "README.md", *(root / "docs").glob("*.md")]
+    texts += (root / "src" / "fl_mcp" / "data").rglob("*.md")
+    wrong = []
+    for path in texts:
+        for call in re.findall(r"(?<![\w/-])fl-mcp ([a-z][^`\n;|#]*)", path.read_text("utf-8")):
+            name, *rest = call.split()
+            if name not in commands:
+                continue  # prose: "fl-mcp is ..."
+            known = {flag for action in commands[name]._actions for flag in action.option_strings}
+            flags = re.findall(r"(?<![\w-])--[a-z][\w-]*", " ".join(rest))
+            wrong += [f"{path.name}: {name} {flag}" for flag in flags if flag not in known]
+        for name in re.findall(r"`fl-mcp ([a-z][\w-]*)[^`]*`", path.read_text("utf-8")):
+            wrong += [] if name in commands else [f"{path.name}: {name}"]
+    assert wrong == []
