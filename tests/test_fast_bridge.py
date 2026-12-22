@@ -530,3 +530,18 @@ async def test_tools_reach_history_checkpoint_rollback_and_the_live_api(fl, monk
     monkeypatch.setenv("FL_MCP_READONLY", "1")
     assert "rows" in await run("fl_transport", {"action": "history"})
     assert "read-only" in await run("fl_transport", {"action": "rollback"}, expect_error=True)
+
+
+def test_rollback_restores_the_tempo_and_a_long_pattern(fl):
+    fl.fake.enable_history()
+    was = fl.fake.bpm
+    fl.call({"o": "steps", "c": 0, "on": [0, 40]})
+    fl.call({"o": "undo", "a": "mark"})
+    fl.call({"o": "tr", "a": "tempo", "v": 90})
+    fl.call({"o": "tr", "a": "tempo", "v": 91.5})
+    fl.call({"o": "steps", "c": 0, "clear": 1})
+    back = fl.call({"o": "undo", "a": "to"})
+    assert fl.fake.bpm == was and back["restored"] == 3
+    assert fl.call({"o": "steps", "c": 0, "n": 64})["on"] == [0, 40]
+    fl.call({"o": "undo", "a": "forward", "n": 3})
+    assert "areas" not in fl.call({"o": "changes", "since": 0})  # none of it looks like a hand edit

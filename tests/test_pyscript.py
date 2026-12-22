@@ -205,3 +205,19 @@ def test_baked_fallback_applies_when_file_io_is_blocked(roll, tmp_path, monkeypa
         ns["apply"]()
     assert not roll.messages, roll.messages
     assert [n.number for n in roll.score.notes] == [64]
+
+
+def test_a_note_that_cannot_be_read_leaves_the_roll_as_it_was(roll):
+    roll.queue([[60, 0, 1, 100]])
+    roll.load().apply()
+    roll.queue([[50, 0, 1, 100], [52, 1, 1, 100, {"pan": "left"}]], replace=True, serial=8)
+    roll.load().apply()
+    assert [n.number for n in roll.score.notes] == [60] and "could not convert" in roll.messages[-1]
+
+
+def test_note_properties_arrive_as_numbers(roll):
+    roll.queue([[60, 0, 1, 100, {"pan": "0.25", "pitchofs": 10.0, "rel": 1}]])
+    roll.load().apply()
+    note = roll.score.notes[0]
+    assert note.pan == 0.25 and note.release == 1.0
+    assert note.pitchofs == 10 and isinstance(note.pitchofs, int)
