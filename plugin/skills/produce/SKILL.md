@@ -37,7 +37,7 @@ One request becomes a playable, varied, in-key arrangement in FL Studio; then it
 
 ## Notes into the piano roll
 
-`fl_notes` queues notes (`[midi, start_beat, length_beats, vel]`) or chord progressions in either beat offset (`Am7@0:4`) or `bar|beat` + note value notation (`Dm7@2|1:n/8, G7@2|3:1/4@95`), and applies optional musical transforms via `transform="humanize:10,swing:60,snap:A minor,legato:0.95,ratchet:3"`. Passing `transform` without `notes` transforms the current `state.json` notes directly.
+`fl_notes` queues notes (`[midi, start_beat, length_beats, vel]`) or chord progressions in either beat offset (`Am7@0:4`) or `bar|beat` + note value notation (`Dm7@2|1:n/8, G7@2|3:1/4@95`), and applies optional musical transforms via `transform="humanize:10,swing:60,snap:A minor,legato:0.95,ratchet:3"`. Passing `transform` without `notes` transforms the notes of the last export (up to 1000) with their slides, colours and pan: run the script in that roll first.
 
 Every queue write updates `inbox.json` AND embeds `_BAKED` into the installed `FL MCP.pyscript` (so sandboxed FL 25.2.5+ builds work reliably). Pass `apply=true` (when `fl_desk` is enabled) or run **Tools > Scripting > FL MCP** manually — it **applies immediately (no Accept dialog)**, merges `(pitch, time, color)` in place, and writes back `state.json`. Verify with `fl_notes read=true` (which also returns compact `summary` stats). MIDI 60 is C4 (labeled C5 in FL).
 

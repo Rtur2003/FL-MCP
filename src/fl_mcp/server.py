@@ -177,13 +177,15 @@ async def _hand_edits(epoch: Any) -> dict[str, Any] | None:
     epochs; the first look only notes where the count stands."""
     if not isinstance(epoch, int):
         return None  # an older controller script
-    last, _FEED["epoch"] = _FEED["epoch"], epoch
+    last = _FEED["epoch"]
     if last is None or epoch <= last:
+        _FEED["epoch"] = epoch
         return None
     try:
         found = await _fl({"o": "changes", "since": last})
     except ToolError:
-        return None
+        return None  # the next look asks again
+    _FEED["epoch"] = epoch
     found.pop("e", None)
     if found:
         found["note"] = "edited by hand in FL since your last fl_status: read these again"
@@ -535,6 +537,36 @@ def _delete_spec(row: list[float]) -> list[float]:
     return out
 
 
+def _one_per_place(rows: list[list[Any]]) -> list[list[Any]]:
+    """The roll script writes one note for a pitch, start and colour: the last one given."""
+    last: dict[tuple[Any, ...], list[Any]] = {}
+    for row in rows:
+        extra = row[4] if len(row) > 4 else {}
+        last[row[0], round(row[1], 4), extra.get("color", extra.get("c", 0))] = row
+    return list(last.values())
+
+
+def _exported_notes(state: Any) -> list[list[Any]]:
+    """The notes of the last export with all that they had in the roll, to be written back."""
+    notes = state.get("notes") if isinstance(state, dict) else None
+    if not isinstance(notes, list) or not notes:
+        raise ToolError(
+            "No export to transform: run Tools > Scripting > FL MCP in that roll first."
+        )
+    total = max(len(notes), int(state.get("count") or 0))
+    if total > 1000:
+        raise ToolError(
+            f"the roll has {total} notes and a transform writes back at most 1000: pass the notes "
+            "to change in parts, with delete for the old ones"
+        )
+    extras = state.get("extras") or {}
+    rows = []
+    for k, (pitch, start, length, velocity) in enumerate(n[:4] for n in notes):
+        row = [pitch, start, max(length, 0.0001), max(1, velocity)]
+        rows.append(_note([*row, extras[str(k)]] if str(k) in extras else row))
+    return rows
+
+
 async def fl_notes(
     notes: Annotated[
         list[list[Any]] | None,
@@ -562,6 +594,9 @@ async def fl_notes(
         inbox = folder / "inbox.json"
         existed = inbox.exists()
         inbox.unlink(missing_ok=True)
+        from fl_mcp import install
+
+        await _thread(install.bake_piano_roll_script, {}, None, folder)  # its copy of the queue
         return _out({"cleared_queue": existed})
     if read:
         try:
@@ -605,17 +640,22 @@ async def fl_notes(
         except ValueError as exc:
             raise ToolError(str(exc)) from None
     replace_flag = bool(replace or clear == "roll")
+    exported: dict[str, Any] | None = None
     if transform and not rows and not delete and not replace_flag:
-        state = _read_json(folder / "state.json")
-        if state and isinstance(state.get("notes"), list) and state["notes"]:
-            rows = [_note(n[:4]) for n in state["notes"][:1000]]
-            replace_flag = True
+        try:
+            exported = _read_json(folder / "state.json")
+        except ValueError:
+            exported = None
+        rows, replace_flag = _exported_notes(exported), True
     if transform and rows:
         try:
             rows = theory.transform_notes(rows, transform)
         except ValueError as exc:
             raise ToolError(str(exc)) from None
     del_rows = [_delete_spec(d) for d in (delete or [])]
+    given = len(rows)
+    rows = _one_per_place(rows)
+    joined = {"joined": given - len(rows)} if given > len(rows) else {}
     if preview:
         if not rows:
             raise ToolError("preview needs notes or chords")
@@ -639,12 +679,20 @@ async def fl_notes(
         return _out({"previewed": len(played), "channel": target_ch})
     if not rows and not del_rows and not replace_flag:
         raise ToolError("pass notes, chords, delete, clear, or read=true")
-    if len(rows) > 1000 or len(del_rows) > 500:
+    if given > 1000 or len(del_rows) > 500:
         raise ToolError("at most 1000 notes and 500 deletes per call")
     if apply and not desk.enabled():
         raise ToolError("apply=true needs desktop control (`fl-mcp desktop on`)")
     roll = await _fl({"o": "roll", "c": channel, "p": pattern})
+    here = [roll["ch"], roll["pat"]]
+    if exported and exported.get("at", here) != here:
+        of = exported["at"]
+        raise ToolError(
+            f"the last export is of channel {of[0]}, pattern {of[1]}, not of channel {here[0]}, "
+            f"pattern {here[1]}: run Tools > Scripting > FL MCP in this roll first"
+        )
     payload: dict[str, Any] = {
+        "at": here,
         "serial": secrets.randbelow(2**31),
         "replace": replace_flag,
         "notes": rows,
@@ -664,6 +712,7 @@ async def fl_notes(
         return _out(
             {
                 "queued": len(rows),
+                **joined,
                 "deleted": len(del_rows),
                 "channel": roll["ch"],
                 "pattern": roll["pat"],
@@ -674,6 +723,7 @@ async def fl_notes(
     return _out(
         {
             "queued": len(rows),
+            **joined,
             "deleted": len(del_rows),
             "cleared": replace_flag,
             "channel": roll["ch"],

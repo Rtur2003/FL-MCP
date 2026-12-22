@@ -108,6 +108,10 @@ def _extra_out(n):
         out["pitchofs"] = int(n.pitchofs)
     if getattr(n, "repeats", 0):
         out["repeats"] = int(n.repeats)
+    for attr in ("pan", "release", "fcut", "fres"):
+        val = getattr(n, attr, 0.5)
+        if abs(val - 0.5) > 0.001:
+            out[attr] = round(val, 4)
     return out
 
 
@@ -202,6 +206,8 @@ def _run():
     }
     if hasattr(score, "tsnum") and hasattr(score, "tsden"):
         state["tsig"] = [int(score.tsnum), int(score.tsden)]
+    if queue and not already_applied and queue.get("at"):
+        state["at"] = queue["at"]
     if extras:
         state["extras"] = extras
     if markers:

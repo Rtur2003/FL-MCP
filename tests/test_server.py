@@ -809,3 +809,52 @@ async def test_a_parameter_the_tool_does_not_have_is_refused_by_name(wired):
     assert server._near("zz", ["track", "index"]) is None
     unknown = await run("fl_status", {"colour": 1}, expect_error=True)
     assert "has no parameter 'colour'. Its parameters:" in unknown  # nothing near: no guess
+
+
+def export(folder, notes, **more):
+    state = {"ts": 1, "serial": 1, "count": len(notes), "notes": notes, **more}
+    (folder / "state.json").write_text(json.dumps(state), encoding="utf-8")
+
+
+async def test_a_transform_of_the_roll_keeps_all_the_notes_have(wired):
+    export(wired.dir, [[60, 0, 1, 100], [62, 1, 1, 0]], extras={"0": {"slide": True, "c": 3}})
+    out = await run("fl_notes", {"transform": "transpose=12"})
+    assert out["queued"] == 2 and out["cleared"] is True
+    inbox = json.loads((wired.dir / "inbox.json").read_text(encoding="utf-8"))
+    assert inbox["notes"] == [[72, 0, 1, 100, {"slide": True, "c": 3}], [74, 1, 1, 1]]
+
+
+@pytest.mark.parametrize(
+    "state, message",
+    [
+        ({"notes": []}, "No export to transform"),
+        ({"notes": [[60, k / 4, 0.2, 90] for k in range(1001)]}, "has 1001 notes"),
+        ({"notes": [[60, 0, 1, 90]], "count": 2500}, "has 2500 notes"),
+        ({"notes": [[60, 0, 1, 90]], "at": [5, 9]}, "is of channel 5, pattern 9, not of"),
+        ({"notes": [[120, 0, 1, 90]]}, "takes note 120 out of 0-127"),
+    ],
+)
+async def test_a_transform_that_would_lose_notes_is_refused(wired, state, message):
+    export(wired.dir, **state)
+    text = await run("fl_notes", {"transform": "transpose=12", "channel": 0}, expect_error=True)
+    assert message in text and not (wired.dir / "inbox.json").exists()
+
+
+async def test_notes_on_one_place_are_counted_once(wired):
+    notes = [[60, 0, 1, 90], [60, 0, 2, 100], [60, 0, 1, 90, {"color": 4}], [64, 0, 1]]
+    out = await run("fl_notes", {"notes": notes})
+    assert (out["queued"], out["joined"]) == (3, 1)
+    inbox = json.loads((wired.dir / "inbox.json").read_text(encoding="utf-8"))
+    assert inbox["notes"][0] == [60, 0, 2, 100]
+
+
+async def test_clearing_the_queue_also_clears_the_copy_in_the_script(wired, monkeypatch, tmp_path):
+    from fl_mcp import install
+
+    script = tmp_path / "FL MCP.pyscript"
+    script.write_text('DIR = "x"\n_BAKED = None  # @BAKED@\n', encoding="utf-8")
+    monkeypatch.setattr(install, "targets", lambda _dir=None: (tmp_path / "device.py", script))
+    await run("fl_notes", {"notes": [[61, 0, 1]]})
+    assert "[61, 0.0, 1.0, 100]" in script.read_text(encoding="utf-8")
+    assert await run("fl_notes", {"clear": "queue"}) == {"cleared_queue": True}
+    assert "_BAKED = {}  # @BAKED@" in script.read_text(encoding="utf-8")
