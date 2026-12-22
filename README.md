@@ -68,7 +68,7 @@ claude mcp add --scope user fl-studio -- uvx --python 3.12 --from "fl-mcp[audio]
 
 **6. Sounds and scripts (optional):** `fl-mcp vault download` fetches two SoundFonts, drum one-shots, reverb impulses, single-cycle waveforms and two small AI models, and puts 24 scores and five piano roll scripts into FL Studio's folders. Most of the download is one SoundFont of 148 MB; `--target samples|irs|waveforms|soundfonts|models|midi|fl-files` takes one part. It prints the licence of the sample sources: read it before you release music with them.
 
-Claude Desktop can instead install the `.mcpb` extension (`python packaging/build_mcpb.py` builds it); full release bundles (wheel, sdist, `.mcpb`, Claude Code plugin zip, standalone FL scripts bundle, `SHA256SUMS.txt`) are built via `python packaging/build_release.py` or automatically when a `v*` tag is pushed.
+Claude Desktop can instead install the `.mcpb` extension (`python packaging/build_mcpb.py` builds it); full release bundles (wheel, sdist, `.mcpb`, Claude Code plugin zip, standalone FL scripts bundle, `SHA256SUMS.txt`) are built via `python packaging/build_release.py` or automatically when a `v*` tag is pushed. For releases after 0.6.0, `gh attestation verify <file> --repo Rtur2003/FL-MCP` shows that a file was built by this repository's release workflow.
 
 
 ### Studio desktop app, background service & live traffic inspector
@@ -239,7 +239,7 @@ This repository builds an **unmetered** server: nothing needs a licence. A comme
 | `FL_MCP_ALLOWED_HOSTS` | unset | more names under which the service may be reached (comma-separated), for a proxy or tunnel in front of it or a server started with `--host 0.0.0.0` |
 | `FL_MCP_READONLY` | unset | `1` blocks all mutating bridge/project/note operations safely, for the tools and for the Studio window's buttons |
 | `FL_MCP_SERVICE` | unset | licence service address (https); unset means unmetered |
-| `FL_MCP_LICENSE` | unset | licence key to sign in with automatically (set by the desktop extension and the plugin) |
+| `FL_MCP_LICENSE` | unset | licence key to sign in with automatically, for a build with a licence service |
 
 ## Troubleshooting
 

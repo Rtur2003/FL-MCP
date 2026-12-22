@@ -137,7 +137,7 @@ reachable by keyboard with a visible focus ring, no decoration that carries no i
 ### 1.0.0: a contract
 
 - The bridge protocol and the tool schema frozen under semantic versioning, with migration notes.
-- Signed release files and a documentation site.
+- A documentation site.
 - The self-test extended to every promise in this file.
 
 ## What it will not do
