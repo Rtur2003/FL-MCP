@@ -426,12 +426,12 @@ async def test_fl_produce_score_action(fl, monkeypatch, tmp_path):
                 ],
             }
         ),
-        encoding="utf-8",
+        encoding="utf-8-sig",  # as Windows PowerShell writes it
     )
-    out = await _call_tool(
-        "fl_produce", {"action": "score", "template": str(tpl), "plan": str(score_path)}
-    )
+    args = {"action": "score", "template": str(tpl), "plan": str(score_path)}
+    out = await _call_tool("fl_produce", args)
     assert Path(out["file"]).is_file() and out["clips"] == 1
+    assert (await _call_tool("fl_produce", args))["file"] != out["file"]
     assert out["articulation"] == {"Flute": "mono_wind"}
 
     err = await _call_tool("fl_produce", {"action": "score"}, expect_error=True)

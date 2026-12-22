@@ -164,7 +164,7 @@ def inspect_score(path: str | Path, out_dir: Path | None = None) -> dict[str, An
             saved.write_text(json.dumps(score), encoding="utf-8")
             report["score"] = str(saved)
         return report
-    score = json.loads(src.read_text(encoding="utf-8"))
+    score = json.loads(src.read_text(encoding="utf-8-sig"))
     if not isinstance(score, dict):
         raise ValueError("score json must be an object with a 'channels' list")
     return describe_score(score)

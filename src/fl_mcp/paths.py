@@ -37,6 +37,15 @@ def data_dir() -> Path:
     return Path(os.environ.get("FL_MCP_DIR") or Path.home() / ".fl-mcp").expanduser().resolve()
 
 
+def unused(path: Path) -> Path:
+    """`path`, or `path` with a number when a file of that name is already there."""
+    found, k = path, 1
+    while found.exists():
+        k += 1
+        found = path.with_name(f"{path.stem}-{k}{path.suffix}")
+    return found
+
+
 def logs_dir() -> Path:
     """Folder for persistent daemon logs."""
     return data_dir() / "logs"

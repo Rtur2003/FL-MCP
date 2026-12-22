@@ -656,7 +656,7 @@ def arrange_flp(
     ends = [c["position"] + c["length"] for c in stays]
     project.set_end_marker(max([bar_cursor * bar_ticks, *ends]), create=True)
     slug = re.sub(r"[^a-z0-9_-]+", "-", src.stem.lower()).strip("-") or "project"
-    out_path = paths.data_dir() / "out" / f"arranged-{slug}-{int(time.time())}.flp"
+    out_path = paths.unused(paths.data_dir() / "out" / f"arranged-{slug}-{int(time.time())}.flp")
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_bytes(project.dumps())
     ver = flp.Flp.parse(out_path.read_bytes()).verify()

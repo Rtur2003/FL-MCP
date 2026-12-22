@@ -288,7 +288,7 @@ def test_arrange_keeps_what_it_does_not_lay_out(monkeypatch, tmp_path):
     assert placed | set(kept["not_placed"]) == set(range(1, 16)) and kept["not_placed"]
 
     gone = produce.arrange_flp(src, "short", True)
-    assert "kept_clips" not in gone
+    assert "kept_clips" not in gone and gone["file"] != kept["file"]
     assert auto not in {c.get("pattern") for c in Flp.open(gone["file"]).playlist_items()}
 
 

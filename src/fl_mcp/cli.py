@@ -1088,7 +1088,7 @@ def main(argv: list[str] | None = None) -> None:
         from fl_mcp import flp
 
         try:
-            data = json.loads(Path(args.score_json).read_text(encoding="utf-8"))
+            data = json.loads(Path(args.score_json).read_text(encoding="utf-8-sig"))
             res = flp.build_from_score(
                 args.template,
                 data,
