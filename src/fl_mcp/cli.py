@@ -470,6 +470,11 @@ def _setup(args: argparse.Namespace) -> int:
         print(f"Register with {clients.CLIENTS[args.client][0]} ({where}):\n{text}\n")
     try:
         Bridge().call({"o": "ping"})
+        # an answer came through the port, whatever its name is
+        failed = [name for name, ok, _ in steps if not ok and name != "midi port"]
+        if failed:
+            print(f"FL Studio answers, but this step failed: {', '.join(failed)}. See [!!] above.")
+            return 1
         print("FL Studio answers. Run `fl-mcp selftest` to check every feature.")
         return 0
     except FLError as exc:
@@ -968,7 +973,11 @@ def main(argv: list[str] | None = None) -> None:
                     print(f"  [error] {line}", file=sys.stderr)
             raise SystemExit(0 if res["ok"] else 1)
         if args.action == "rules":
-            res = vault.install_rules(workspace=args.workspace)
+            try:
+                res = vault.install_rules(workspace=args.workspace)
+            except (OSError, ValueError) as exc:
+                print(exc, file=sys.stderr)
+                raise SystemExit(1) from None
             if args.json:
                 print(json.dumps(res, indent=2, ensure_ascii=False))
             else:
@@ -1115,7 +1124,7 @@ def main(argv: list[str] | None = None) -> None:
         from fl_mcp import deliver
 
         try:
-            data = json.loads(Path(args.score_json).read_text(encoding="utf-8"))
+            data = json.loads(Path(args.score_json).read_text(encoding="utf-8-sig"))
             res = deliver.package(
                 data,
                 args.out,

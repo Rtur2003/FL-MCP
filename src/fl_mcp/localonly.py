@@ -69,8 +69,11 @@ def refusal(path: str, headers: Mapping[str, str], bound: str) -> tuple[int, str
         # a proxy may pass its own name on in Origin only
         if netloc.lower() != host.lower() and not _listed(_hostname(netloc)):
             return 403, "requests from other web pages are refused"
-    elif path.startswith("/api/") and headers.get("sec-fetch-site") in ("cross-site", "same-site"):
-        return 403, "requests from other web pages are refused"
+    elif headers.get("sec-fetch-site") in ("cross-site", "same-site"):
+        # a link to the Studio may stand anywhere; a page may not load it into itself
+        opened = headers.get("sec-fetch-dest", "document") == "document"
+        if path.startswith("/api/") or not opened:
+            return 403, "requests from other web pages are refused"
     return None
 
 

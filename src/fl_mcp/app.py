@@ -728,9 +728,7 @@ def install_app_shortcut(*, base_dir: Path | None = None) -> dict[str, Any]:
     png_data = load_asset("icon-256.png")
     if png_data:
         (icons_dir / "fl-mcp-studio.png").write_bytes(png_data[0])
-    import shlex
-
-    cmdline = " ".join(shlex.quote(x) for x in [exe, *args])
+    cmdline = " ".join(map(_desktop_word, [exe, *args]))
     desktop = apps_dir / "fl-mcp-studio.desktop"
     desktop.write_text(
         "[Desktop Entry]\n"
@@ -745,6 +743,16 @@ def install_app_shortcut(*, base_dir: Path | None = None) -> dict[str, Any]:
         encoding="utf-8",
     )
     return {"os": os_name, "arch": normalize_arch(), "path": str(desktop)}
+
+
+def _desktop_word(arg: str) -> str:
+    """One word of the `Exec` line of a `.desktop` file: quoted for the line, then as a string
+    of the file, where a backslash is written twice."""
+    arg = arg.replace("%", "%%")
+    if re.fullmatch(r"[\w@%+=:,./-]+", arg):
+        return arg
+    quoted = '"' + re.sub(r'(["`$\\])', r"\\\1", arg) + '"'
+    return quoted.replace("\\", "\\\\")
 
 
 def launch_app(

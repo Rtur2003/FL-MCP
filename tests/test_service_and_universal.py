@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from fl_mcp import cli, clients, dashboard, paths, server, service_daemon
+from fl_mcp import app, cli, clients, dashboard, paths, server, service_daemon
 from fl_mcp.assets import load_asset
 
 pytestmark = pytest.mark.anyio
@@ -295,6 +295,23 @@ def test_service_pid_cleanup_and_autostart_generators(tmp_path, monkeypatch, cap
         cli.main(["service", "status", "--json"])
     assert ex.value.code == 0
     assert json.loads(capsys.readouterr().out)["running"] is False
+
+
+def test_launchers_quote_paths_the_way_their_system_reads_them():
+    import plistlib
+
+    argv = ["/home/r&d/50% $new/fl-mcp", 'say "hi"', "--port", "8765"]
+    plist = plistlib.loads(
+        service_daemon._render_launchd_plist(argv, Path("/tmp/a&b.log")).encode("utf-8")
+    )
+    assert plist["ProgramArguments"] == argv
+    assert Path(plist["StandardOutPath"]) == Path("/tmp/a&b.log")
+    unit = service_daemon._render_systemd_unit(argv)
+    line = next(row for row in unit.splitlines() if row.startswith("ExecStart="))
+    assert line == ('ExecStart="/home/r&d/50%% $$new/fl-mcp" "say \\"hi\\"" --port 8765')
+    assert app._desktop_word("/usr/bin/fl-mcp") == "/usr/bin/fl-mcp"
+    assert app._desktop_word("/home/me/50% off/x") == '"/home/me/50%% off/x"'
+    assert app._desktop_word("/opt/$x y") == '"/opt/\\\\$x y"'
 
 
 def test_mcpb_bundle_contains_icon_and_assets(tmp_path):

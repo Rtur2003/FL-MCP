@@ -345,6 +345,33 @@ def test_a_client_is_registered_at_the_services_address_not_the_windows(monkeypa
     assert dashboard.dispatch_action({**ask, "start_service": True}, http_port=8765)["ok"] is True
 
 
+def test_auto_setup_that_missed_a_step_is_not_ok(monkeypatch, tmp_path):
+    from fl_mcp import clients, install, service_daemon
+
+    monkeypatch.setattr(install, "install", lambda *_a: [tmp_path / "x.py"])
+    monkeypatch.setattr(install, "ensure_loopmidi", lambda *_a, **_kw: {"ok": True})
+    monkeypatch.setattr(install, "diagnose_fl_midi", lambda *_a: {"configured": True})
+    monkeypatch.setattr(clients, "client_statuses", lambda: [])
+    monkeypatch.setattr(service_daemon, "start_daemon", lambda: {"mcp_url": "http://x/mcp"})
+    monkeypatch.setattr(clients, "install_all", lambda **_kw: [{"ok": True}])
+
+    def run():
+        return install.onboard(configure_midi=False, prewarm=False, desktop_mode=None)["ok"]
+
+    def fails(*_a, **_kw):
+        raise RuntimeError("no")
+
+    assert run() is True
+    with monkeypatch.context() as broken:
+        broken.setattr(service_daemon, "start_daemon", fails)
+        assert run() is False
+    with monkeypatch.context() as broken:
+        broken.setattr(clients, "install_all", lambda **_kw: [{"ok": True}, {"ok": False}])
+        assert run() is False
+    monkeypatch.setattr(clients, "install_all", fails)
+    assert run() is False
+
+
 def test_auto_setup_leaves_desktop_control_as_it_is(monkeypatch):
     seen = {}
     monkeypatch.setattr(install, "onboard", lambda **kw: seen.update(kw) or {"ok": True})

@@ -11,6 +11,10 @@ All notable changes to FL-MCP are documented here. The format follows
 ### Fixed
 - **"No answer from FL Studio" named a window that is not FL's**: any window with FL Studio in its title counted, such as a chat or a browser tab. Only windows of FL's own program count now, so the message says when FL is not running.
 - **`chop` with a value such as `nan`, `inf` or `gain 500`** ended in a raw Python error or asked for all of the memory. The answer names the option and its range.
+- **A mistake in a score** gave a raw Python error such as `list index out of range`. It is named by its place now: `channels[2] (Lead).events[14] note must be 0 to 131, got 200`. Fields that nothing reads, such as `volume` or `bpm`, are listed under `ignored` in the answer of `score` and `inspect`.
+- **Two channels of a score with the same name and no `id`** both got the notes of the second one.
+- **A channel's `color` as `"#ff8800"`** was dropped without a word.
+- **`fl-mcp deliver` with a score in beats** read the beats as seconds, so the chapters and the tempo of the MIDI files were wrong.
 - **`fl-mcp selftest` left a fader or a knob a hair off**: the mixer, rollback and plugin checks wrote back a reading rounded to four places. They write back the value as FL held it.
 - **`fl_param settings=` with one wrong name set the ones before it**: every name is looked up first now, and a wrong one changes nothing. When a value cannot be reached later in the list, the message names what is already set.
 - **`-18,5 dB` in `settings`** was cut at its comma. A comma between digits is a decimal point there as well.
@@ -36,6 +40,15 @@ All notable changes to FL-MCP are documented here. The format follows
 - **`transcribe ops=hum` heard a note and a key in silence**, and was sure of the tempo of a single note.
 - **`separate` with two songs of the same name**, such as `mix.wav` from two folders, wrote the second song's stems over the first's. The second gets a folder `mix-2`.
 - **`fl-mcp capture` stopped a song that was playing** and started it again at the end. It is filmed as it plays now.
+- **`fl-mcp setup` and Auto-Setup reported success** when the service, the scripts or the registration with an AI client had failed. They name the step now, and `setup` ends with exit code 1.
+- **A crash while an AI client's config or your `CLAUDE.md` was written** could leave half a file. Both are replaced in one step now, and keep their line ends.
+- **"Install Agent Rules" in the Studio** wrote `AGENTS.md` and `CLAUDE.md` into the folder the service happened to run in. It asks for the project's folder.
+- **Four buttons of the Studio** (poller, stop, clear log, rescan templates) said "done" when the request had failed.
+- **Autostart on macOS and Linux, and the Linux launcher**, did not start when the path held `&`, `%`, `$` or a quote.
+- **`fl-mcp renders --clean`** counted folders that Windows had kept because a file in them was open.
+- **Another web page could load the Studio into a frame.** Only a link opens it now.
+- **`fl_desk` in `polite` mode** waited for 1.2 s without input instead of the documented 1.5 s.
+- **The guides promised that a rollback brings a solo back.** It does not, because FL unmutes every mixer track when a solo is taken off; they say so now. They also name the EQ moves that `fl_mix action=fix` really makes, and the level of a vocal.
 - **An MP3 that could not be encoded** left a broken file in place of the one made before. Notes of a MIDI file that never end are kept, up to the end of their track. A section time such as `nan` is refused.
 - **A model or soundfont that came only in part** counted as installed for good. `fl-mcp vault download` checks the files it finds against the catalog's SHA-256 and fetches a damaged one again.
 - **Client configs with a byte order mark**, as Windows PowerShell writes them, were refused. On Python 3.10 Codex's `config.toml` was changed without a parser to check the result; it has one now (`tomli`), and an edit that would change another setting is refused.

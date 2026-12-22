@@ -60,6 +60,24 @@ def back_up(target: Path) -> Path:
     raise ValueError(f"too many backups beside {target}")
 
 
+def write_whole(target: Path, text: str) -> None:
+    """Replace a text file in one step, so that a crash or a full disk leaves the old one. A link
+    stays a link, and the file keeps its line ends and its rights."""
+    real = Path(os.path.realpath(target))
+    real.parent.mkdir(parents=True, exist_ok=True)
+    newline = None
+    if real.exists():
+        newline = "\r\n" if b"\r\n" in real.read_bytes() else "\n"
+    part = real.with_name(f"{real.name}.part-{os.getpid()}")
+    try:
+        part.write_text(text, encoding="utf-8", newline=newline)
+        if real.exists():
+            shutil.copymode(real, part)
+        patiently(lambda: os.replace(part, real))
+    finally:
+        part.unlink(missing_ok=True)
+
+
 def logs_dir() -> Path:
     """Folder for persistent daemon logs."""
     return data_dir() / "logs"

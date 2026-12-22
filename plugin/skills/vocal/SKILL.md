@@ -37,7 +37,7 @@ Reverb and delay go on sends, shared with the rest of the mix: `fl_mix action=bu
 
 ## Level
 
-The lead peaks between -8 and -6.5 dBFS, a little under the kick: `fl_mix action=balance targets="<vocal track>=-7"`. If it still disappears in a busy section, the answer is another cut on the backing, not more level.
+A vocal peaks between -8 and -6.5 dBFS, about as high as the kick. `balance` takes a lead for a synth and puts it at -14, so give the vocal's track its own target: `fl_mix action=balance targets="<vocal track>=-7"`. If it still disappears in a busy section, the answer is another cut on the backing, not more level.
 
 ## Checks before you say it is done
 

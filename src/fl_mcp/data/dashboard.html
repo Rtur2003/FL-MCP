@@ -2123,10 +2123,17 @@
             </span>
             <span style="display:inline-flex;gap:5px">
               <button type="button" class="compact primary" id="syncVaultBtn">Sync / Verify Vault</button>
-              <button type="button" class="compact" id="installRulesBtn">Install Agent Rules</button>
             </span>
           </h2>
           <ul class="checklist" id="vaultList"></ul>
+          <form id="rulesForm" class="inline-form" style="margin-top:10px">
+            <div class="field-inline" style="flex:1;min-width:200px">
+              <label for="rulesFolder">Project folder</label>
+              <input id="rulesFolder" name="workspace" type="text" required placeholder="folder that gets AGENTS.md and CLAUDE.md"
+                autocorrect="off" autocapitalize="none" spellcheck="false">
+            </div>
+            <button type="submit">Install Agent Rules</button>
+          </form>
         </div>
         <div class="card">
           <h2>
@@ -3397,6 +3404,26 @@
     // with the project the page shows: FL may have another one open by now
     const noteAction = (text) => ({ action: "note", text, project: latest?.session?.notebook?.project });
 
+    async function post(url, done, body, again = true) {
+      let failed = "";
+      try {
+        const res = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body || {}),
+        });
+        if (!res.ok) failed = (await res.json().catch(() => ({}))).error || `HTTP ${res.status}`;
+      } catch {
+        failed = "network error";
+      }
+      if (again) await refresh();
+      const msg = failed ? `Not done: ${failed}` : done;
+      $("actionStatus").textContent = msg;
+      $("actionStatus").classList.toggle("long", msg.length > 24);
+      announce(msg);
+      return !failed;
+    }
+
     async function runAction(payload, summary) {
       const tell = (msg) => {
         $("actionStatus").textContent = msg;
@@ -3554,10 +3581,6 @@
         await runAction({ action: "vault_download", target: "all" }, "Vault sync & verification");
         return;
       }
-      if (ev.target.closest("#installRulesBtn")) {
-        await runAction({ action: "vault_rules" }, "Installed autonomous agent rulebooks");
-        return;
-      }
       if (ev.target.closest("#toggleAutostartBtn")) {
         const enable = !(latest?.service?.autostart?.enabled);
         await runAction({ action: "autostart", enable }, enable ? "Autostart enabled" : "Autostart disabled");
@@ -3584,19 +3607,11 @@
       }
       if (ev.target.closest("#togglePollerBtn")) {
         const enabled = !(latest?.service?.poller?.enabled);
-        await fetch("/api/service/poll-config", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ enabled }),
-        });
-        announce(enabled ? "Poller resumed." : "Poller paused.");
-        await refresh();
+        await post("/api/service/poll-config", enabled ? "Poller resumed." : "Poller paused.", { enabled });
         return;
       }
       if (ev.target.closest("#stopServiceBtn")) {
-        await fetch("/api/service/stop", { method: "POST" });
-        setPill($("svcBadge"), "warn", "Stopping");
-        announce("Service stopping.");
+        if (await post("/api/service/stop", "Service stopping.", undefined, false)) setPill($("svcBadge"), "warn", "Stopping");
       }
     });
 
@@ -3608,6 +3623,12 @@
         return;
       }
       await runAction({ action: "transport", transport_action: "tempo", value: val }, `Tempo ${val} BPM`);
+    });
+
+    $("rulesForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const workspace = $("rulesFolder").value.trim();
+      await runAction({ action: "vault_rules", workspace }, `Agent rules in ${workspace}`);
     });
 
     $("chordForm").addEventListener("submit", async (e) => {
@@ -3696,16 +3717,12 @@
     });
 
     $("clearTrafficBtn").addEventListener("click", async () => {
-      await fetch("/api/traffic/clear", { method: "POST" });
       lastTrafficSig = "";
-      await refresh();
-      announce("Log cleared.");
+      await post("/api/traffic/clear", "Log cleared.");
     });
 
     $("refreshTplBtn").addEventListener("click", async () => {
-      await fetch("/api/templates/refresh", { method: "POST" });
-      await refresh();
-      announce("Templates rescanned.");
+      await post("/api/templates/refresh", "Templates rescanned.");
     });
 
     $("fKind").addEventListener("change", () => latest && renderTraffic(latest.traffic?.events || []));

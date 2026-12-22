@@ -479,7 +479,10 @@ def cleanup_renders(
                 continue
             size = sum(f.stat().st_size for f in d.rglob("*") if f.is_file())
             shutil.rmtree(d, ignore_errors=True)
-            removed += 1
+            if d.exists():  # a file in it is still open
+                size -= sum(f.stat().st_size for f in d.rglob("*") if f.is_file())
+            else:
+                removed += 1
             freed += size
         except OSError:
             continue

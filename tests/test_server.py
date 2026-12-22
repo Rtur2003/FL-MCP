@@ -9,6 +9,7 @@ from mcp import Client
 from mcp.server.mcpserver.exceptions import ToolError
 
 from fl_mcp import server
+from fl_mcp.bridge import FLError
 from tests.names import NAMES, NtOs
 
 pytestmark = pytest.mark.anyio
@@ -200,6 +201,18 @@ async def test_what_is_no_number_is_refused(tool, args):
             server._note(note)
     with pytest.raises(ToolError, match="velocity must be"):
         server._note([60, 0, 1, math.nan])
+
+
+async def test_a_change_whose_answer_is_too_long_is_said_to_be_made(wired, monkeypatch):
+    def too_long(req):
+        raise FLError("result too large, narrow the request")
+
+    monkeypatch.setattr(server.bridge, "call", too_long)
+    with pytest.raises(ToolError, match="the change itself was made"):
+        await server._fl({"o": "set", "k": "mixer", "i": 7, "p": {"vol": 0.5}})
+    with pytest.raises(ToolError) as read:
+        await server._fl({"o": "list", "k": "mixer"})
+    assert "was made" not in str(read.value)
 
 
 async def test_a_plugin_that_shows_a_new_value_late_is_read_again(wired, monkeypatch):

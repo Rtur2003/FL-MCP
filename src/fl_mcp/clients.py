@@ -474,10 +474,9 @@ def install_client(
     changed = updated != existing
     backup: str | None = None
     if not dry_run and changed:
-        target.parent.mkdir(parents=True, exist_ok=True)
         if target.exists():
             backup = str(paths.back_up(target))
-        target.write_text(updated, encoding="utf-8")
+        paths.write_whole(target, updated)
     return {
         "client": client,
         "label": CLIENTS[client][0],

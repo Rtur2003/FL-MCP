@@ -344,8 +344,8 @@ def test_setup_without_fl_data_says_so(monkeypatch, tmp_path, capsys):
     with pytest.raises(SystemExit) as info:
         cli.main(["setup", "--fl-dir", str(tmp_path / "nothing")])
     out = capsys.readouterr().out
-    assert info.value.code == 0 and "[!!] scripts" in out and "[ok] midi port" in out
-    assert "FL Studio answers" in out
+    assert info.value.code == 1 and "[!!] scripts" in out and "[ok] midi port" in out
+    assert "FL Studio answers, but this step failed: scripts" in out
 
 
 def test_desktop_cli_supports_stealth_polite_foreground(tmp_path, monkeypatch, capsys):

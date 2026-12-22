@@ -424,8 +424,10 @@ def _act_vault_download(body: dict[str, Any], _http_port: int) -> dict[str, Any]
 def _act_vault_rules(body: dict[str, Any], _http_port: int) -> dict[str, Any]:
     from fl_mcp import vault
 
-    ws = body.get("workspace") or None
-    res = vault.install_rules(workspace=ws)
+    folder = str(body.get("workspace") or "").strip().strip('"')
+    if not folder:  # the service runs in a folder of its own, which is nobody's project
+        raise ValueError("name the folder of the project that gets the rules")
+    res = vault.install_rules(workspace=folder)
     return {"ok": res["ok"], "action": "vault_rules", "result": res}
 
 

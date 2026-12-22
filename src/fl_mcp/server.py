@@ -156,7 +156,10 @@ async def _fl(req: dict[str, Any], *, live: bool = False) -> Any:
     try:
         return await anyio.to_thread.run_sync(bridge.call, req)
     except FLError as exc:
-        raise ToolError(str(exc)) from None
+        why = str(exc)
+        if not ro_op and "result too large" in why:
+            why += "; the change itself was made, so do not send it again"
+        raise ToolError(why) from None
 
 
 def _out(obj: Any) -> str:

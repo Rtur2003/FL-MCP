@@ -545,6 +545,11 @@ def test_dashboard_and_cli_new_commands(monkeypatch, tmp_path: Path, capsys):
         {"action": "cleanup_renders", "max_keep": 0, "max_age_hours": 0}
     )
     assert clean_res["ok"] is True and clean_res["removed"] == 1
+    old_render.mkdir()
+    with monkeypatch.context() as held:
+        held.setattr(render.shutil, "rmtree", lambda *_a, **_kw: None)  # a file is open
+        assert render.cleanup_renders(max_keep=0)["removed"] == 0
+    old_render.rmdir()
 
     monkeypatch.setattr(
         render, "launch_fl", lambda p=None: {"launched": True, "pid": 999, "project": p}

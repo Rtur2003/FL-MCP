@@ -251,7 +251,7 @@ class Desk:
         cur = mode()
         return cur if cur in MODES else DEFAULT_ON_MODE
 
-    def _wait_if_user_active(self, idle_threshold: float = 1.2, max_wait: float = 3.0) -> None:
+    def _wait_if_user_active(self, idle_threshold: float = 1.5, max_wait: float = 3.0) -> None:
         """In polite mode, wait briefly if the user is actively typing/moving the mouse."""
         if self.active_mode() != "polite":
             return

@@ -776,6 +776,7 @@ def onboard(
                     svc["autostart_error"] = str(exc)
             report["steps"]["service"] = {"ok": True, **svc}
         except Exception as exc:
+            report["ok"] = False
             report["steps"]["service"] = {"ok": False, "error": str(exc)}
 
     # 7. AI Client registration (installed clients when client=='all')
@@ -799,12 +800,14 @@ def onboard(
         else:
             cl_res = []
             ok_cl = True
+        report["ok"] = report["ok"] and ok_cl
         report["steps"]["clients"] = {
             "ok": ok_cl,
             "result": cl_res,
             "statuses": clients.client_statuses(),
         }
     except Exception as exc:
+        report["ok"] = False
         report["steps"]["clients"] = {"ok": False, "error": str(exc)}
 
     report["fl_diagnostics"] = diagnose_fl_midi(port)

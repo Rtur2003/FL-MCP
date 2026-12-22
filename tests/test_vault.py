@@ -150,6 +150,28 @@ def test_install_rules_is_idempotent(tmp_path):
     assert cursor.read_text(encoding="utf-8") == text
 
 
+def test_rules_leave_the_rest_of_the_file_alone(tmp_path, monkeypatch):
+    notes = tmp_path / "CLAUDE.md"
+    # an end marker that stands before the block belongs to no block
+    own = f"\ufeff# Notes\r\n{vault.RULE_END}\r\nKeep me.\r\n"
+    notes.write_bytes(own.encode("utf-8"))
+    for action in ("appended", "updated"):
+        done = vault.install_rules(tmp_path, targets=("claude",))["written"]
+        assert [w["action"] for w in done] == [action]
+        raw = notes.read_bytes()
+        assert raw.count(vault.RULE_BEGIN.encode()) == 1 and b"Keep me.\r\n" in raw
+        assert raw.count(b"\n") == raw.count(b"\r\n")  # its line ends stay
+
+    before = notes.read_bytes()
+    monkeypatch.setattr(vault, "all_rules_markdown", lambda: f"{vault.RULE_BEGIN}{vault.RULE_END}")
+    monkeypatch.setattr(paths.os, "replace", lambda *_a: (_ for _ in ()).throw(OSError("full")))
+    with pytest.raises(OSError, match="full"):
+        vault.install_rules(tmp_path, targets=("claude",))
+    assert notes.read_bytes() == before and [p.name for p in tmp_path.iterdir()] == ["CLAUDE.md"]
+    with pytest.raises(ValueError, match="no such folder"):
+        vault.install_rules(tmp_path / "typo")
+
+
 async def test_mcp_vault_and_rulebook_resources():
     async with Client(server.mcp) as c:
         res_list = (await c.list_resources()).resources

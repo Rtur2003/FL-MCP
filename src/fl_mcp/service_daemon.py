@@ -5,7 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-import shlex
+import re
 import signal
 import subprocess
 import sys
@@ -796,7 +796,10 @@ def _systemd_unit_path() -> Path:
 
 
 def _render_launchd_plist(argv: list[str], log_file: Path) -> str:
-    args_xml = "\n".join(f"    <string>{a}</string>" for a in argv)
+    from xml.sax.saxutils import escape
+
+    args_xml = "\n".join(f"    <string>{escape(a)}</string>" for a in argv)
+    log = escape(str(log_file))
     return (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
@@ -806,14 +809,23 @@ def _render_launchd_plist(argv: list[str], log_file: Path) -> str:
         f"  <key>ProgramArguments</key>\n  <array>\n{args_xml}\n  </array>\n"
         "  <key>RunAtLoad</key><true/>\n"
         "  <key>KeepAlive</key><false/>\n"
-        f"  <key>StandardOutPath</key><string>{log_file}</string>\n"
-        f"  <key>StandardErrorPath</key><string>{log_file}</string>\n"
+        f"  <key>StandardOutPath</key><string>{log}</string>\n"
+        f"  <key>StandardErrorPath</key><string>{log}</string>\n"
         "</dict>\n</plist>\n"
     )
 
 
+def _systemd_word(arg: str) -> str:
+    """systemd has quoting of its own, and reads `%` and `$` inside quotes too."""
+    arg = arg.replace("%", "%%").replace("$", "$$")
+    if re.fullmatch(r"[\w@%+=:,./$-]+", arg):
+        return arg
+    escaped = arg.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
 def _render_systemd_unit(argv: list[str]) -> str:
-    exec_start = " ".join(shlex.quote(a) for a in argv)
+    exec_start = " ".join(map(_systemd_word, argv))
     return (
         "[Unit]\n"
         "Description=FL Studio MCP Background Service & Studio UI\n"
