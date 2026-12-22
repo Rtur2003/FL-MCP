@@ -476,4 +476,4 @@ async def test_fl_produce_score_action(fl, monkeypatch, tmp_path):
         {"action": "score", "template": str(tpl), "plan": str(tmp_path / "none.json")},
         expect_error=True,
     )
-    assert "cannot read score json" in err
+    assert "no such file" in err and "none.json" in err

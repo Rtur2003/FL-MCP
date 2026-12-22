@@ -1,4 +1,5 @@
 import filecmp
+import json
 import os
 import re
 import shutil
@@ -6,7 +7,7 @@ import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import TypeVar
+from typing import Any, TypeVar
 
 T = TypeVar("T")
 
@@ -58,6 +59,29 @@ def back_up(target: Path) -> Path:
         if filecmp.cmp(bak, target, shallow=False):
             return bak
     raise ValueError(f"too many backups beside {target}")
+
+
+def read_whole(path: str | Path) -> bytes:
+    """A file the user named. A ValueError says in words why it cannot be read."""
+    try:
+        file = Path(path).expanduser()
+        if file.is_dir():
+            raise ValueError(f"{file} is a folder, not a file")
+        return file.read_bytes()
+    except FileNotFoundError:
+        raise ValueError(f"no such file: {path}") from None
+    except OSError as exc:
+        raise ValueError(f"cannot read {path}: {exc.strerror or exc}") from None
+
+
+def read_json(path: str | Path) -> Any:
+    raw = read_whole(path)
+    try:
+        return json.loads(raw.decode("utf-8-sig"))
+    except UnicodeDecodeError:
+        raise ValueError(f"{Path(path).name} is not a JSON text file") from None
+    except ValueError as exc:
+        raise ValueError(f"{Path(path).name} is not valid JSON: {exc}") from None
 
 
 def write_whole(target: Path, text: str) -> None:

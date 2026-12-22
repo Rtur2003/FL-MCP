@@ -1098,10 +1098,10 @@ def main(argv: list[str] | None = None) -> None:
                 )
         raise SystemExit(0)
     elif args.cmd == "score":
-        from fl_mcp import flp
+        from fl_mcp import flp, paths
 
         try:
-            data = json.loads(Path(args.score_json).read_text(encoding="utf-8-sig"))
+            data = paths.read_json(args.score_json)
             res = flp.build_from_score(
                 args.template,
                 data,
@@ -1121,10 +1121,10 @@ def main(argv: list[str] | None = None) -> None:
             )
         raise SystemExit(0)
     elif args.cmd == "deliver":
-        from fl_mcp import deliver
+        from fl_mcp import deliver, paths
 
         try:
-            data = json.loads(Path(args.score_json).read_text(encoding="utf-8-sig"))
+            data = paths.read_json(args.score_json)
             res = deliver.package(
                 data,
                 args.out,

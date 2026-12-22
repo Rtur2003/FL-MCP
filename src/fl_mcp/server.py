@@ -60,7 +60,7 @@ from fl_mcp.bridge import Bridge, FLError
 from fl_mcp.commerce import Gate, LicenseError, Spend
 from fl_mcp.music import GENRES, compose, theory
 from fl_mcp.music.genres import BASE_MIX
-from fl_mcp.paths import data_dir, notes_dir, unused
+from fl_mcp.paths import data_dir, notes_dir, read_json, unused
 
 INSTRUCTIONS = (
     "Controls the FL Studio running on this computer through the FL MCP controller script "
@@ -1423,10 +1423,7 @@ def _find_pattern(plan: Any, ref: str) -> int:
 def _build_score(template_path: str, score_path: str) -> dict[str, Any]:
     from fl_mcp.flp import build_from_score
 
-    try:
-        score = json.loads(Path(score_path).expanduser().read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError) as exc:
-        raise ValueError(f"cannot read score json: {exc}") from None
+    score = read_json(score_path)
     if not isinstance(score, dict):
         raise ValueError("score json must be an object with a 'channels' list")
     out = unused(data_dir() / "exports" / f"score-{int(time.time())}.flp")

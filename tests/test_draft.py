@@ -332,7 +332,9 @@ async def test_a_preview_that_breaks_off_leaves_no_note_sounding(wired, monkeypa
     assert f.auditioned == [(0, 60, 100), (0, 64, 100), (0, 60, 0), (0, 64, 0), (0, 67, 0)]
 
 
-async def test_screen_input_is_refused_not_staged(wired):
+async def test_screen_input_is_refused_not_staged(wired, monkeypatch):
+    monkeypatch.setattr(server.desk, "enabled", lambda: True)
+    monkeypatch.setattr(server.desk, "get", lambda: pytest.fail("the screen was touched"))
     draft.set_on(True)
     with pytest.raises(ToolError, match="screen input cannot be staged"):
         await server.fl_desk("click", x=10, y=10)

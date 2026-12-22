@@ -146,6 +146,7 @@ def test_nothing_sung_and_wrong_options_are_errors(tmp_path, no_models):
         hum.run(quiet, "hum")
     for ops, bpm, says in (
         ("whistle", None, "ops='hum'"),
+        (" ", None, "ops='hum'"),
         ("hum key=C", None, "ops='hum'"),
         ("hum grid=1/7x", None, "grid"),
         ("hum grid=1/0", None, "grid"),

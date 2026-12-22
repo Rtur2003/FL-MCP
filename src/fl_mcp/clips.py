@@ -19,7 +19,7 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
-from fl_mcp import flp, wine
+from fl_mcp import flp, paths, wine
 from fl_mcp.flp import PL_BASE, Event, Flp, FlpError
 
 POINTS, LINK = 234, 227
@@ -424,6 +424,15 @@ def automation_clips(project: Flp) -> list[dict[str, Any]]:
     return out
 
 
+def _several(op: dict[str, Any], key: str) -> list[Any]:
+    given = op.get(key)
+    if given is None:
+        return []
+    if not isinstance(given, list):
+        raise FlpError(f"{key} must be a list, not {given!r}")
+    return given
+
+
 def _curve_name(curve: float) -> str:
     return CURVES[int(curve)] if curve < len(CURVES) else str(int(curve))
 
@@ -718,21 +727,22 @@ class _Edit:
             raise FlpError(f"automation clip {iid} has no points in this file")
         scale = _scale(links(self.project).get(iid, ()))
         reach = _reach(self.project, iid)
-        if not any(op.get(k) for k in ("set", "remove", "replace")):
+        new, gone, changed = (_several(op, k) for k in ("replace", "remove", "set"))
+        if not (new or gone or changed):
             raise FlpError("points needs set, remove or replace")
         now = read_points(ev.data)
         end = max((p[0] for p in now), default=0.0)
-        if op.get("replace"):
+        if new:
             now = []
-            for given in op["replace"]:
+            for given in new:
                 now = self.set_point(now, given, scale, reach)
-        for beat in op.get("remove") or ():
+        for beat in gone:
             at = self.beat(beat)
             kept = [p for p in now if abs(p[0] - at) > 0.002]
             if len(kept) == len(now):
                 raise FlpError(f"there is no automation point at beat {beat!r}")
             now = kept
-        for given in op.get("set") or ():
+        for given in changed:
             now = self.set_point(now, given, scale, reach)
         if now and now[0][0] > SAME:
             self.notes.append(
@@ -828,7 +838,7 @@ class _Edit:
                 f"other automation moves {describe(rid)} too: do not let both play at one time"
             )
         now: list[list[float]] = []
-        for given in op.get("points") or ():
+        for given in _several(op, "points"):
             now = self.set_point(now, given, scale, (0.0, 1.0))
         now = self.whole(now)
         start = self.ticks(op.get("at", 0), "at")
@@ -894,7 +904,7 @@ def edit(project: Flp, ops: list[dict[str, Any]]) -> dict[str, Any]:
     done = []
     for k, op in enumerate(ops, 1):
         name = op.get("op") if isinstance(op, dict) else None
-        if name not in _FIELDS:
+        if not isinstance(name, str) or name not in _FIELDS:
             raise FlpError(f"edit {k}: op must be one of {', '.join(OPS)}")
         extra = sorted(op.keys() - _FIELDS[name] - {"op"})
         if extra:
@@ -939,5 +949,5 @@ def untouched(before: bytes, after: bytes) -> dict[str, int]:
 
 
 def load(path: str | Path) -> tuple[bytes, Flp]:
-    raw = Path(path).read_bytes()
+    raw = paths.read_whole(path)
     return raw, Flp.parse(raw)

@@ -335,7 +335,7 @@ def run(
     out_dir: str | Path | None = None,
 ) -> dict[str, Any]:
     """`transcribe` from an option string: 'hum', 'hum grid=1/8' or 'hum grid=off'."""
-    name, *options = ops.split()
+    name, *options = ops.split() or [""]
     given = dict(o.partition("=")[::2] for o in options)
     if name.lower() != "hum" or set(given) - {"grid"}:
         raise ValueError(f"transcribe knows ops='hum' with grid=1/16 or grid=off, not '{ops}'")

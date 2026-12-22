@@ -9,6 +9,7 @@ import statistics
 from pathlib import Path
 from typing import Any
 
+from fl_mcp import paths
 from fl_mcp.music import score as scores
 
 GRID = 0.25  # a 1/16 note in beats
@@ -171,7 +172,7 @@ def inspect_score(path: str | Path, out_dir: Path | None = None) -> dict[str, An
             saved.write_text(json.dumps(score), encoding="utf-8")
             report["score"] = str(saved)
         return report
-    score = json.loads(src.read_text(encoding="utf-8-sig"))
+    score = paths.read_json(src)
     if not isinstance(score, dict):
         raise ValueError("score json must be an object with a 'channels' list")
     ignored = scores.check(score)

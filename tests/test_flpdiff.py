@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from fl_mcp import flp, flpdiff
+from fl_mcp.music import reference
 from tests.flpgen import note, template, txt
 
 
@@ -219,3 +220,27 @@ def test_playlist_without_clips_is_a_warning_and_sorts_first(tmp_path):
     assert result["ok"] is False
     levels = [f["level"] for f in result["findings"]]
     assert levels == sorted(levels, key=lambda lvl: lvl != "warn")
+
+
+def test_a_file_that_is_none_is_named_in_words(tmp_path):
+    good = tmp_path / "good.flp"
+    good.write_bytes(template())
+    broken = tmp_path / "loop.zip"
+    broken.write_bytes(b"PK\x03\x04 and nothing more")
+    for wrong, says in (
+        (tmp_path / "none.flp", "no such file"),
+        (tmp_path, "is a folder"),
+        (broken, "loop.zip is not a whole zip file"),
+    ):
+        with pytest.raises(flp.FlpError, match=says):
+            flpdiff.audit(wrong)
+        with pytest.raises(flp.FlpError, match=says):
+            flpdiff.diff(good, wrong)
+
+
+def test_a_score_file_that_is_none_is_named_in_words(tmp_path):
+    for data, says in ((b"", "not valid JSON"), (bytes(range(256)), "not a JSON text file")):
+        file = tmp_path / "song.json"
+        file.write_bytes(data)
+        with pytest.raises(ValueError, match=f"song.json is {says}"):
+            reference.inspect_score(file)

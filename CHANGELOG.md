@@ -44,6 +44,8 @@ All notable changes to FL-MCP are documented here. The format follows
 - **A crash while an AI client's config or your `CLAUDE.md` was written** could leave half a file. Both are replaced in one step now, and keep their line ends.
 - **"Install Agent Rules" in the Studio** wrote `AGENTS.md` and `CLAUDE.md` into the folder the service happened to run in. It asks for the project's folder.
 - **The lower cards of the Studio's "System & Clients" tab** and the end of a long plan under "Piano Roll" were cut off and could not be scrolled to in a window that was not tall enough.
+- **A project or score file that is missing, is a folder, or is no whole zip or JSON file** gave a raw system error in `diff`, `audit`, `inspect` and `score`. The message says which file it is and what is wrong with it.
+- **A playlist edit with a number where a list belongs**, such as `"points": 120`, gave a raw Python error. So did `transcribe` with blank `ops`.
 - **Four buttons of the Studio** (poller, stop, clear log, rescan templates) said "done" when the request had failed.
 - **Autostart on macOS and Linux, and the Linux launcher**, did not start when the path held `&`, `%`, `$` or a quote.
 - **`fl-mcp renders --clean`** counted folders that Windows had kept because a file in them was open.

@@ -8,6 +8,7 @@ the public reverse-engineering work (see NOTICE); no code from it is included.
 """
 
 import contextlib
+import io
 import math
 import re
 import struct
@@ -19,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from fl_mcp import wine
+from fl_mcp import paths, wine
 from fl_mcp.music.plan import Plan
 
 PPQS = (24, 48, 72, 96, 120, 144, 168, 192, 384, 768, 960)
@@ -450,14 +451,20 @@ class Flp:
     @classmethod
     def open(cls, path: str | Path) -> "Flp":
         """Open a `.flp` file or a Zipped Loop Package (`.zip`) containing a `.flp`."""
-        p = Path(path)
-        raw = p.read_bytes()
+        p = Path(path).expanduser()
+        try:
+            raw = paths.read_whole(p)
+        except ValueError as exc:
+            raise FlpError(str(exc)) from None
         if p.suffix.lower() == ".zip" or raw[:4] == b"PK\x03\x04":
-            with zipfile.ZipFile(p) as zf:
-                flps = [n for n in zf.namelist() if n.lower().endswith(".flp")]
-                if not flps:
-                    raise FlpError(f"zipped loop package {p.name} contains no .flp project")
-                raw = zf.read(flps[0])
+            try:
+                with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+                    flps = [n for n in zf.namelist() if n.lower().endswith(".flp")]
+                    if not flps:
+                        raise FlpError(f"zipped loop package {p.name} contains no .flp project")
+                    raw = zf.read(flps[0])
+            except zipfile.BadZipFile as exc:
+                raise FlpError(f"{p.name} is not a whole zip file: {exc}") from None
         return cls.parse(raw)
 
     def dumps(self) -> bytes:
@@ -2252,7 +2259,6 @@ def _add_score_audio(
 
 
 def _find_soundfont_fst() -> Path | None:
-    from fl_mcp import paths
 
     roots = [*paths.fl_install_dirs(), paths.fl_user_dir()]
     for base in roots:

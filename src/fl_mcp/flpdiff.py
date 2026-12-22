@@ -5,7 +5,6 @@ relative sample paths, because FL resolves those against its own sample folders.
 """
 
 import struct
-import zipfile
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -145,7 +144,7 @@ def audit(path: str | Path) -> dict[str, Any]:
 def _open(path: str | Path) -> flp.Flp:
     try:
         return flp.Flp.open(path)
-    except (flp.FlpError, zipfile.BadZipFile) as exc:
+    except flp.FlpError as exc:
         raise flp.FlpError(f"{Path(path).name}: {exc}") from exc
 
 
