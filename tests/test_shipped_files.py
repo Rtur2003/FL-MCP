@@ -142,11 +142,11 @@ def test_the_euclidean_rhythm_spreads_its_hits(run):
 
 def test_the_files_reach_fl_studio_and_a_changed_one_stays(tmp_path):
     user = paths.fl_user_dir()
-    vault.download("fl_studio", rescan_library=False)
+    vault.download("fl-files", rescan_library=False)
     assert not user.exists()  # no FL Studio here, so no folder is made for it
 
     (user / "Settings").mkdir(parents=True)
-    vault.download("fl_studio", rescan_library=False)
+    vault.download("fl-files", rescan_library=False)
     scripts = user / "Settings" / "Piano roll scripts"
     assert {p.name for p in scripts.iterdir()} == {p.name for p in SCRIPTS}
     assert len(list((user / "Presets" / "Scores" / "FL-MCP").glob("*.fsc"))) == 24
@@ -156,10 +156,10 @@ def test_the_files_reach_fl_studio_and_a_changed_one_stays(tmp_path):
         path.write_text("an older version\n", encoding="utf-8")
     edited = scripts / SCRIPTS[1].name
     edited.write_text("mine\n", encoding="utf-8")
-    vault.download("fl_studio", rescan_library=False)
+    vault.download("fl-files", rescan_library=False)
     assert old.read_bytes() == own.read_bytes() == SCRIPTS[0].read_bytes()
     assert edited.read_text(encoding="utf-8") == "mine\n"
-    vault.download("fl_studio", force=True, rescan_library=False)
+    vault.download("fl-files", force=True, rescan_library=False)
     assert edited.read_bytes() == SCRIPTS[1].read_bytes()
 
 

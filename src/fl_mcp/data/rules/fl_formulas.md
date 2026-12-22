@@ -22,13 +22,13 @@ Use these verified expressions in **Fruity Formula Controller** (variables `a`, 
   - Unity `1:1` diagonal up to `-2.5 dBFS` (`0.75`), flat horizontal ceiling from `0.75 -> 1.0`. Shaves `2–3 dB` of transient needle peaks without dulling punch like a slow-release limiter.
 
 ## 3. Native `.fsc` Groove Quantization (`Alt+Q`) & Score Library
-FL-MCP ships **24 binary `.fsc` Score & Groove Quantization files**. `fl-mcp vault download --target fl_studio` puts them in `~/.fl-mcp/assets/scores/` and `Presets/Scores/FL-MCP/`:
+FL-MCP ships **24 binary `.fsc` Score & Groove Quantization files**. `fl-mcp vault download --target fl-files` puts them in `~/.fl-mcp/assets/scores/` and `Presets/Scores/FL-MCP/`:
 - **Hardware Swing & Pocket Grids**: `MPC60_Swing_58pct.fsc`, `MPC60_Swing_62pct.fsc`, `MPC3000_Swing_66pct.fsc`, `SP1200_BoomBap_Pocket.fsc`, `J_Dilla_Lazy_Snare_Feel.fsc`, `House_Garage_Shuffle_16th.fsc`, `Reggaeton_Dembow_Grid.fsc`, `DnB_Amen_Break_Grid.fsc`.
 - **Trap & Drill Articulation Grids**: `Trap_HiHat_Roll_32nd_Stutter.fsc`, `Trap_HiHat_Triplet_Bounce.fsc`, `UK_Drill_Counter_Snare_Grid.fsc`, `808_Octave_Glide_Pattern.fsc`.
 - **12 Genre Harmonic Scores**: `Trap_Minor_140.fsc`, `Drill_Dark_Sliding_142.fsc`, `House_Piano_Stabs_124.fsc`, `Techno_Acid_303_132.fsc`, `LoFi_Rhodes_9ths_82.fsc`, `Synthwave_Arp_112.fsc`, `BoomBap_Soul_Chords_90.fsc`, `DnB_Liquid_Pads_174.fsc`, `RnB_NeoSoul_Voicings_96.fsc`, `Hyperpop_Supersaw_160.fsc`, `Ambient_Cathedral_70.fsc`, `Cinematic_Ostinato_100.fsc`.
 
 ## 4. Piano Roll Python Scripting (`flpianoroll` `.pyscript` API)
-FL-MCP ships **5 Piano Roll Scripts**. `fl-mcp vault download --target fl_studio` puts them in `~/.fl-mcp/assets/pyscripts/` and `Settings/Piano roll scripts/`; each works on the selected notes, or on all of them without a selection:
+FL-MCP ships **5 Piano Roll Scripts**. `fl-mcp vault download --target fl-files` puts them in `~/.fl-mcp/assets/pyscripts/` and `Settings/Piano roll scripts/`; each works on the selected notes, or on all of them without a selection:
 - `FL-MCP Euclidean Rhythm.pyscript`: Bjorklund Euclidean rhythm generator (`Pulses`, `Steps`, `Rotation`, `MIDI Note`, `Velocity`).
 - `FL-MCP Trap Hat Roll Generator.pyscript`: Cuts notes into `1/16`, `1/24 Triplet`, `1/32`, or `1/64` rolls with crescendo/decay ramps.
 - `FL-MCP 808 Glide & Sub Anchor.pyscript`: Centers sub-bass pan below `C3` (`MIDI 48`) and ends each note that another one follows with an octave slide (`n.slide = True`).

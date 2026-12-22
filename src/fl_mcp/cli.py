@@ -781,7 +781,7 @@ def main(argv: list[str] | None = None) -> None:
     vlt.add_argument(
         "--target",
         default="all",
-        choices=["all", "models", "soundfonts", "samples", "irs", "waveforms", "midi", "fl_studio"],
+        choices=["all", "models", "soundfonts", "samples", "irs", "waveforms", "midi", "fl-files"],
         help="download category target (default: all)",
     )
     vlt.add_argument("--workspace", help="target project directory for `vault rules`")
