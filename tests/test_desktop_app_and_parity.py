@@ -177,6 +177,11 @@ async def test_competitor_parity_mixer_status_and_piano_roll(fl, monkeypatch, tm
 
     mx = json.loads(await server.fl_set(kind="mixer", index=10, stereo=0.45, arm=True))
     assert mx["stereo"] == 0.45 and mx["arm"] is True
+    # FL's own scale runs the other way: there 1 is mono and -1 doubles the side signal
+    assert fl.fake.tracks[10]["sep"] == -0.45
+    mono = json.loads(await server.fl_set(kind="mixer", index=10, stereo=-1))
+    assert mono["stereo"] == -1 and fl.fake.tracks[10]["sep"] == 1
+    assert json.loads(await server.fl_set(kind="mixer", index=10, pan=0.1))["stereo"] == -1
 
     ch_res = json.loads(await server.fl_notes(chords="Am7@0:4, Fmaj7@4:4"))
     assert ch_res["queued"] == 8
