@@ -212,8 +212,8 @@ async def fl_status(
         status["log"] = await _fl({"o": "diag"})
         status["traffic"] = telemetry.brief()
     if "memory" in inc:
-        status["memory"] = telemetry.load_context_layers(status.get("title"))
-    elif notes := notebook.brief(status.get("title")):
+        status["memory"] = await _thread(telemetry.load_context_layers, status.get("title"))
+    elif notes := await _thread(notebook.brief, status.get("title")):
         status["notebook"] = notes
     if gate.metered:
         status["account"] = await anyio.to_thread.run_sync(gate.status)
@@ -243,18 +243,21 @@ async def fl_list(
 
 def _as_json(value: Any) -> Any:
     """The MCP SDK parses JSON text before the tool sees it: a list or object goes back to text."""
-    return json.dumps(value) if isinstance(value, list | dict) else value
+    return json.dumps(value, ensure_ascii=False) if isinstance(value, list | dict) else value
 
 
 async def _notebook(text: str) -> dict[str, Any]:
     title = await _thread(notebook.find_title, await _fl({"o": "status"}))
     if not text.strip():
-        return notebook.read(title)
+        return await _thread(notebook.read, title)
     _require_writable("write notes", stage=False)
     res = await _thread(notebook.write, title, text)
-    if re.search(r"^\W*\[x\]", text, re.IGNORECASE | re.MULTILINE) and not draft.on():
+    if notebook.finishes(text) and not draft.on():
         # a step is done: from here on a rollback comes back to this point
-        res["checkpoint"] = (await _fl({"o": "undo", "a": "mark"})).get("mark")
+        try:
+            res["checkpoint"] = (await _fl({"o": "undo", "a": "mark"})).get("mark")
+        except ToolError as exc:  # what is written stays written: an error would have it repeated
+            res["warning"] = f"written, but no checkpoint was set: {exc}"
     return res
 
 

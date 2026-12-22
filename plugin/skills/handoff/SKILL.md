@@ -10,10 +10,10 @@ A song takes more than one chat, and the next one may be another model in anothe
 
 ## Starting
 
-1. `fl_status` shows `notebook` when there is one: how much of the plan is done, and the next step. `fl_transport action=note` without a text returns all of it.
+1. `fl_status` shows `notebook` when there is one: how much of the plan is done, the next step, and how many notes there are for this project and `for_every_project`. `fl_transport action=note` without a text returns all of it.
 2. Tell the user in two lines where the work stands and what comes next. Go on with the open steps unless they want something else.
 3. Trust the project, not the plan, when they differ: read what is there with `fl_list` before you build on a step that says it is done. The user may have changed it since.
-4. `from_version` means that the project was saved as a new version and that this is the notebook of the one before. The first thing you write copies it.
+4. `from_version` means that the project was saved as a new version and that this is the notebook of the one before. The first thing you write copies it. If it is about another song that only has a similar name, say so and write nothing before the user has renamed one of them.
 
 ## Planning
 
@@ -23,8 +23,8 @@ Write the plan when the work has more than two or three steps, before the first 
 
 - One line is one step. A step ends in something that can be heard or measured.
 - `[x] drums` ticks a step off; the beginning of its text is enough when only one step begins so. Tick when it is done and checked, not when it is started.
-- A tick also sets a checkpoint, so `fl_transport action=rollback` comes back to the last finished step.
-- `[ ]` with the text of a finished step opens it again. `[-] drums` takes a step or a note out.
+- A tick also sets a checkpoint, so `fl_transport action=rollback` comes back to the last finished step. In draft mode it sets none: nothing has been changed yet.
+- `[ ]` with the whole text of a finished step opens it again. `[-] drums` takes a step or a note out; the beginning is enough here as well when only one entry begins so.
 - Several lines in one call are written together, or not at all.
 
 ## Notes
@@ -38,7 +38,7 @@ A line without a mark is a note and gets today's date. Write down what the proje
 
 Leave out what a read answers in one call: tempo, track names, fader positions.
 
-`[all] mono below 120 Hz` is a note for every project. Use it for what the user says about their taste or their setup, and only when they mean it in general.
+`[all] mono below 120 Hz` is a note for every project. Use it for what the user says about their taste or their setup, and only when they mean it in general. `[-] [all] mono` takes it out.
 
 ## Handing over to another role
 
@@ -56,7 +56,9 @@ Before the work ends, or when a long chat is about to: tick what is done, add th
 
 ## Limits
 
-- A project that was never saved has no name, so it has no notebook. Ask the user to save it first, or to give it a title in the project info (F11).
+- A project that was never saved has no name, so it has no notebook. Ask the user to save it first.
 - With two FL Studio windows open nobody can tell which project answers. Ask the user to close one.
-- Two projects with the same file name share one notebook.
+- Two projects with the same file name in different folders share one notebook.
+- On a Mac the name comes from the title in the project info (F11), because FL does not give the file's name away there.
+- `problem` says why the notebook cannot be read or written. Tell the user; do not start a second one under another name.
 - The user can read, write and tick in the Session tab of the Studio window too, or edit the markdown file that `file` names.
