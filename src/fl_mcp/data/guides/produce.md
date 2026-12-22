@@ -27,6 +27,7 @@ Drums can also be programmed with `fl_steps channel=<i> on=[0,4,8,12]` or compac
 ## Make it musical and not repetitive
 
 - Stay in the key and scale declared in the Production Brief; use `fl_audio action=transcribe` on audio stems to extract BPM, key, and monophonic F0 melody notes (`[midi, beat, dur, vel]`) directly into `fl_notes`.
+- A melody the user hums or sings: `fl_audio action=transcribe path=<recording> ops="hum grid=1/16"`, with `bpm` when they sang to a click. Send its `notes` to `fl_notes`; `fmt=mid` writes a MIDI file as well. Read `remarks` before you trust it: `bpm_confidence` under 0.5 means the tempo is a guess, and a full song needs `action=separate` first. About three notes in four land as a careful listener would write them, so play the result to the user before you build on it.
 - Vary velocity and timing (`transform="humanize:10,swing:58"`), add fill/ratchet variation at 4/8-bar boundaries (`ratchet:3@1`), and preserve user melodies when arranging or harmonizing existing projects.
 - One element owns sub energy (<100 Hz); check kits with `fl_library action=kit genre=<g>` or find matching samples with `fl_library action=similar path=<wav>`.
 

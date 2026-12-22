@@ -15,7 +15,7 @@ pytestmark = pytest.mark.anyio
 
 def test_catalog_rules_and_ui_assets_are_bundled():
     cat = vault.load_catalog()
-    assert {m["id"] for m in cat["models"]} == {"basic_pitch", "silero_vad"}
+    assert {m["id"] for m in cat["models"]} == {"basic_pitch", "silero_vad", "htdemucs"}
     assert {s["id"] for s in cat["soundfonts"]} == {"timgm6mb", "fluidr3_gm"}
     topics = vault.rule_topics()
     assert [t["id"] for t in topics] == [
@@ -215,3 +215,12 @@ def test_onnx_basic_pitch_and_silero_vad_inference():
     if caps["silero_vad_onnx"]:
         voiced, ratio = audio._vad_active_mask(np, signal, harmonic, sr)
         assert ratio is not None and 0.0 <= ratio <= 1.0
+
+
+def test_the_starter_template_plays_in_fl(tmp_path):
+    """Its events are written by hand; these two faults made FL render it as silence."""
+    from fl_mcp.flp import Flp
+
+    vault._generate_default_fl_resources(tmp_path / "assets", tmp_path)
+    made = Flp.open(tmp_path / "templates" / "FL-MCP_House_124.flp")
+    assert made.mend() == [] and made.summary()["sampler_channel"] is True

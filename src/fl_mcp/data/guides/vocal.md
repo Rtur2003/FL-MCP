@@ -6,6 +6,8 @@ A vocal is not made louder until it is heard; the things in its way are moved. M
 
 Two audio files: the vocal alone and the backing without it. If the project is saved, `fl_audio action=render split_mixer=true` writes one file per mixer track; otherwise ask the user to export the two stems.
 
+Only a finished song? `fl_audio action=separate path=<song>` writes `drums.wav`, `bass.wav`, `other.wav` and `vocals.wav` into one folder. When it answers `running`, call it again with the same arguments. When the model is missing it answers with the command that fetches it (304 MB): ask the user first. Collisions measured on separated stems come out in the right order but too small, because what the mix hid cannot be brought back; `fl_audio action=masking path=<folder>` reads all four at once.
+
 ## Find the collisions
 
 `fl_audio action=masking path=<vocal.wav> reference=<backing.wav>` compares the two in six zones and returns where to cut the backing: `freq_hz`, `gain_db` and `q` for each move.

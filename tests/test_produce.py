@@ -1,6 +1,7 @@
 """Fast production end to end: plan -> live delivery into the (fake) FL project, MIDI, mixing."""
 
 import json
+import math
 import os
 import time
 
@@ -261,6 +262,16 @@ def test_balance_moves_faders_to_targets(studio):
     assert report["moved_db"][3] > 0 > report["moved_db"][1]
     assert 5 in report["skipped"] and report["fader_limit"] == [6]  # silent / out of fader travel
     assert report["master_peak_db"] < -3
+
+
+@pytest.mark.parametrize("level", [math.nan, math.inf, -math.inf])
+def test_a_level_that_is_no_number_moves_nothing(studio, level):
+    before = studio.bridge.sent
+    with pytest.raises(ValueError, match="needs a level in dBFS"):
+        mixing.balance(studio.call, {1: -8.0, 2: level})
+    with pytest.raises(ValueError, match="number from 0 to 1"):
+        mixing.setup_bus(studio.call, [1], 10, send_level=level)
+    assert studio.bridge.sent == before
 
 
 def test_balance_keeps_headroom_on_the_master(studio):

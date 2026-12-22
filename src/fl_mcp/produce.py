@@ -547,6 +547,7 @@ def arrange_flp(
     if not src.is_file():
         src = _template(str(template))
     project = flp.Flp.open(src)
+    project.mend()
     ppq = project.ppq
     bar_ticks = 4 * ppq
     chans = project.channels()

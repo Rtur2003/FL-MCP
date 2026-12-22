@@ -1,4 +1,5 @@
-"""Render a project to audio with FL Studio's own command line (Windows: FL64.exe /R /E<format>).
+"""Render a project to audio with FL Studio's own command line (FL64.exe /R /E<format>), on
+Windows or through Wine.
 
 FL is started with the project, renders it to a file next to it, and the file is waited for. If
 FL is already running it may hand the project to that instance; the answer then comes later or
@@ -10,6 +11,7 @@ import itertools
 import os
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -19,7 +21,7 @@ from ctypes import wintypes
 from pathlib import Path
 from typing import Any
 
-from fl_mcp import paths
+from fl_mcp import paths, wine
 
 FORMATS = ("wav", "mp3", "ogg", "flac")
 EXPORT_FORMATS = (*FORMATS, "mid", "zip")
@@ -35,6 +37,15 @@ _CREATE_NO_WINDOW = 0x08000000
 _BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
 _DESKTOP_ALL = 0x000F01FF
 _WAIT_OBJECT_0 = 0x00000000
+_WM_CLOSE = 0x0010
+_FL_MAIN = "TFruityLoopsMainForm"
+_DIALOGS = ("TMsgForm", "#32770")  # FL's own message box and the one Windows draws
+_DIALOG_TRIES = 8  # a dialog that is still there after this many looks does not close
+_FL_CRASHED = 0x0EEDFADE  # an unhandled Delphi exception: copies that start together can die of it
+_STARTS = 3
+_STILL_LOOKS = 30  # FL exits when its file is whole; if it stays open, the file must rest this long
+_SILENT = 10 ** (-70 / 20)
+_GAP_S = 4  # a silence this long inside a song is no pause any more
 
 
 class _STARTUPINFOW(ctypes.Structure):
@@ -93,6 +104,42 @@ class _DesktopProcess:
             self.close()
         return self.returncode
 
+    def windows(self) -> list[tuple[int, str, str, bool]]:
+        """(handle, class, title, enabled) of every visible window on the private desktop."""
+        if self._closed or not self.hdesk:
+            return []
+        u32 = ctypes.windll.user32
+        out: list[tuple[int, str, str, bool]] = []
+
+        def look(hwnd: int, _: int) -> bool:
+            handle = wintypes.HWND(hwnd)
+            if u32.IsWindowVisible(handle):
+                name = ctypes.create_unicode_buffer(128)
+                title = ctypes.create_unicode_buffer(256)
+                u32.GetClassNameW(handle, name, 128)
+                u32.GetWindowTextW(handle, title, 256)
+                out.append((hwnd, name.value, title.value, bool(u32.IsWindowEnabled(handle))))
+            return True
+
+        kind = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        u32.EnumDesktopWindows(wintypes.HANDLE(self.hdesk), kind(look), wintypes.LPARAM(0))
+        return out
+
+    def close_dialogs(self) -> list[tuple[int, str]]:
+        """Close the message boxes FL waits on, where nobody can see them; (handle, title) each.
+
+        FL's main window is disabled while one is open. A dialog window that shows while it is
+        enabled belongs to a plugin and is left alone. Closing answers "cancel"."""
+        found = self.windows()
+        if any(name == _FL_MAIN and enabled for _, name, _, enabled in found):
+            return []
+        closed = []
+        for hwnd, name, title, enabled in found:
+            if name in _DIALOGS and enabled:
+                ctypes.windll.user32.PostMessageW(wintypes.HWND(hwnd), _WM_CLOSE, 0, 0)
+                closed.append((hwnd, title or name))
+        return closed
+
     def terminate(self) -> None:
         if not self._closed and self.returncode is None:
             try:
@@ -123,6 +170,32 @@ class _DesktopProcess:
                 u32.CloseDesktop(self.hdesk)
             except Exception:
                 pass
+
+
+class _WineProcess:
+    """FL Studio under Wine with the processes started for it, such as its own screen."""
+
+    def __init__(self, argv: list[str], env: dict[str, str]) -> None:
+        self.hidden = Path(argv[0]).name == "xvfb-run"
+        self.proc = subprocess.Popen(
+            argv,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        self.pid = self.proc.pid
+
+    def poll(self) -> int | None:
+        return self.proc.poll()
+
+    def terminate(self) -> None:
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            with contextlib.suppress(OSError):  # they are gone
+                os.killpg(self.pid, sig)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                self.proc.wait(5)
 
 
 def _hidden_startupinfo(desktop: str | None = None) -> _STARTUPINFOW:
@@ -189,8 +262,7 @@ def launch_fl(
         if target_flp.suffix.lower() != ".flp" or not target_flp.is_file():
             raise ValueError(f"not an existing .flp project: {target_flp}")
     if sys.platform == "darwin":
-        cmd = ["open", "-a", "FL Studio", *([str(target_flp)] if target_flp else [])]
-        subprocess.Popen(cmd)
+        open_on_mac(target_flp)
         return {
             "launched": True,
             "platform": "darwin",
@@ -198,7 +270,16 @@ def launch_fl(
         }
     fl_exe = exe or find_fl()
     if fl_exe is None:
-        raise ValueError("FL Studio executable not found: set FL_MCP_FL_DIR to its folder")
+        raise ValueError(f"FL Studio executable not found: {_no_exe()}")
+    if wine.active():
+        argv, env = wine.command(fl_exe, *([wine.for_fl(target_flp)] if target_flp else []))
+        return {
+            "launched": True,
+            "pid": _WineProcess(argv, env).pid,
+            "exe": str(fl_exe),
+            "wine": argv[0],
+            "project": str(target_flp) if target_flp else None,
+        }
     if sys.platform == "win32":
         cmdline = f'"{fl_exe}"' + (f' "{target_flp}"' if target_flp else "")
         si = _STARTUPINFOW()
@@ -236,6 +317,38 @@ def launch_fl(
         "exe": str(fl_exe),
         "project": str(target_flp) if target_flp else None,
     }
+
+
+def open_on_mac(project: Path | None = None, *, behind: bool = False) -> None:
+    """Start FL Studio, or hand a project to the one that runs. `behind` leaves the front app."""
+    app = next((p for p in paths.fl_install_dirs() if p.suffix.lower() == ".app"), "FL Studio")
+    cmd = ["open", *(["-g"] if behind else []), "-a", str(app)]
+    try:
+        done = subprocess.run(
+            [*cmd, *([str(project)] if project else [])],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ValueError(f"FL Studio could not be opened: {exc}") from None
+    if done.returncode != 0:
+        raise ValueError(
+            f"FL Studio could not be opened: {done.stderr.strip()} (FL_MCP_FL_DIR names the .app)"
+        )
+
+
+def _no_exe() -> str:
+    if not wine.active():
+        return "set FL_MCP_FL_DIR to its folder"
+    base = wine.prefix()
+    return (
+        f"{base} holds no FL64.exe: set FL_MCP_WINEPREFIX to the prefix that does, or "
+        "FL_MCP_FL_DIR to its folder"
+        if base
+        else str(wine.status()["problem"])
+    )
 
 
 def find_fl() -> Path | None:
@@ -317,15 +430,21 @@ def _siblings(project: Path) -> list[Path]:
     return out
 
 
+def _mode(fmt: str) -> str:
+    return {"mid": "/M", "zip": "/Z"}.get(fmt, f"/E{fmt}")
+
+
 def command_line(exe: Path, fmt: str, source: Path, out: Path) -> str:
     """FL's documented batch render: /R renders, /E<fmt> or /M (MIDI) or /Z (zipped package)."""
-    if fmt == "mid":
-        mode = "/M"
-    elif fmt == "zip":
-        mode = "/Z"
-    else:
-        mode = f"/E{fmt}"
-    return f'"{exe}" /R {mode} /F"{source}" /O"{out}"'
+    return f'"{exe}" /R {_mode(fmt)} /F"{source}" /O"{out}"'
+
+
+def wine_render(
+    exe: Path, fmt: str, source: Path, out: Path, *, hidden: bool = True
+) -> _WineProcess:
+    """The same through Wine. Wine quotes each argument as a whole, which FL reads the same way."""
+    folders = [f"/F{wine.for_fl(source)}", f"/O{wine.for_fl(out)}"]
+    return _WineProcess(*wine.command(exe, "/R", _mode(fmt), *folders, hidden=hidden))
 
 
 def _alloc_render_dir(root: Path, ts: int) -> tuple[Path, Path]:
@@ -366,25 +485,61 @@ def cleanup_renders(
     return {"removed": removed, "freed_bytes": freed}
 
 
-def _measure_start_offset_s(audio_path: Path, threshold_db: float = -60.0) -> float | None:
-    """Measure leading silence / PDC lag (seconds) cleanly when audio libs are available."""
+def _examine(audio_path: Path, threshold_db: float = -60.0) -> dict[str, Any]:
+    """What a finished render holds: leading silence / PDC lag, peak, and `warnings` for a file
+    that is silent, has a silent stretch, clips or cancels in mono. Empty without audio libs."""
     try:
         from fl_mcp import audio
 
         if not audio.available() or audio_path.suffix.lower() not in AUDIO:
-            return None
-        np, _, _ = audio._libs()
-        x, fs = audio.load(audio_path)
-        if len(x) == 0 or fs <= 0:
-            return None
+            return {}
+        np, _, sf = audio._libs()
         thresh = 10.0 ** (threshold_db / 20.0)
-        peak_per_frame = np.max(np.abs(x), axis=1)
-        hits = np.flatnonzero(peak_per_frame >= thresh)
-        if len(hits) == 0:
-            return round(len(x) / float(fs), 3)
-        return round(int(hits[0]) / float(fs), 3)
+        first: int | None = None
+        frames, tops = 0, []
+        ll = rr = lr = 0.0
+        with sf.SoundFile(str(audio_path)) as fh:
+            fs = fh.samplerate
+            for x in fh.blocks(blocksize=fs, always_2d=True, dtype="float32"):
+                level = np.abs(x).max(axis=1)
+                if first is None and level.max() >= thresh:
+                    first = frames + int(np.argmax(level >= thresh))
+                tops.append(float(level.max()))
+                frames += len(x)
+                if x.shape[1] == 2:
+                    left, right = x[:, 0].astype("float64"), x[:, 1].astype("float64")
+                    ll, rr = ll + float(left @ left), rr + float(right @ right)
+                    lr += float(left @ right)
+        if not frames:
+            return {}
+        peak = max(tops)
+        out: dict[str, Any] = {
+            "start_offset_s": round((frames if first is None else first) / float(fs), 3),
+            "peak_db": audio._db(peak),
+        }
+        warn = []
+        if peak < _SILENT:
+            warn.append(
+                "the render is silent: check the project with fl_produce action=inspect (muted "
+                "tracks, missing samples, an empty playlist, a plugin that did not load)"
+            )
+        else:
+            heard = [i for i, top in enumerate(tops) if top >= _SILENT]
+            gaps = [(a + 1, b) for a, b in zip(heard, heard[1:], strict=False) if b - a > _GAP_S]
+            if gaps:
+                at = ", ".join(f"{a}-{b} s" for a, b in gaps[:6])
+                warn.append(f"silent inside the song at {at}")
+            if peak >= 0.999:
+                warn.append("the master reaches 0 dBFS and clips: lower it before mastering")
+            corr = lr / (ll * rr) ** 0.5 if ll > 0 and rr > 0 else 1.0
+            if corr < -0.1:
+                warn.append(
+                    f"left and right cancel in mono (correlation {corr:.2f}): look for a stereo "
+                    "separation or a polarity switch that is too far"
+                )
+        return {**out, "warnings": warn} if warn else out
     except Exception:
-        return None
+        return {}
 
 
 def _find_stems(folder: Path, stem: str, fmt: str, started: float) -> list[Path]:
@@ -510,7 +665,8 @@ def render(
     tail: str | None = None,
     trim_pdc: bool | None = None,
 ) -> dict[str, Any]:
-    """Render one saved project with FL's command line (isolated hidden desktop on Windows)."""
+    """Render one saved project with FL's command line (on a hidden desktop, or under Wine on a
+    screen of its own when xvfb-run is there)."""
     project = Path(flp).expanduser().resolve()
     if project.suffix.lower() != ".flp" or not project.is_file():
         raise ValueError(f"not an existing .flp project: {project}")
@@ -519,11 +675,22 @@ def render(
     exe = exe or find_fl()
     if exe is None:
         why = (
-            "command line rendering is only supported on Windows"
-            if sys.platform != "win32"
-            else ("FL Studio's FL64.exe was not found: set FL_MCP_FL_DIR to its folder")
+            "it is only supported on Windows and through Wine"
+            if sys.platform != "win32" and not wine.active()
+            else f"FL Studio's FL64.exe was not found: {_no_exe()}"
         )
         raise ValueError(f"cannot render from the command line: {why}")
+    under_wine = popen is None and wine.active()
+    if under_wine and (split_mixer or tail is not None or trim_pdc is not None):
+        raise ValueError(
+            "split_mixer, tail and trim_pdc are not set through Wine: choose them once in FL "
+            "Studio's export window, which the renderer follows"
+        )
+    if under_wine and wine.running():
+        raise ValueError(
+            "FL Studio is open, and its command-line renderer starts its own copy: save and "
+            "close it, then render again"
+        )
     base, temp_out = _alloc_render_dir(workdir or paths.data_dir() / "renders", int(wall()))
     out = Path(out_dir).expanduser().resolve() if out_dir is not None else temp_out
     out.mkdir(parents=True, exist_ok=True)
@@ -541,31 +708,56 @@ def render(
         if want_prefs
         else contextlib.nullcontext(False)
     )
-    with prefs_ctx as prefs_applied:
+
+    def launch() -> Any:
         if popen is not None:
-            proc = popen(cmd)
-            isolated = False
-        elif sys.platform == "win32" and isolate:
-            proc = hidden_popen(cmd, isolated_desktop=True)
-            isolated = isinstance(proc, _DesktopProcess)
-        elif sys.platform == "win32":
-            proc = hidden_popen(cmd, isolated_desktop=False)
-            isolated = False
-        else:
-            proc = subprocess.Popen(shlex.split(cmd))
-            isolated = False
+            return popen(cmd)
+        if sys.platform == "win32":
+            return hidden_popen(cmd, isolated_desktop=isolate)
+        if under_wine:
+            return wine_render(exe, fmt, source, out, hidden=isolate)
+        return subprocess.Popen(shlex.split(cmd))
+
+    with prefs_ctx as prefs_applied:
+        proc = launch()
+        starts = 1
         wanted = [
             out / f"{project.stem}.{fmt}",
             project.with_suffix(f".{fmt}"),
         ]  # /O, or beside it
         deadline, last_size, stable = clock() + timeout, -1, 0
         finished = False
+        code: int | None = None
         exited_grace = 0
+        dialogs: list[str] = []
+        looks: dict[int, int] = {}
+        left: dict[Path, tuple[int, int]] = {}  # what a start that crashed wrote
+
+        def state(f: Path) -> tuple[int, int]:
+            return f.stat().st_mtime_ns, f.stat().st_size
+
         try:
             while clock() < deadline:
                 sleep(1.0)
+                if isinstance(proc, _DesktopProcess):
+                    for hwnd, title in proc.close_dialogs():
+                        looks[hwnd] = looks.get(hwnd, 0) + 1
+                        if looks[hwnd] == 1:
+                            dialogs.append(title)
+                        elif looks[hwnd] >= _DIALOG_TRIES:
+                            raise ValueError(
+                                f"FL Studio waits on a dialog that does not close: '{title}'. "
+                                "Open the project in FL Studio, answer it there, save and render "
+                                "again"
+                            )
                 found = next(
-                    (f for f in wanted if f.is_file() and f.stat().st_mtime >= started - 1),
+                    (
+                        f
+                        for f in wanted
+                        if f.is_file()
+                        and f.stat().st_mtime >= started - 1
+                        and left.get(f) != state(f)
+                    ),
                     None,
                 )
                 stems: list[Path] = []
@@ -573,36 +765,56 @@ def render(
                     stems = _find_stems(out, project.stem, fmt, started) or _find_stems(
                         project.parent, project.stem, fmt, started
                     )
+                    stems = [s for s in stems if left.get(s) != state(s)]
                     if found is None and stems:
                         found = next(
                             (s for s in stems if s.stem.lower().endswith("_master")),
                             stems[0],
                         )
+                code = proc.poll()
+                if code == (_FL_CRASHED & 0xFF if under_wine else _FL_CRASHED):
+                    if starts >= _STARTS:
+                        raise ValueError(
+                            f"FL Studio crashed on all {starts} starts (code {code}) and wrote no "
+                            "whole file: open the project in FL Studio to see what it fails on"
+                        )
+                    left.update((f, state(f)) for f in {*stems, *([found] if found else [])})
+                    starts, last_size, stable = starts + 1, -1, 0
+                    proc = launch()
+                    continue
                 if found is not None:
                     size = found.stat().st_size
-                    stable = stable + 1 if size == last_size and size > 0 else 0
+                    stable = stable + 1 if size == last_size else 0
                     last_size = size
-                    if stable >= 2:
+                    if code is not None and stable >= _DIALOG_TRIES and not size:
+                        raise ValueError(f"FL Studio exited (code {code}) and left an empty file")
+                    if size and stable >= (_STILL_LOOKS if code is None else 1):
                         finished = True
                         res: dict[str, Any] = {
                             "audio": str(found),
                             "fmt": fmt,
                             "seconds": round(clock() - (deadline - timeout), 1),
                             "copied": copied,
-                            "isolated_desktop": isolated,
+                            "isolated_desktop": isinstance(proc, _DesktopProcess)
+                            or getattr(proc, "hidden", False),
                         }
+                        if starts > 1:
+                            res["starts"] = starts
                         if prefs_applied:
                             res["render_prefs_applied"] = True
                         if stems:
                             res["stems"] = [str(s) for s in stems]
                         _wait_readable(found, sleep)
-                        offset_s = _measure_start_offset_s(found)
-                        if offset_s is not None:
-                            res["start_offset_s"] = offset_s
+                        res.update(_examine(found))
+                        if code:
+                            res.setdefault("warnings", []).append(
+                                f"FL Studio exited with code {code}: the end may be missing"
+                            )
+                        if dialogs:
+                            res["dialogs"] = dialogs
                         if not keep and out_dir is not None and base != out:
                             shutil.rmtree(base, ignore_errors=True)
                         return res
-                code = proc.poll()
                 if code is not None and found is None:
                     if code != 0:
                         raise ValueError(f"FL Studio exited with code {code} and wrote no audio")
@@ -612,15 +824,16 @@ def render(
                             "FL Studio exited (code 0) without writing audio — another FL "
                             "instance may have absorbed the launch or export failed"
                         )
+            said = f" FL Studio showed: {', '.join(dialogs)}." if dialogs else ""
             raise ValueError(
-                f"no audio appeared within {timeout:.0f} s. FL's batch renderer starts its own "
-                "copy of FL Studio: close FL first. Otherwise export from its File menu, or turn "
-                "on fl_desk"
+                f"no audio appeared within {timeout:.0f} s.{said} FL's batch renderer starts its "
+                "own copy of FL Studio: close FL first. Otherwise export from its File menu, or "
+                "turn on fl_desk"
             )
         finally:
             if isinstance(proc, _DesktopProcess):
-                proc.terminate() if not finished else proc.close()
-            elif not finished and hasattr(proc, "terminate"):
+                proc.close() if finished and code is not None else proc.terminate()
+            elif hasattr(proc, "terminate"):
                 try:
                     if proc.poll() is None:
                         proc.terminate()

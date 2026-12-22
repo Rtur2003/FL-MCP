@@ -153,6 +153,7 @@ def status() -> dict[str, Any]:
                 "role": m["role"],
                 "license": m["license"],
                 "installed": exists and sz >= 50_000,
+                "optional": bool(m.get("optional")),
                 "bytes": sz,
                 "expected_bytes": m.get("bytes", 0),
                 "path": str(fp),
@@ -192,7 +193,8 @@ def status() -> dict[str, Any]:
         sprite_path.stat().st_size if sprite_path.is_file() else 0
     )
 
-    models_ok = sum(1 for m in models if m["installed"])
+    expected = [m for m in models if not m["optional"]]
+    models_ok = sum(1 for m in expected if m["installed"])
     fw_ok = sum(1 for f in fws if f["installed"])
 
     return {
@@ -273,7 +275,7 @@ def status() -> dict[str, Any]:
         "rules": rules,
         "summary": {
             "models_installed": models_ok,
-            "models_total": len(models),
+            "models_total": len(expected),
             "soundfonts_count": len(sf2_files),
             "samples_count": len(smp_files),
             "irs_count": len(ir_files),
@@ -300,7 +302,7 @@ def status() -> dict[str, Any]:
             + scl_bytes
             + tpl_bytes
             + ui_bytes,
-            "ready": models_ok == len(models) and len(sf2_files) >= 1 and len(smp_files) >= 10,
+            "ready": models_ok == len(expected) and len(sf2_files) >= 1 and len(smp_files) >= 10,
         },
     }
 
@@ -466,7 +468,7 @@ def _generate_default_fl_resources(
             Event(0, b"\x01"),
             Event(22, bytes([1])),
             Event(219, levels),
-            Event(215, bytes(158)),
+            Event(flp.CHAN_PARAMS, flp.SAMPLER_DEFAULTS),
             Event(143, struct.pack("<I", 10)),
             Event(20, b"\x00"),
             Event(65, struct.pack("<H", 1)),
@@ -475,8 +477,8 @@ def _generate_default_fl_resources(
             Event(157, b"\xff\xff\xff\xff"),
             Event(158, b"\xff\xff\xff\xff"),
             Event(164, bytes(4)),
-            Event(99, struct.pack("<H", 1)),
-            Event(203, txt("Arrangement")),
+            Event(flp.NEW_ARR, struct.pack("<H", 0)),
+            Event(flp.ARR_NAME, txt("Arrangement")),
             Event(36, b"\x00"),
             Event(233, item_blob),
         ]
@@ -539,7 +541,9 @@ def download(
     """Download and verify vault categories (see `TARGETS`; `all` is every one of them).
 
     `notes` in the answer names the licence of each sample source that was read, and says so where
-    a source states none."""
+    a source states none.
+
+    `stems` is the separation model alone. It has 304 MB, so `all` and `models` leave it out."""
     get_bytes = fetcher or _default_fetch
     cat = load_catalog()
     want = {target.lower()} if target.lower() != "all" else set(TARGETS) - {"all"}
@@ -550,9 +554,11 @@ def download(
     errors: list[str] = []
     notes: list[str] = []
 
-    if "models" in want:
+    if want & {"models", "stems"}:
         mdir.mkdir(parents=True, exist_ok=True)
         for m in cat.get("models", []):
+            if ("stems" if m.get("optional") else "models") not in want:
+                continue
             dest = mdir / m["filename"]
             if dest.is_file() and not force and dest.stat().st_size >= 50_000:
                 skipped.append(m["filename"])
@@ -562,7 +568,9 @@ def download(
                 try:
                     data = get_bytes(url)
                     _check_sha256(m, data)
-                    dest.write_bytes(data)
+                    part = dest.with_suffix(".part")
+                    part.write_bytes(data)
+                    part.replace(dest)
                     downloaded.append(m["filename"])
                     ok = True
                     break

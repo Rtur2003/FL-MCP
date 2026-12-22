@@ -21,11 +21,12 @@ A loop is one level of energy. A song is a curve: it withholds, builds, delivers
 
 ## Which tool builds it
 
-FL's scripting API cannot place playlist clips in the open project. The arrangement is written into a new project file; the user's file is never touched.
+A whole arrangement is written into a new project file; the user's file is never touched.
 
 - **A loop saved as a project**: `fl_produce action=arrange template=<loop.flp> length=short` (or `full`) keeps every pattern and melody as it is and lays them out as sections, leaving drums and bass out of the intro, break and outro. A zipped loop package works too.
 - **From a genre**: `fl_produce action=make genre=<g> mood=<m> length=<sketch|short|full> template=auto sounds=auto` plans the sections, writes the patterns and the playlist, and picks a kit.
 - **A plan first**: `fl_produce action=plan genre=<g>` then `action=show plan=<id>` lists sections and patterns; `action=show plan=<id> pattern=<name>` shows the notes. Change what you want, then `action=flp plan=<id> template=<project>`.
+- **A few clips in the open song**: `fl_produce action=edit` moves, cuts, mutes, copies and places clips and edits automation points, with a backup first (the automation guide has the list).
 - **Every note under control**: the compose guide and `fl_produce action=score`.
 
 Open the result with `fl_desk macro=open path=<new.flp>` when desktop control is on, or tell the user the path. Before opening, `fl_produce action=inspect template=<new.flp>` shows what the file holds and `action=diff template=<loop.flp> plan=<new.flp>` shows what changed against the loop.

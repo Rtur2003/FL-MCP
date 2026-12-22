@@ -1,10 +1,12 @@
 """MCP surface: schemas every model can read, and the tools end to end against the FL fake."""
 
 import json
+import math
 import re
 
 import pytest
 from mcp import Client
+from mcp.server.mcpserver.exceptions import ToolError
 
 from fl_mcp import server
 from tests.names import NAMES, NtOs
@@ -181,6 +183,54 @@ async def test_param_by_name_real_units_settings_and_presets(wired):
 
 
 @pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("fl_param", {"target": "mixer", "index": 10, "slot": 0, "param": "0", "value": math.nan}),
+        ("fl_set", {"kind": "mixer", "index": 1, "volume": math.inf}),
+        ("fl_notes", {"delete": [[60, math.nan]]}),
+    ],
+)
+async def test_what_is_no_number_is_refused(tool, args):
+    """JSON has no NaN, but Python's reader takes one, and a client can send it."""
+    model = server._tool(getattr(server, tool)).fn_metadata.arg_model
+    with pytest.raises(ValueError, match="finite number"):
+        model.model_validate(args)
+    for note in ([60, math.nan, 1], [60, 0, math.inf]):
+        with pytest.raises(ToolError, match="start must be"):
+            server._note(note)
+
+
+async def test_a_plugin_that_shows_a_new_value_late_is_read_again(wired, monkeypatch):
+    """Seen in FL: the call that writes a parameter still answers with the value before it."""
+    f, waiting = wired.fake, []
+    f.tracks[12]["slots"] = {0: "Slow"}
+    f.params[("m", 12, 0)] = [["Size", 0.5, "pct"], ["Mix", 0.2, "pct"]]
+    plugins = wired.script.plugins
+    write, call, sent = plugins.setParamValue, server.bridge.call, []
+
+    def next_request(req, *a, **kw):
+        while waiting:
+            write(*waiting.pop(0))
+        sent.append(req)
+        return call(req, *a, **kw)
+
+    monkeypatch.setattr(plugins, "setParamValue", lambda *a: waiting.append(a))
+    monkeypatch.setattr(server.bridge, "call", next_request)
+    base = {"target": "mixer", "index": 12, "slot": 0}
+    r = await run("fl_param", {**base, "param": "Size", "value": 0.8})
+    assert r["param"] == [0, "Size", 0.8, "80%", 1] and "note" not in r
+    r = await run("fl_param", {**base, "settings": "Size=0.4, Mix=0.9"})
+    assert [row[2:4] for row in r["params"]] == [[0.4, "40%"], [0.9, "90%"]]
+    r = await run("fl_param", {**base, "param": "Size", "real": "70%"})
+    assert r["param"][3:] == ["70%", 1] and r["learned"] == ["Size"]
+
+    monkeypatch.setattr(plugins, "setParamValue", write)
+    sent.clear()
+    await run("fl_param", {**base, "param": "Size", "value": 0.8})
+    assert len(sent) == 1  # a plugin that answers at once costs no second request
+
+
+@pytest.mark.parametrize(
     ("args", "message"),
     [
         ({"settings": "Gain"}, "should look like Name=value"),
@@ -268,6 +318,8 @@ async def test_notes_are_queued_for_the_piano_roll_script(wired):
         ([[128, 0, 1]], "midi_note"),
         ([[60.5, 0, 1]], "midi_note"),
         ([[60, -1, 1]], "start must be"),
+        ([[60, None, 1]], "each note is"),
+        ([["C4", 0, 1]], "each note is"),
         ([[60, 0, 0]], "length > 0"),
         ([[60, 0, 1, 0]], "velocity"),
         ([], "pass notes"),
@@ -572,9 +624,9 @@ async def test_notes_point_at_the_macro_when_the_desk_is_on(screen, wired):
 async def test_without_a_supported_system_the_tool_explains(monkeypatch, tmp_path):
     monkeypatch.setenv("FL_MCP_DIR", str(tmp_path))
     desk.use(None)
-    monkeypatch.setattr(desk.sys, "platform", "linux")
+    monkeypatch.setattr(desk.sys, "platform", "freebsd14")
     error = (await desk_call({"action": "status"}, True)).content[0].text
-    assert "Windows and macOS" in error
+    assert "Windows, macOS and Linux" in error
 
 
 async def test_fl_audio_master_needs_the_desk_and_a_limiter(wired, monkeypatch, tmp_path):

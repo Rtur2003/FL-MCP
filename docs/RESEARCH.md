@@ -53,6 +53,7 @@ What this changed: the first version passed the project as a bare argument. `ren
 
 - ITU-R BS.1770-4 K-weighting and gating (absolute -70 LUFS, relative -10 LU) and EBU Tech 3342 loudness range (relative gate -20 LU, 10th-95th percentile of short-term values) are implemented in `audio.py` and checked against the standard's own 48 kHz filter coefficients and against test tones of known loudness. True peak is measured on a 4x oversampled signal.
 - Streaming services turn music to roughly -14 LUFS; genre targets in `music/genres.py` are starting points for what that genre usually releases at, not rules.
+- The masking matrix (`masking.py`) follows Moore, Glasberg & Baer, "A model for the prediction of thresholds, loudness and partial loudness" (J. Audio Eng. Soc. 45, 1997). The equations and constants are the ones restated in D. Ward, ["Applications of Loudness Models in Audio Engineering"](https://www.open-access.bcu.ac.uk/7228/) (Birmingham City University, 2017), eqs. 3.51-3.56 and 3.75-3.78; the threshold of hearing is ISO 226:2003. Equation 3.56 is printed with a wrong sign there; the code notes it. A 1 kHz tone at 40, 60 and 80 dB reads 1, 4 and 16 sones within 20 %.
 - Role levels, EQ and compression starting points in `data/plugins.json` and the mix guide are the settings experienced mixers reach for first; the ear decides after that.
 
 

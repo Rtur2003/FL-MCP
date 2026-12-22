@@ -251,7 +251,7 @@ def test_the_tables_come_from_the_real_data():
     assert "| house (House) | 120-124-128 | minor |" in produce and "hicaz_trap" in produce
     assert "dubstep -6" in guides.body("mix") and "lofi -13" in guides.body("mix")
     plugins = guides.body("plugins")
-    assert "**kick**" in plugins and "Fruity Kick" in plugins and "Sytrus" in plugins
+    assert "**kick**" in plugins and "Fruit Kick" in plugins and "Sytrus" in plugins
 
 
 def test_unknown_guides_are_refused():

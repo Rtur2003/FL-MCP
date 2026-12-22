@@ -26,6 +26,24 @@
       "urls": [
         "https://github.com/snakers4/silero-vad/raw/master/src/silero_vad/data/silero_vad.onnx"
       ]
+    },
+    {
+      "id": "htdemucs",
+      "filename": "htdemucs.onnx",
+      "category": "stems",
+      "optional": true,
+      "title": "HT Demucs v4 stem separation (ONNX)",
+      "role": "Takes a finished song apart into drums, bass, other and vocals (44.1 kHz stereo, 343980-sample segments, STFT inside the graph). Weights by Meta Platforms, ONNX conversion by smank from the Mixxx fork of Demucs.",
+      "license": "MIT",
+      "source": "https://huggingface.co/smank/htdemucs-onnx",
+      "stems": ["drums", "bass", "other", "vocals"],
+      "rate": 44100,
+      "segment": 343980,
+      "bytes": 304321552,
+      "sha256": "d2b401f322558cd57d67a752ed7be3fa55178a0626011eda8ac7bb74e17280c0",
+      "urls": [
+        "https://huggingface.co/smank/htdemucs-onnx/resolve/fb1fd25aa6260c253d86bbb4aa26b73aebc79f10/htdemucs.onnx"
+      ]
     }
   ],
   "soundfonts": [
@@ -178,7 +196,7 @@
     ]
   },
   "frameworks": [
-    {"module": "onnxruntime", "extra": "ai", "role": "ONNX neural inference engine (Basic Pitch AMT + Silero VAD)"},
+    {"module": "onnxruntime", "extra": "ai", "role": "ONNX neural inference engine (Basic Pitch AMT + Silero VAD + HT Demucs)"},
     {"module": "pedalboard", "extra": "audio", "role": "Spotify C++ studio DSP effects & VST3/AU audio processing"},
     {"module": "pretty_midi", "extra": "ai", "role": "Multi-track MIDI engraving, tempo/chord analysis & SF2 rendering"},
     {"module": "pyloudnorm", "extra": "audio", "role": "ITU-R BS.1770-4 loudness normalization reference meter"},

@@ -12,7 +12,7 @@ A reference answers "how loud, how bright, how wide, how dynamic" with a record 
 
 1. `fl_audio action=analyze path=<reference>`: loudness (`lufs_i`), true peak, crest factor, `stereo` and the seven `bands_db`. Write these down: they are the target.
 2. `fl_audio action=transcribe path=<reference>`: tempo and key, so the project can sit in the same place.
-3. `fl_audio action=arc path=<reference>`: loudness per section. This is the energy curve to aim for.
+3. `fl_audio action=arc path=<reference>`: its loudness along the song. This is the energy curve to aim for.
 
 ## Measure the project against it
 
@@ -20,7 +20,25 @@ A reference answers "how loud, how bright, how wide, how dynamic" with a record 
 
 Judge tone at equal loudness. A master is louder than a mix in progress, and louder always sounds brighter and fuller. Read the tonal list, not your impression of it.
 
-Between renders, `fl_mix action=listen seconds=8 bar=<the chorus>` returns a `file`; `fl_audio action=compare path=<that file> reference=<reference>` gives the tonal and width differences of that passage in seconds. Ignore its loudness difference: what was heard follows the system volume.
+Between renders, `fl_mix action=listen seconds=8 bar=<the chorus>` returns a `file`; `fl_audio action=compare path=<that file> reference=<reference>` gives the tonal and width differences of that passage in seconds. When the answer has `raised_db`, its loudness is what leaves FL's master; without it, ignore the loudness difference: what was heard follows the system volume.
+
+## Section by section
+
+The moves above average the whole song. A verse that is too loud and a chorus with mud in it need different work, so for a song with parts add `sections`:
+
+- `sections='auto'` finds the sections of both files in the sound and names them by energy: chorus for the full, loud parts, verse for the parts under them, intro, outro and break for what is far quieter.
+- `sections='0:Verse,30:Chorus,60:Verse | auto'` gives the times yourself, the mix before the bar and the reference after it. The path of a `.flp` in the place of the times reads its playlist markers: `sections='song.flp | auto'`.
+
+Read `structure` first. The boundaries are where the sound changes, so two parts that sound alike stay one section, and a part that rings on for seconds over the next one ends where the ringing does. The names are a guess: when `structure` does not match what you hear, give the times. Equal names are compared with each other wherever they stand in the two songs, and `drop`, `hook` and `nakarat` count as a chorus. `unmatched` lists what only one of the two has.
+
+Work through the answer in this order:
+
+1. In `sections[].moves`, those with `where: every section`: one move on the master or a bus, done once.
+2. Those with `where: this section`: tone, width and dynamics of that section alone, on the tracks that play only there, or automated.
+3. Render and compare again. A cut in the chorus makes it quieter, so the level of the verse is only right after it.
+4. `level`: volume automation of that section against the loudest one. The loudness move of the loudest section is the limiter, last of all.
+
+`contrast` is the step from the verse into the chorus on both sides: `loudness_lu`, `width_db` and `top_db` (above 2 kHz). A chorus that opens 1 LU where the reference opens 3.5 does not need a louder chorus. It needs a quieter, narrower or darker verse, and `contrast.notes` says which.
 
 ## Turn differences into moves
 

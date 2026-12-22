@@ -8,6 +8,7 @@ Nothing is impossible, the method just has to change. Go down this ladder and st
 | Notes in the piano roll | 1b. piano roll script (`inbox.json` + `_BAKED` fallback) | `fl_notes` (`apply=true`), or `fl_desk macro=script` (WinRT OCR arms first run) |
 | Open a window, press a key, walk FL's browser, load a plugin/sample | 2. FL's UI (browser + Win `TQuickPopupMenuWindow` / macOS JXA `Add` menu) | `fl_ui` |
 | New channels, patterns, playlist clips, full arrangements, `.fsc` scores | 3. binary FLP/ZIP/FSC engine (FL 20–26+, 500 inserts) | `fl_produce` (`flp`, `arrange`, `inspect`) |
+| Move, cut, mute or add playlist clips, and automation points, in the open project | 3b. save, edit the file, load it again | `fl_produce action=edit` |
 | Audio/MIDI/ZIP export & analysis | 4. FL command line (`wav/mp3/ogg/flac` + `/M` `mid` + `/Z` `zip`) | `fl_audio action=render` |
 | Anything a person can see and click | 5. the desktop (`stealth` / `polite` / `foreground`) | `fl_desk` |
 
@@ -24,6 +25,32 @@ The same thing by hand: `fl_ui action=window window=browser mode=focus` brings t
 ## Rung 3: a project file
 
 A `.flp` can be written with the notes, patterns, playlist and sample channels in place (`fl_produce action=make genre=<g> template=<a saved project> sounds=auto`). The template is never touched. Open the result with `fl_desk macro=open path=<new.flp>` or ask the user to; answer a "save changes?" question in the screenshot only with the user's say-so.
+
+## Rung 3b: clips and automation in the open project
+
+FL's scripting API reaches neither, so `fl_produce action=edit` has FL save the project, puts that file into `~/.fl-mcp/backups`, edits it, and has FL load it again. The project must have been saved once, playback stops, and FL's own undo history starts again. Tell the user that before the first edit.
+
+1. **Look.** `fl_produce action=edit` lists the clips (number, track, beat, length, what plays, muted, `from`), every automation clip with its targets, unit and points, and the edits it takes. `pattern="Lead"` shows only what has that in its name; `template=<path>` names the project when FL's window title is not enough.
+2. **Edit.** `plan` is a JSON list, run in order, and all of it or nothing is done. Times are beats. Put every edit of one idea in one call: each call is a save and a load.
+3. **Read the answer.** `loaded` true and `verified`: FL has the edit and saved it again unchanged. `loaded` false: look at FL's window first, and do not save there. `undo` is the call that puts the project back.
+
+```
+[{"op":"move","clip":12,"at":64,"track":3},
+ {"op":"split","clip":4,"at":30},
+ {"op":"trim","clip":7,"length":8},
+ {"op":"mute","clip":9,"on":true},
+ {"op":"copy","clip":4,"at":96},
+ {"op":"place","pattern":"Fill","at":28,"track":2},
+ {"op":"remove","clip":15},
+ {"op":"points","channel":21,"set":[[0,-12],[16,0,0.3]],"remove":[8]},
+ {"op":"automate","target":"insert:3:vol","points":[[0,-24],[8,0],[24,0]],"at":32}]
+```
+
+- `trim` with `start` cuts the front and leaves the rest where it was. `split` gives the right half `next_clip`.
+- A point is `[beat, value, tension, curve]`, its beat counted from the start of its clip and its value in the `unit` the list shows (dB, BPM, -1 to 1, or the knob's 0 to 1). Tension (-1 to 1) and curve (`single`, `double`, `hold`, `stairs`, `pulse`, `wave`, `smooth`...) shape the way up to that point. `set` changes the point on that beat or adds one; `replace` takes a whole new list.
+- Targets: `insert:<n>:vol|pan|stereo`, `channel:<name>:vol|pan|cutoff|res`, `tempo`, `insert:<n>:slot:<0-24>:mix`, and any plugin knob as `insert:<n>:slot:<s>:param:<i>` or `channel:<name>:param:<i>` (the number from `fl_param`).
+- Event automation inside a pattern is listed as `pattern_automation` and is not edited. When it moves the same target as a clip, do not let both play at one time.
+- Refused with a reason: cutting audio that is stretched or plays under a tempo change, and projects last saved by FL 20 or older (save them once in this FL).
 
 ## Rung 5: the desktop
 

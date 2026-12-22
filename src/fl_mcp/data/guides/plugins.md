@@ -10,7 +10,9 @@ Every plugin FL can host is reachable by name, stock or third party. Read what i
 
 ## Set
 
-- One parameter in the plugin's own unit: `param="Threshold" real="-18 dB"`. The server solves against the plugin's displayed text, so the result really reads -18 dB; the answer returns `text` and `ok`. Units: dB, Hz and kHz, ms and s, %, ratios like 4:1, steps.
+- One parameter in the plugin's own unit: `param="Threshold" real="-18 dB"`, on any plugin that shows its values as text. Units: dB, Hz and kHz, ms and s, %, ratios like 4:1, semitones; also the plugin's own words (`real="Hall"`, `real="1/8"`, `real="on"`, `real="-inf dB"`). The answer returns the `text` reached and `ok`, `off` when it is not exactly the value asked for, and `range` when the plugin cannot go there.
+- The first real value on a parameter reads its scale (`learned` in the answer): the knob runs through its range once and goes back, which can be heard while the song plays. It is kept for good, so the next one is a single write. `view=learn` with `param=` or `find=` reads scales ahead of time while FL is stopped, and `param=` also reads a known one again; `next` continues a long list.
+- A plugin that shows plain numbers without a unit takes a number: `real="0.35"` (in `settings`: `Amount=~0.35`).
 - Wrapper controls: `param="fl:mix" real="80%"` (dry/wet `0-1` or `%` on mixer slots), `param="fl:mute" value=1` (`1` bypass/mute or `0` active), `param="fl:slots" value=0` (track FX rack enable `1`/`0`), and `param="fl:focus"` (focuses the plugin editor on channel or mixer slot); each also works in `settings` name-value pairs.
 - Several at once: `settings="Threshold=-18 dB, Ratio=4:1, Attack=20 ms, Gain=0.6"` (a bare number is the 0-1 position). At most 40 per call.
 - 0-1 position: `param=<name or index> value=0.5`.
@@ -37,12 +39,22 @@ Every plugin FL can host is reachable by name, stock or third party. Read what i
 
 {{instruments}}
 
-Quick recipes: **kick** Fruity Kick, tune the pitch to the song's root note, short decay, a little click; **sub bass** 3x Osc with a sine/saw mix, low-pass about 800 Hz, mono; **pad** Harmor or Sytrus with attack 300 ms or more, a long release and a wide chorus; **pluck** Sakura or Plucked!, short decay; **lead** Sytrus, Harmor, Wasp or Toxic Biohazard with a filter envelope; **piano** FL Keys; **drums from samples** the Sampler or FPC, one pack per kit. For complex synths choose by preset (`view=presets`), then adjust two or three parameters.
+Quick recipes: **kick** Fruit Kick, tune the pitch to the song's root note, short decay, a little click; **sub bass** 3x Osc with a sine/saw mix, low-pass about 800 Hz, mono; **pad** Harmor or Sytrus with attack 300 ms or more, a long release and a wide chorus; **pluck** Sakura or Plucked!, short decay; **lead** Sytrus, Harmor, Wasp or Toxic Biohazard with a filter envelope; **piano** FL Keys; **drums from samples** the Sampler or FPC, one pack per kit. For complex synths choose by preset (`view=presets`), then adjust two or three parameters.
 
 ## Adding a plugin or a sample
 
 FL's API cannot create plugins, so load them the way a person does, driven from inside FL: `fl_ui action=load query="Fruity Limiter" index=<mixer track>` (no `index` for an instrument or sample, which becomes a new channel). It checks that something really appeared and tells you where; the automation guide has the step-by-step route and the `fl_desk` fallback. Afterwards `fl_list kind=plugins` confirms the track and slot.
 
+## Which plugin for the job
+
+`fl_library action=plugins query="<what it should do>"` ranks the plugins that are installed, best first: `query="warm vocal compression"`, `"plate reverb"`, `"sub bass synth"`, `"tape saturation"`. Turkish works too (`"sıcak vokal kompresörü"`, `"bant doygunluğu"`). `role=effect`, `role=generator` or a job (`role=reverb`) narrows it.
+
+- `jobs` and `does` say what the plugin is for, `source` how that is known: `curated` (a checked table), `nfo` (the category the plugin gives itself), `folder` (where it is sorted in FL's browser), `knobs` (its parameter names), `name`, or `unknown`. Nothing is made up: a plugin nobody described is listed under `unknown`.
+- `why` says which of your words matched and where, `no_plugin_for` which matched nothing. "no plugin answers every word" means the first row is the nearest one, not a perfect one.
+- `calibrated: true` means `fl_param` already knows the scale of at least one of its parameters.
+- `on_disk_not_scanned_by_fl` are plugin files FL has not listed yet, so it cannot load them: in FL, Options > Manage plugins > Find installed plugins.
+- Load the choice by its name: `fl_ui action=load query="Fruity Reeverb 2" index=<mixer track>`.
+
 ## Sounds on disk
 
-`fl_library action=scan` indexes FL's sample packs, SoundFonts, `.fst` presets, and `FL_MCP_SAMPLES`. `find` accepts single roles or comma-separated multi-role queries (`role="kick,snare,hat"`) and ranks by name and acoustic features; `similar path=<wav>` finds acoustically closest samples by weighted Euclidean distance (`dur`, `decay_ms`, `zcr_hz`, `low`, `rms_db`); `kit genre=<g>` picks one coherent drum kit; `info path=<file>` measures one file; `action=plugins` lists installed instruments, effects, `.sf2` SoundFonts, and `.fst` presets.
+`fl_library action=scan` indexes FL's sample packs, SoundFonts, `.fst` presets, and `FL_MCP_SAMPLES`. `find` accepts single roles or comma-separated multi-role queries (`role="kick,snare,hat"`) and ranks by name and acoustic features; `similar path=<wav>` finds acoustically closest samples by weighted Euclidean distance (`dur`, `decay_ms`, `zcr_hz`, `low`, `rms_db`); `kit genre=<g>` picks one coherent drum kit; `info path=<file>` measures one file; `action=plugins role=soundfont` and `role=preset` list SoundFonts and `.fst` presets. `scan` also reads the plugin list again.

@@ -10,7 +10,7 @@ import time
 from typing import Any
 
 from fl_mcp import imaging
-from fl_mcp.desk import Backend, Combo, DeskError, Win
+from fl_mcp.desk import Backend, Combo, DeskError, Win, find_text
 
 _DESKTOP_TLS = threading.local()
 
@@ -668,7 +668,7 @@ class WindowsBackend(Backend):
             menu_win = self._win(hwnd)
             words = self.ocr_window(menu_win)
             lines_low = [w.get("line", w["text"]).lower() for w in words]
-            hit_direct = _find_ocr_target(words, script_name)
+            hit_direct = find_text(words, script_name)
             if hit_direct is not None:
                 self.mouse(
                     "click", menu_win.rect[0] + hit_direct[0], menu_win.rect[1] + hit_direct[1]
@@ -681,14 +681,14 @@ class WindowsBackend(Backend):
             ):
                 popupkeys.dismiss()
                 continue
-            hit_tools = _find_ocr_target(words, "tools")
-            if hit_tools is not None and _find_ocr_target(words, "scripting") is None:
+            hit_tools = find_text(words, "tools")
+            if hit_tools is not None and find_text(words, "scripting") is None:
                 self.mouse("move", menu_win.rect[0] + hit_tools[0], menu_win.rect[1] + hit_tools[1])
                 time.sleep(0.35)
                 hwnd = popupkeys.window() or hwnd
                 menu_win = self._win(hwnd)
                 words = self.ocr_window(menu_win)
-            hit_script = _find_ocr_target(words, "scripting")
+            hit_script = find_text(words, "scripting")
             if hit_script is None:
                 popupkeys.dismiss()
                 continue
@@ -698,7 +698,7 @@ class WindowsBackend(Backend):
             if sub_hwnd:
                 sub_win = self._win(sub_hwnd)
                 sub_words = self.ocr_window(sub_win)
-                hit_target = _find_ocr_target(sub_words, script_name)
+                hit_target = find_text(sub_words, script_name)
                 if hit_target is not None:
                     self.mouse(
                         "click",
@@ -754,20 +754,6 @@ $items = foreach ($line in $res.Lines) {
 }
 @($items) | ConvertTo-Json -Compress
 """.strip()
-
-
-def _find_ocr_target(words: list[dict[str, Any]], needle: str) -> tuple[int, int] | None:
-    """Return window-relative center (cx, cy) for the OCR word or line matching `needle`."""
-    q = needle.strip().lower()
-    if not q or not words:
-        return None
-    for w in words:
-        if w.get("text", "").strip().lower() == q:
-            return w["x"] + w["w"] // 2, w["y"] + w["h"] // 2
-    for w in words:
-        if q in w.get("line", "").strip().lower():
-            return w["x"] + w["w"] // 2, w["y"] + w["h"] // 2
-    return None
 
 
 def ocr_png(png_bytes: bytes, *, timeout: float = 8.0) -> list[dict[str, Any]]:

@@ -23,6 +23,7 @@
         "emphasis",
         "pro-c",
         "pro-mb",
+        "pro-ds",
         " ott",
         "neutron",
         "kickstart",
@@ -61,7 +62,8 @@
       "delay",
       [
         "delay",
-        "transporter"
+        "transporter",
+        "timeless"
       ]
     ],
     [
@@ -75,6 +77,7 @@
         "saturat",
         "blood",
         "decapitator",
+        "saturn",
         "hardcore",
         "low lifter",
         "heat 2"
@@ -610,7 +613,7 @@
       ],
       "note": "Pad-based drum sampler; pad names come from the kit."
     },
-    "fruity kick": {
+    "fruit kick": {
       "role": [
         "kick"
       ],
@@ -703,7 +706,7 @@
       ],
       "note": "A sample on a channel: the standard way to play one-shots."
     },
-    "direct wave": {
+    "directwave": {
       "role": [
         "pad",
         "chords",

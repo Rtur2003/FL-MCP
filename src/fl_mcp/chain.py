@@ -3,7 +3,7 @@
 from collections.abc import Callable
 from typing import Any
 
-from fl_mcp import plugins_kb
+from fl_mcp import knobs, plugins_kb
 from fl_mcp.produce import detect_roles, mapping_for, rows
 
 Call = Callable[[dict[str, Any]], Any]
@@ -105,16 +105,7 @@ def apply(call: Call, reports: list[dict[str, Any]]) -> list[dict[str, Any]]:
             items, missing = plugins_kb.match_intents(param_rows, wants)
             entry: dict[str, Any] = {"track": rep["track"], "slot": slot, "plugin": plugin_name}
             if items:
-                res = call(
-                    {
-                        "o": "param",
-                        "t": "mixer",
-                        "i": rep["track"],
-                        "s": slot,
-                        "a": "many",
-                        "set": items,
-                    }
-                )
+                res = knobs.write(call, {"t": "mixer", "i": rep["track"], "s": slot}, items)
                 entry["set"] = [[row[1], row[3], bool(row[4])] for row in res["params"]]
             if missing:
                 entry["not_found"] = missing

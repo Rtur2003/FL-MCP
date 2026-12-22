@@ -6,6 +6,7 @@ Empirical format and Win32 behavior notes verified on FL Studio 2024 / 2025 duri
 
 - **Hidden Desktop Command-Line Rendering (`render.hidden_popen`)**:
   - `FL64.exe /R /E<fmt> /F"<src_dir>" /O"<out_dir>"` renders all `.flp` files in `<src_dir>` into `<out_dir>`.
+  - `"/F<src_dir>" "/O<out_dir>"`, each argument quoted as a whole as Wine passes them on, is read the same way: with spaces in both folders the two forms gave the same WAV and exit code 0.
   - Copying the target `.flp` into an isolated temporary folder (`always_copy=True`) avoids re-rendering sibling projects and prevents lock/state collisions.
   - Launching the child process inside a private Win32 desktop (`CreateDesktopW("FLMCP_Render_<pid>_<tid>", ...)` assigned to `STARTUPINFOW.lpDesktop`, plus `STARTF_USESHOWWINDOW`, `wShowWindow = SW_HIDE`, and `CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS`) keeps splash screens and progress dialogs completely off the user's visible desktop.
 - **Background Capture & Keystrokes (`desk_win.py`)**:
@@ -46,7 +47,7 @@ Each line comes from writing a `.flp`, rendering it with `FL64.exe /R` and measu
 - **Song mode is event 9.** `1` plays the playlist, `0` plays the selected pattern, and `/R` follows it: a project saved in pattern mode renders one pattern however full its playlist is. `Flp.set_playlist` writes `1`.
 - **Pattern event data (223) is `<IIi`**: tick, REC id, int32 value. A float32 value renders as noise.
 - **REC ids in a file are the scripting API's ids.** Channel: `(channel iid << 16) | param`, with 0 volume, 1 pan, 2 filter cutoff, 3 resonance. Mixer: `((0x7000 + insert * 0x40 + slot) << 16) | param`, with `0x1FC0` level, `0x1FC1` pan and `0x1FC2` stereo separation on slot 0. Tempo: `0x40000005`, BPM * 1000.
-- **Ranges.** Mixer level 0..16000 (12800 = 0 dB), mixer pan and separation -6400..6400, channel volume 0..12800 (default 10000), channel pan 0..12800 (6400 = centre), channel cutoff and resonance 0..256.
+- **Ranges.** Mixer level 0..16000 (12800 = 0 dB), mixer pan -6400..6400, mixer separation -64..64 (64 = mono, 0 = unchanged, -64 = side doubled), channel volume 0..12800 (default 10000), channel pan 0..12800 (6400 = centre), channel cutoff and resonance 0..256.
 - **Volume curve.** Mixer faders and channel volume share `gain = (11^x - 1) / 10` with `x = raw / 12800`. Requested -6, -12, -24 and +3 dB measured -6.0, -12.0, -24.0 and +3.0 dB.
 - **`REC_MainVol` (`0x40000000`) in pattern event data does nothing.** Automate insert 0.
 - **Event automation is stepped.** A ramp needs dense events: one every 1/32 note gives a 0 to -40 dB fade that measures -10 dB per bar.
@@ -56,7 +57,26 @@ Each line comes from writing a `.flp`, rendering it with `FL64.exe /R` and measu
 - **A Sampler at its defaults plays a file 8.19 dB down** at velocity 100: -5.18 dB from the default channel volume (10000 of 12800) and a constant -3.01 dB.
 - **A note's length does not stop a Sampler one-shot.** A half-beat note on a two-second sample rendered the full two seconds at full level.
 - **Chopped audio survives the round trip.** `fl_audio action=chop` with `export`, built with `build_from_score` on `Templates/Minimal/Basic` and rendered: 12 sampler channels, 14 notes, zero samples of lag, waveform correlation 1.0000 and a -68 dB residual against the engine's own output.
-- **Open:** projects built on the bundled `FL-MCP_*.flp` templates render one silent bar, with or without event 9. Templates saved by FL Studio (`Templates/Minimal/Basic`) render correctly.
+- **The first arrangement is number 0.** FL opens arrangement 0 (`99`, uint16; its name is `241`). A project whose only arrangement is numbered 1 renders one silent bar. 101 of 101 projects saved by FL use 0.
+- **Sampler parameters (`215`, 168 bytes) that are all zero make the channel silent.** `flp.SAMPLER_DEFAULTS` and `flp.AUDIO_CLIP_DEFAULTS` hold what FL writes.
+- **Separation is not clamped.** Raw -512 plays the side 9 times as loud. 161 projects shipped with FL stay in -64..64.
+- **Playlist records**: 32 bytes up to FL 20, 60 in FL 21 to 24, 80 from 24.2.99.
+  - Offset 18 holds the clip's flags (uint16), `0x40` on a clip that plays. **`0x2000` mutes it**: of ten values rendered on one tone, `0x2040` and `0x3040` were silent, and `0`, `0x440`, `0x840`, `0x1040`, `0x4040` and `0x8040` played at the same level. Demo songs shipped with FL hold both muted values.
+  - An audio clip also plays through its channel. With the channel's volume at a tenth, its cutoff down and its envelope on, a tone came out at -74.6 dB instead of -9.0, and with the channel off it was silent. `flp._NEW_CHANNEL` holds what FL writes into a new channel.
+  - Offset 24 holds two floats. For an audio clip they are the first and last millisecond of the file that plays, -1/-1 for the whole file; a pattern clip has eight `FF` bytes.
+  - Offset 32 is the clip's number. Offset 52 is the clip's gain as a float, 1.0 = 0 dB. **A gain of 0 is silence**, and it is what a zero-filled record says.
+- **An audio clip ends at its last millisecond, not at its length in ticks.** With the tempo going from 120 to 60 BPM after four beats, a clip of six beats needs a span of 4000 ms; written with 3000 ms, it stopped a second early.
+- **A muted playlist track is byte 12 of its track data (`238`) at 0.** `Templates` and demo projects can carry one: clips placed there do not play.
+- **An effect on a mixer insert** is the events 201 (name), 212 (insert, slot, 2, 0, 0x140 as int32, then the window), 155, 128, 41 (FL 21 and newer) and 213 (state), written before the `98` that closes its slot. A template without the effect takes it.
+- **A send needs its route.** `235` in the source insert's block has one byte per target insert, 1 = open; it can be shorter than the insert count, and the master has none. The level (`0x2000 + target` in `225`) has no effect without it.
+- **Fruity Parametric EQ 2, state version 8** (354 bytes, `<88i` + 2): index 1-7 gain in 0.01 dB, 8-14 frequency `65536 * log2(hz / 20) / log2(1000)`, 15-21 width, 22-28 type, 29-35 slope.
+  - A peak's width at half its gain is `0.1 + 4.9 * raw / 65536` octaves, at any gain (within 0.03 dB of the textbook peaking filter up to two octaves).
+  - Types: 0 off, 1 low pass, 2 band pass, 3 high pass, 4 notch, 5 low shelf, 6 peak, 7 high shelf. Slopes of a pass filter: 0, -1, -2, -3 are 12, 24, 36, 48 dB per octave with -3 dB at the corner; 1, 2, 3 are gentler at the corner (-6, -9, -12 dB). Its width is resonance: 36000 is flat, 0 is a peak of 17 dB. FL shows an error for a slope above 3.
+- **Fruity Compressor, state version 3** (`<9i`): 3, threshold * 10, ratio * 10, gain * 10, attack ms * 10, release ms, knee (hard, medium, vintage, soft), 1, 0. Threshold -20 and ratio 4 take 10.3 dB off a -6.2 dBFS tone.
+- **Fruity Reeverb 2** (`<16i` + 2, or `<14i` + 2 in old projects): 1 low cut Hz, 2 high cut * 100 Hz, 3 pre-delay, 4 size, 5 diffusion, 6 decay * 0.1 s, 7 high damping * 100 Hz, 8 bass %, 9 crossover Hz, 10 stereo (-64 wide, 64 mono), 11 dry, 12 early reflections, 13 wet (128 = 100 % for these three), 14 modulation speed, 15 modulation. A pre-delay unit is 2.604 ms (500 / 192), or 1/192 beat when the first of the two last bytes is 1.
+- **FL exits with code 0 when a command line render is whole.** Until then the file can rest: a WAV has only its 76-byte head for a while, a FLAC stayed empty for 14 s.
+- **FL's message boxes are windows of the class `TMsgForm`.** While one is open the main form (`TFruityLoopsMainForm`) is disabled, on a hidden desktop too, and `WM_CLOSE` closes the box.
+- **Copies of FL that start at the same moment can crash** within a second with exit code 250477278 (`0x0EEDFADE`, an unhandled Delphi exception): 1 of 16 renders, four at a time. The same project renders on the next start.
 
 ## 6. Measured on the live bridge (v0.5.0)
 
@@ -124,6 +144,9 @@ Same machine and build as section 6.
 
   `getLastPeakVol` (what leaves the master) is linear: it halves with every 6.02 dB on the fader, as a loopback capture of the sound did (-3.0, -6.0, -12.0 and -18.0 dB). `getTrackPeaks` follows `amplitude = (e^(k*v) - 1) / (e^k - 1)` with `k = 3.74`, so 1.0 is 0 dBFS on both; over the 30 readings the largest error is 0.09 dB. Read as an amplitude, the kick at -8.2 dBFS shows as -2.4 dB and a 12 dB fader move as 4.9 dB. Mode 2 is the larger of left (0) and right (1). The master's own `getTrackPeaks` equalled the track's with nothing else playing.
 - **The track meter reads a short hit low.** Against `getLastPeakVol`, each alone on its insert: the kick agreed to 0.1 dB, a hat read 1.2 to 1.5 dB low, a clap 1.6 to 2.4 dB, a snare 1.9 to 2.9 dB. The meter's value changes about every 25 to 30 ms; `getLastPeakVol` falls much faster and is nearer the sample peak.
+- **How low the track meter reads depends on how many hits it sees, not on how often it is read.** Kick, clap, hat and snare playing together, read for 6 s at intervals of 40, 20, 10 and 0 ms (124 to 396 readings), three starts each: every drum within 0.1 dB of its true peak. Read for 2 s (one bar), the same four intervals gave a clap up to 2.4 dB low and a snare up to 4.4 dB low. One drum alone for 1 s and 2 s, four starts each: the clap 0.9 to 1.6 dB low, the hat 0.0 to 2.9 dB, the snare 0.0 to 5.1 dB.
+- **`getLastPeakVol` is the sample peak, also for one hit.** In those same 24 windows of one drum alone, the master's linear peak read 0.00 dB from the true peak every time (about 100 readings a second). Against a loopback capture of each of the four drums alone, twice: the capture's sample peak minus the master's linear peak was -10.46 dB in all eight, which is the 30 % the system's volume for FL Studio was set to.
+- **A capture raised to the master's linear peak does not follow the system's volume.** `fl_mix action=listen` on the same four bars with FL Studio at 15 % and at 50 % of the system's volume: raised by 16.5 and 6.0 dB, -18.0 LUFS and a peak of -3.5 dBFS both times; the four drums alone -8.2, -9.9, -20.2 and -9.7 dBFS both times, the levels the master's own peak had.
 - **A mixer mute shows 20 to 70 ms after the write, and FL judges the next write against what it still shows.** After `muteTrack(2, 1)`, `isTrackMuted(2)` first returned 1 after 20, 39 and 68 ms in three tries (requests 10 ms apart). `muteTrack(2, 1)` then `muteTrack(2, 0)`, in one request or in two requests one after the other, left the track muted; with 20 ms or more between them the second write held, but through the script's `set` op 50 ms was still too short. Channel mutes, playlist track mutes and `soloTrack` read back in the same request. The script therefore remembers a mute it wrote, answers with it, and writes it again from `OnIdle` if FL shows something else 150 ms later.
 - **The mixer fader law is `gain = (11^(v / 0.8) - 1) / 10`.** 50 positions of an insert's fader from 0.02 to 1.0 and 7 of the master's agreed with `getTrackVolume(i, 1)` to 0.0001 dB: 0.8 is 0 dB, 0.5 is -9.18 dB, 1.0 is +5.59 dB and 0 is `-inf`.
 - **Stereo separation counts from wide to mono.** A kick panned hard left, on the master's meter: at `setTrackStereoSep(1, 0)` left -5.9 dB and right silent, at `1` both -12.0 dB (mono), at `-1` left -2.5 and right -12.0 dB (the side signal doubled), at `-0.5` -4.0 and -18.0 dB. The raw value in a project file runs the same way.
@@ -147,3 +170,32 @@ Same machine and build as section 6.
 - **FL saves an untitled project by itself**, about every ten minutes while it has changes, as `Projects/Backup/untitled (autosaved at 22h44).flp`. Those copies read like any project.
 - **The Backup folder holds 100 files for all projects together.** With 100 in it, the autosave of a small test project deleted the oldest, five weeks old and of another song. An FL that is open for a test for more than ten minutes costs the user one old backup, and so does every save over a file.
 - **Reading projects offline is fast.** 239 real `.flp` files (saved by FL 20, 24 and 25) were audited in 4.0 s with no error; the largest answer was 4095 characters.
+
+## 8. Measured for the save, edit and load round trip
+
+FL Studio 25.2.5. The layouts were read from 77 projects Image-Line ships (FL 10 to 25.2) and over 100 backups FL wrote; the sound comes from `FL64.exe /R` renders.
+
+### Giving a project to an FL that is open
+
+- **Starting `FL64.exe other.flp` while FL runs hands the file to the open window.** Its title showed the new project after 1.7 to 3.6 s in five tries, and the process that was started ended by itself after 1.2 to 4.0 s. No key, click or focus is needed.
+- **The same path is read from disk again**, also when that project is the one that is open. A file cut in half under the open project's name brought FL's error box (`TMsgForm`, "Error"); after it was closed FL showed no project ("FL Studio 2025"). The next project loaded normally.
+- **Only the window's title names the file**: `song.flp - FL Studio 2025`. `ui.getProgTitle()` returns `FL Studio 2025` with a named project open (read on a live FL 25.2.5).
+- **FL's own backup folder holds 100 files.** With 100 in `Projects/Backup`, one autosave of another project removed the oldest. A save over an existing project puts a copy there too (`song (overwritten at 9h12).flp`), and an edit saves twice, so many edits push older copies out. The backups of `fl_produce action=edit` are kept apart from it, in `~/.fl-mcp/backups`.
+- **FL on a hidden desktop loads projects but does not answer over MIDI**, three tries of 30 to 120 s. So the save, the change report and the second save of the round trip were tested against the fake FL, not on a live one.
+
+### Playlist clips
+
+- **Offset 24 says which part of the content plays**, two values: ticks as int32 for a pattern, beats as float32 for an automation clip, milliseconds as float32 for audio. -1 and -1 is all of it. In every cut pattern or automation clip the end minus the start is the clip's length.
+- **A whole pattern clip (-1, -1) plays the whole pattern however short the clip is.** A shorter clip needs its part written.
+- **Clip numbers (offset 32) are unique in a project and stay over saves.** Records keep the order FL gave them; they are not sorted by time. Offset 14 is the group.
+- **`100` (uint16) is the arrangement that is shown**, the one an edit should change.
+
+### Automation clips
+
+- **An automation clip is a channel of type 5.** Event `234` holds its points from byte 21, their number at byte 17, 24 bytes each: beats since the point before (float64), value 0 to 1 (float64), tension -1 to 1 (float32), then the curve in the low byte with the sign of the tension in the top byte.
+- **Curve and tension belong to the point a segment leads up to.** The 13 curves in order: single, double, hold, stairs, smooth stairs, pulse, wave, single 2, double 2, half sine, smooth, single 3, double 3. A hold keeps the value of the point before until its own beat. Each was rendered with tension -0.5, 0 and 0.5.
+- **Min and Max are the first two int32 of `219`**, in 1/12800 of the knob. The value of a point runs between them.
+- **Event `227` (`<HHIIII`) links the clip to a target**: 0, the clip's channel, 0, the REC id, 8, 0x1D5. The links stand after `226`, before the first channel, sorted by channel.
+- **REC ids of plugins.** `0x8000 + i` in the low word is parameter `i`, `0x1F01` a slot's mix level; the slot is the low 6 bits of the high word. Mixer ids start at `0x2000` in projects up to FL 24.1 and at `0x7000` from 24.2.99.
+- **Units.** For a mixer level the knob's 0.8 is 0 dB and 1.0 is +5.59 dB, on the fader's curve; plateaus measured within 0.01 dB of it. Tempo is `10 + 512 * knob` BPM. Pan runs from -1 to 1, stereo separation the other way round (0 wide, 1 mono).
+- **An automation clip that ended and event automation in a pattern fight over one target** when both play: the level jumped between the two.

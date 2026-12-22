@@ -8,6 +8,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import threading
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -81,8 +82,10 @@ def _make_fst(path, plugin="Fruity DX10", name="Pluck", sf2_path=None):
     return path
 
 
-def test_desk_win_dpi_aware_closes_station_and_desktop_handles():
+def test_desk_win_dpi_aware_closes_station_and_desktop_handles(monkeypatch):
     calls = []
+    # a thread attaches once: another test may have made the real backend in this one before
+    monkeypatch.setattr(desk_win, "_DESKTOP_TLS", threading.local())
 
     class FakeUser32:
         def OpenWindowStationW(self, name, inherit, access):  # noqa: N802
@@ -323,7 +326,7 @@ async def test_library_produce_and_server_extensions(tmp_path, monkeypatch):
     assert res["samples"] == 1
     assert res["soundfonts"] == 1
     assert res["presets"] >= 2
-    assert set(library.list_plugins("sytrus")[0].keys()) == {"name", "kind", "format", "installed"}
+    assert {"name", "kind", "format", "installed"} == set(library.load()["plugins"][0])
     assert library.find_preset("MyPluck") == user_pre / "MyPluck.fst"
     assert library.find_soundfont("warmsub") == sf2_file
 

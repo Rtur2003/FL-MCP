@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 import sys
 import types
 from pathlib import Path
@@ -218,8 +219,10 @@ def test_the_waveforms_come_from_one_fixed_version():
     assert again["skipped"] == ["waveforms"] and len(asked) == 169
 
 
-def test_the_command_offers_every_target():
+def test_the_command_offers_every_target(capsys):
     from fl_mcp import cli
 
-    source = Path(cli.__file__).read_text(encoding="utf-8")
-    assert "choices=" + json.dumps(list(vault.TARGETS)) in source
+    with pytest.raises(SystemExit):
+        cli.main(["vault", "download", "--target", "?"])
+    offered = re.findall(r"[\w-]+", capsys.readouterr().err)
+    assert [t for t in (*vault.TARGETS, "stems") if t not in offered] == []
