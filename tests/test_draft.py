@@ -171,6 +171,19 @@ def test_processes_that_stage_at_once_lose_nothing(tmp_path):
     assert sorted(e["n"] for e in queue) == list(range(1, 101))
 
 
+def test_a_queue_somebody_holds_is_not_written_over(wired, monkeypatch):
+    draft.add("fl_set", {"kind": "mixer", "index": 1}, "edit")
+    monkeypatch.setattr(draft, "LOCK_S", 0.1)
+    with open(draft._path().with_suffix(".lock"), "a+b") as other:
+        assert draft._lock_file(other, 5)
+        with pytest.raises(draft.Busy, match="nothing was changed"):
+            draft.add("fl_set", {"kind": "mixer", "index": 2}, "edit")
+        assert [e["n"] for e in draft.pending()] == [1]
+        draft._unlock_file(other)
+    draft.add("fl_set", {"kind": "mixer", "index": 2}, "edit")
+    assert [e["n"] for e in draft.pending()] == [1, 2]
+
+
 def test_a_queue_that_cannot_be_read_for_a_moment_is_not_an_empty_one(wired, monkeypatch):
     draft.add("fl_set", {"kind": "mixer", "index": 1}, "edit")
     monkeypatch.setattr(draft, "_CACHE", None)
