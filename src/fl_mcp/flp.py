@@ -13,7 +13,8 @@ import re
 import struct
 import wave
 import zipfile
-from collections.abc import Callable
+from collections import Counter
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -912,11 +913,13 @@ class Flp:
         arrangement: int = 0,
         *,
         synthesize: bool = False,
+        instead_of: Collection[int] = (),
     ) -> int:
         """items: (position ticks, pattern iid, length ticks, track 1-500); returns the count.
 
-        `append` starts after the last existing clip, `merge` keeps existing clips and places the
-        new ones at their own positions, `replace` drops existing clips."""
+        `append` starts after the last existing clip, `merge` keeps existing clips, but those of
+        the patterns `instead_of`, and places the new ones at their own positions, `replace` drops
+        existing clips."""
         ev = self._playlist_event(arrangement)
         size = self._record_size(ev.data)
         old = [ev.data[k : k + size] for k in range(0, len(ev.data), size)]
@@ -931,6 +934,9 @@ class Flp:
         elif mode not in ("append", "replace", "merge"):
             raise FlpError("playlist mode must be append, merge or replace")
         kept = old if mode in ("append", "merge") else []
+        if instead_of:
+            gone = {PL_BASE + iid for iid in instead_of}
+            kept = [r for r in kept if struct.unpack_from("<H", r, 6)[0] not in gone]
         first = self._next_clip_number(kept, size)
         # What a newer FL adds to a record is kept by cloning a pattern clip it wrote. The first
         # record is often an audio or automation clip, cut and faded, so only a whole one will do.
@@ -1705,6 +1711,7 @@ class Flp:
                     for x in self.events[s:e]
                 ):
                     iid, span = pid, (s, e)
+        written = {rid for _, rid in fresh}  # as this project numbers its mixer
         kept: list[tuple[int, int, int]] = []
         existing = None
         if span is not None:
@@ -1714,7 +1721,7 @@ class Flp:
             if existing is not None:
                 for off in range(0, len(existing.data) - 11, 12):
                     rec = struct.unpack_from("<IIi", existing.data, off)
-                    if rec[1] not in lanes:
+                    if rec[1] not in written:
                         kept.append(rec)
         records = sorted(kept + [(t, rid, val) for (t, rid), val in fresh.items()])
         if len(records) > MAX_AUTOMATION_EVENTS:
@@ -2053,11 +2060,12 @@ def compressor_state(
 
 def automation_lanes(
     specs: list[dict[str, Any]],
-    ticks_per_unit: float,
+    to_tick: Callable[[float], float],
     ppq: int,
     channels: dict[str, int] | None = None,
 ) -> dict[int, list[tuple[int, int]]]:
-    """Turn score automation into REC id lanes for `Flp.set_automation`.
+    """Turn score automation into REC id lanes for `Flp.set_automation`. `to_tick` gives the tick
+    of a time of the score.
 
     Each spec is `{"target", "points": [[time, value], ...], "curve": "linear" | "hold"}`.
     FL plays event automation as steps, so a linear segment is written as one event every
@@ -2074,12 +2082,12 @@ def automation_lanes(
             raise FlpError(f"automation {spec.get('target')!r} needs points with time >= 0")
         lane: list[tuple[int, int]] = []
         for (t0, v0), (t1, v1) in zip(pts, pts[1:], strict=False):
-            a, b = int(round(t0 * ticks_per_unit)), int(round(t1 * ticks_per_unit))
+            a, b = int(round(to_tick(t0))), int(round(to_tick(t1)))
             if curve == "hold" or b - a <= step:
                 lane.append((a, to_raw(v0)))
                 continue
             lane.extend((t, to_raw(v0 + (v1 - v0) * (t - a) / (b - a))) for t in range(a, b, step))
-        lane.append((int(round(pts[-1][0] * ticks_per_unit)), to_raw(pts[-1][1])))
+        lane.append((int(round(to_tick(pts[-1][0]))), to_raw(pts[-1][1])))
         deduped = [lane[0]]
         for point in lane[1:]:
             if point[1] != deduped[-1][1]:
@@ -2140,10 +2148,55 @@ def _tick_at(tempo: list[tuple[int, float]], seconds: float, ppq: int) -> float:
     return at + seconds * ppq * bpm / 60.0
 
 
+def _tempo_ticks(
+    points: list[tuple[float, float]], bpm: float, ppq: int, ramp: bool
+) -> dict[float, float]:
+    """The ticks of tempo points given in seconds. `bpm` holds up to the first one; between two
+    of them the tempo holds or ramps."""
+    at, tick = 0.0, 0.0
+    out: dict[float, float] = {}
+    for k, (seconds, new) in enumerate(points):
+        # the mean tempo of a ramp over time, which is linear in ticks, is the logarithmic one
+        ramps = ramp and k and abs(new - bpm) > 1e-6
+        mean = (new - bpm) / math.log(new / bpm) if ramps else bpm
+        tick += (seconds - at) * ppq * mean / 60.0
+        out[seconds] = tick
+        at, bpm = seconds, new
+    return out
+
+
+def _score_tempo(
+    score: dict[str, Any], bpm: float, ppq: int, seconds: bool
+) -> tuple[list[tuple[int, float]], list[tuple[int, float]]]:
+    """The tempo of a score as (tick, bpm) steps from tick 0, and its `tempo_map` in ticks."""
+    steps, mapped = [(0, bpm)], []
+    if score.get("tempo_map"):
+        points = sorted((float(p[0]), float(p[1])) for p in score["tempo_map"])
+        if points[0][0] < 0 or any(not 10.0 <= b <= 522.0 for _, b in points):
+            raise FlpError("tempo points need a time >= 0 and bpm in 10..522")
+        if points[0][0] > 0:
+            points.insert(0, (0.0, bpm))  # `tempo` holds up to the first point
+        at = _tempo_ticks(points, bpm, ppq, False) if seconds else {t: t * ppq for t, _ in points}
+        mapped = [(int(round(at[t])), b) for t, b in points]
+        steps = [(0, mapped[0][1]), *mapped]
+    for spec in score.get("automation") or []:
+        if str(spec.get("target", "")).strip().lower() != "tempo" or not spec.get("points"):
+            continue
+        points = sorted((float(p[0]), float(p[1])) for p in spec["points"])
+        if points[0][0] < 0 or any(not 10.0 <= b <= 522.0 for _, b in points):
+            raise FlpError("tempo points need a time >= 0 and bpm in 10..522")
+        ramp = str(spec.get("curve") or "linear").lower() != "hold"
+        first = steps[0][1]
+        at = _tempo_ticks(points, first, ppq, ramp) if seconds else {t: t * ppq for t, _ in points}
+        lane = automation_lanes([spec], at.__getitem__, ppq)[REC_TEMPO]
+        steps = [steps[0], *((t, v / 1000.0) for t, v in lane)]
+    return steps, mapped
+
+
 def _add_score_audio(
     flp: Flp,
     specs: list[dict[str, Any]],
-    ticks_per_unit: float,
+    to_tick: Callable[[float], float],
     tempo: list[tuple[int, float]],
 ) -> list[dict]:
     """Place the `audio` files of a score as audio clips, one playlist track per mixer insert."""
@@ -2158,7 +2211,8 @@ def _add_score_audio(
             raise FlpError(f"no audio file at '{path}'")
         insert = int(spec.get("insert", 0))
         offset = float(spec.get("offset_s") or 0.0)
-        start = int(round(float(spec.get("start") or 0.0) * ticks_per_unit))
+        at = float(spec.get("start") or 0.0)
+        start = int(round(to_tick(at)))
         begin = _seconds_at(tempo, start, flp.ppq)
         try:
             lasts = _sample_seconds(path)
@@ -2169,7 +2223,7 @@ def _add_score_audio(
         if offset >= lasts:
             raise FlpError(f"offset_s {offset:g} is past the end of '{path}' ({lasts:.2f} s)")
         if spec.get("length") is not None:
-            ticks = int(round(float(spec["length"]) * ticks_per_unit))
+            ticks = int(round(to_tick(at + float(spec["length"])))) - start
         else:
             ticks = int(round(_tick_at(tempo, begin + lasts - offset, flp.ppq))) - start
         if insert not in tracks:
@@ -2363,13 +2417,35 @@ def _group_of(role: str) -> str:
     return next((name for name, roles in GROUPS if role in roles), "FX")
 
 
+def _note_changes(
+    before: dict[str, list[list[Any]]], after: dict[str, list[list[Any]]]
+) -> dict[str, dict[str, Any]]:
+    """For each channel: how many notes went, and [time, old pitch, new pitch] of the first ten
+    that moved."""
+    out: dict[str, dict[str, Any]] = {}
+    for key, old in before.items():
+        new = after.get(key, [])
+        gone = Counter((round(e[0], 4), int(e[2])) for e in old)
+        gone.subtract((round(e[0], 4), int(e[2])) for e in new)
+        left = sorted(k for k, n in gone.items() if n > 0)
+        moved = []
+        for at, pitch in sorted(k for k, n in gone.items() if n < 0):
+            was = next((k for k in left if k[0] == at), None)
+            if was is not None:
+                left.remove(was)
+                moved.append([at, was[1], pitch])
+        if len(old) > len(new) or moved:
+            out[key] = {"joined": len(old) - len(new), "moved": len(moved), "first": moved[:10]}
+    return out
+
+
 def build_from_score(
     template: str | Path,
     score: dict[str, Any],
     out: str | Path,
     *,
     donor_flp: str | Path | None = None,
-    resolve_harmony: bool = True,
+    resolve_harmony: bool | None = None,
 ) -> dict[str, Any]:
     """Build a hybrid multi-channel, multi-section `.flp` from a structured score dict (D1/D2).
 
@@ -2390,6 +2466,8 @@ def build_from_score(
         name, pan, gain_db, track}` (start and length in the score's time unit)
       - `inserts`: optional dict `{insert_idx: {name, gain_db, pan, stereo, sends, eq, comp}}`
       - `hall`: optional dict for `patch_fruity_reeverb2(..., send_bus=True)`
+      - `resolve_harmony`: optional, `true` lets the ensemble solver change the notes of a score in
+        seconds (see `music.theory.resolve_ensemble_harmony`); the answer lists what it changed
       - `automation`: optional list of `{target, points: [[time, value]], curve}` in the score's
         time unit (see `automation_target` for targets and units)
     """
@@ -2406,7 +2484,10 @@ def build_from_score(
     flp.set_tempo(bpm)
     ppq = flp.ppq
     unit = str(score.get("time_unit") or "seconds").lower()
-    ticks_per_unit = (ppq * (bpm / 60.0)) if unit == "seconds" else float(ppq)
+    tempo, tempo_points = _score_tempo(score, bpm, ppq, unit == "seconds")
+
+    def to_tick(time: float) -> float:
+        return _tick_at(tempo, time, ppq) if unit == "seconds" else time * ppq
 
     ch_specs: list[dict[str, Any]] = list(score.get("channels") or [])
     audio_specs: list[dict[str, Any]] = list(score.get("audio") or [])
@@ -2443,15 +2524,22 @@ def build_from_score(
                 min_ring=float(c.get("min_ring", 2.8)),
             )
             physics[key] = str(mode)
-    if resolve_harmony and unit == "seconds":
+    if resolve_harmony is None:
+        resolve_harmony = bool(score.get("resolve_harmony"))
+    if unit == "seconds":
         quiet = {
             str(c.get("id") or c.get("name") or f"ch{idx}")
             for idx, c in enumerate(ch_specs)
             if c.get("kind") in ("wav", "sampler") or c.get("mode") in ("wav", "perc")
         }
         skip = frozenset({*_DEFAULT_SKIP_CHANNELS, *(k.lower() for k in quiet)})
-        raw_by_ch = resolve_ensemble_harmony(raw_by_ch, skip_channels=skip)
-        harmony_audit = audit_ensemble_harmony(raw_by_ch, skip_channels=skip)
+        solved = raw_by_ch
+        if resolve_harmony:
+            solved = resolve_ensemble_harmony(raw_by_ch, skip_channels=skip)
+        harmony_audit = audit_ensemble_harmony(solved, skip_channels=skip)
+        if resolve_harmony:
+            harmony_audit["changed"] = _note_changes(raw_by_ch, solved)
+        raw_by_ch = solved
         if chord_slots:
             for idx, c in enumerate(ch_specs):
                 key = str(c.get("id") or c.get("name") or f"ch{idx}")
@@ -2563,6 +2651,8 @@ def build_from_score(
     # Slice notes by sections (or build one master section if none provided)
     raw_secs = score.get("sections") or [[0.0, "Main"]]
     sec_list = sorted((max(0.0, float(s[0])), str(s[1])) for s in raw_secs)
+    if any(e[0] < sec_list[0][0] - 1e-4 for evs in raw_by_ch.values() for e in evs):
+        sec_list.insert(0, (0.0, "Main"))  # what plays before the first section starts
     max_end_unit = max(
         (float(e[0]) + float(e[1]) for evs in raw_by_ch.values() for e in evs),
         default=4.0,
@@ -2573,45 +2663,41 @@ def build_from_score(
 
     for s_idx, (s_start, s_name) in enumerate(sec_list):
         s_end = sec_list[s_idx + 1][0] if s_idx + 1 < len(sec_list) else max_end_unit
-        s_start_tk = int(round(s_start * ticks_per_unit))
-        s_len_tk = max(ppq, int(round((s_end - s_start) * ticks_per_unit)))
+        s_start_tk = int(round(to_tick(s_start)))
+        s_len_tk = max(ppq, int(round(to_tick(s_end))) - s_start_tk)
         sec_notes: list[bytes] = []
         for key, iid in ch_iids.items():
             for t0, dur, pitch, vel in raw_by_ch.get(key, ()):
                 if s_start - 1e-4 <= t0 < s_end - 1e-4 or (
                     s_idx + 1 == len(sec_list) and t0 >= s_start - 1e-4
                 ):
-                    rel_tk = max(0, int(round((t0 - s_start) * ticks_per_unit)))
-                    d_tk = max(1, int(round(dur * ticks_per_unit)))
+                    begin = to_tick(t0)
+                    rel_tk = max(0, int(round(begin)) - s_start_tk)
+                    d_tk = max(1, int(round(to_tick(t0 + dur) - begin)))
                     sec_notes.append(note_record(rel_tk, d_tk, int(pitch), iid, int(vel)))
         if sec_notes:
             pat_iid += 1
             flp.put_pattern(pat_iid, sec_notes, s_name, force_synthesize=True)
             clips.append((s_start_tk, pat_iid, s_len_tk, 1))
-        flp.add_marker(s_start_tk, s_name)
 
     if clips or audio_specs:
         flp.set_playlist(clips, mode="replace", synthesize=True)
 
     for ts_item in score.get("time_signatures") or []:
         t_pos, num, den = ts_item[:3]
-        flp.set_time_signature(int(num), int(den), ticks=int(round(float(t_pos) * ticks_per_unit)))
+        flp.set_time_signature(int(num), int(den), ticks=int(round(to_tick(float(t_pos)))))
 
-    tempo = [(0, bpm)]
-    if score.get("tempo_map"):
-        pts = [(int(round(float(p[0]) * ticks_per_unit)), float(p[1])) for p in score["tempo_map"]]
-        flp.set_tempo_map(pts)
-        pts.sort()
-        tempo = [(0, pts[0][1]), *pts]
+    if tempo_points:
+        flp.set_tempo_map(tempo_points)
     lanes: dict[int, list[tuple[int, int]]] = {}
     if score.get("automation"):
-        lanes = automation_lanes(list(score["automation"]), ticks_per_unit, ppq, ch_iids)
+        lanes = automation_lanes(list(score["automation"]), to_tick, ppq, ch_iids)
         if REC_TEMPO in lanes:
-            tempo = [tempo[0], *((t, v / 1000.0) for t, v in lanes[REC_TEMPO])]
-    audio_clips = _add_score_audio(flp, audio_specs, ticks_per_unit, tempo)
+            lanes[REC_TEMPO] = [(t, round(v * 1000)) for t, v in tempo[1:]]
+    audio_clips = _add_score_audio(flp, audio_specs, to_tick, tempo)
 
     ends = [c[0] + c[2] for c in clips] + [c["ticks"][1] for c in audio_clips]
-    end_tk = max(ends, default=int(round(max_end_unit * ticks_per_unit)))
+    end_tk = max(ends, default=int(round(to_tick(max_end_unit))))
     auto_report: dict[str, Any] | None = None
     if lanes:
         # an event on or after the end tick adds a bar to the song
@@ -2619,6 +2705,8 @@ def build_from_score(
             {rid: [(min(t, end_tk - 1), v) for t, v in pts] for rid, pts in lanes.items()}
         )
     flp.set_end_marker(end_tk, create=True)
+    for s_start, s_name in sec_list:  # last: a section called "End" is not the end marker
+        flp.add_marker(int(round(to_tick(s_start))), s_name)
 
     out_path = Path(out).expanduser().resolve()
     out_path.parent.mkdir(parents=True, exist_ok=True)

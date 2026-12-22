@@ -49,12 +49,13 @@ Times are in `time_unit`: `"seconds"` (default) or `"beats"`.
 | `tempo` | BPM at the start |
 | `tempo_map` | `[[time, bpm], ...]`, a step at each point |
 | `time_signatures` | `[[time, numerator, denominator], ...]` |
-| `sections` | `[[time, name], ...]`: one pattern, one playlist clip and one marker per section |
+| `sections` | `[[time, name], ...]`: one pattern, one playlist clip and one marker per section; notes before the first one go into a section `Main` |
 | `channels` | list of parts, see below |
 | `audio` | `[{"wav", "start", "length", "offset_s", "insert", "gain_db", "pan", "name", "track"}]`: files in the playlist, see below |
 | `inserts` | `{"<insert>": {"name", "gain_db", "pan", "stereo", "sends", "eq", "comp"}}`, see below |
 | `automation` | `[{"target", "points": [[time, value], ...], "curve"}]`, see below |
 | `chords` | `[[t0, t1, "Am7"], ...]` in seconds: pedal and let-ring boundaries, melody audit |
+| `resolve_harmony` | `true`, only with seconds: a solver moves clashing notes, joins repeats closer than 0.38 s and lengthens short ones |
 | `hall` | Fruity Reeverb 2 on a send: `insert`, `size`, `decay_s`, `predelay_ms`, `damping_hz`, `wet`, `lowcut_hz`, `highcut_hz` |
 
 A channel: `id`, `name`, `kind` (`sf2`, `wav` or `sampler`), the sound (`sf2` or `wav`: a path
@@ -62,6 +63,10 @@ from `fl_library`), `insert`, `level_db` (relative to the channel default), `pan
 `events`: `[[start, length, midi_note, velocity], ...]`. With `time_unit` in seconds a channel
 can also take `mode` (instrument physics such as `pedal_keys` or `mono_wind`), `pre_ms`, `lo`,
 `hi` and `audit_mel`. `"enabled": false` switches a channel off in the Channel Rack.
+
+The notes stay as they are written unless a channel has a `mode` or the score has
+`resolve_harmony`. The answer then lists under `harmony_audit.changed` what the solver did to each
+channel. Leave it out for a score that is meant to have fast repeats or close dissonance.
 
 An `audio` entry places a recording, a stem or a loop as an audio clip. Only `wav` is needed:
 `start` is 0 and `length` is the rest of the file. `offset_s` (seconds) starts inside the file.

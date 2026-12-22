@@ -5,6 +5,9 @@ All notable changes to FL-MCP are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- **A score's notes stay as written**: the harmony solver ran on every score in seconds, moved and lengthened notes, and said nothing about it. It runs only with `"resolve_harmony": true` in the score, and the answer lists its changes under `harmony_audit.changed`. `fl-mcp score --no-harmony` keeps it off in any case.
+
 ### Fixed
 - **"No answer from FL Studio" named a window that is not FL's**: any window with FL Studio in its title counted, such as a chat or a browser tab. Only windows of FL's own program count now, so the message says when FL is not running.
 - **`fl-mcp selftest` left a fader or a knob a hair off**: the mixer, rollback and plugin checks wrote back a reading rounded to four places. They write back the value as FL held it.
@@ -29,6 +32,15 @@ All notable changes to FL-MCP are documented here. The format follows
 - **Client configs with a byte order mark**, as Windows PowerShell writes them, were refused. On Python 3.10 Codex's `config.toml` was changed without a parser to check the result; it has one now (`tomli`), and an edit that would change another setting is refused.
 - **Stems of a project with brackets in its name**, such as `Beat [v2]`, were not found, and those of `Beat 2` in the same folder were taken for them.
 - **`chop` wrote over an earlier export** of the same recipe at another tempo, or of a file with the same name in another folder.
+- **A score in seconds with a tempo change** put notes, sections, time signatures and automation where they would be without it. With 120 BPM and 60 from second 10 on, a note at second 15 was on beat 30 instead of 25.
+- **A score in seconds lost its fast repeats**: a pitch struck again within 0.38 s was joined with the note before. An instrument `mode` now joins only starts closer than 0.03 s and ends each note before the next one of its pitch.
+- **A score's notes before its first section** were left out without a word. They get a section `Main`. A section called `End` stays where it starts instead of being moved to the end of the song.
+- **`arrange` dropped audio and automation clips** also without `replace_playlist`. They stay where they are, and `not_placed` names the patterns beyond the 12 that play at once.
+- **`key="Am"` with a `mood`** took the mood's scale instead of minor. `IVm7` and `Vm9` are minor chords.
+- **`fl_notes(transform=...)` on the notes in the roll** wrote back only the first 1000 and dropped slides, colours and pan. It keeps them, refuses a longer roll, and refuses an export that is known to be of another channel or pattern. A transpose out of 0 to 127 is an error instead of a pile of notes on the edge.
+- **`fl_notes(clear="queue")`** left the notes in the copy inside the piano roll script, so the next run wrote them.
+- **Two notes with the same pitch, start and colour in one call** become one in FL; the answer says how many in `joined`.
+- **Edits made by hand in FL** were never reported when FL did not answer at that moment. The next `fl_status` asks again.
 - A clip shorter than 0.4 s is called too short for a loudness instead of silent. Long files need less memory, and their tempo is found faster.
 
 ## [0.7.0] - 2026-12-22

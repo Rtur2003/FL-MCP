@@ -102,9 +102,11 @@ def parse_chord(token: str) -> tuple[int, tuple[int, ...]]:
     quality = "major" if numeral.isupper() else "minor"
     if ext in ("dim", "aug", "sus2", "sus4"):
         return root % 12, _TRIADS[ext]
+    if ext in ("m7", "m9"):
+        quality = "minor"  # also after a capital: 'IVm7'
     iv = list(_TRIADS[quality])
     if ext in ("7", "m7"):
-        iv.append(10 if (ext == "m7" or quality == "minor" or ext == "7") else 11)
+        iv.append(10)
     elif ext == "maj7":
         iv.append(11)
     elif ext in ("9", "m9"):
@@ -303,7 +305,9 @@ def transform_notes(
                 raise ValueError("transpose needs semitones, e.g. transpose=-12 or transpose=+7")
             st = int(float(val))
             for n in out:
-                n[0] = max(0, min(127, int(n[0]) + st))
+                n[0] = int(n[0]) + st
+                if not 0 <= n[0] <= 127:
+                    raise ValueError(f"transpose={st:+d} takes note {n[0] - st} out of 0-127")
         elif cmd == "snap":
             target_key = val or key
             if not target_key:

@@ -393,3 +393,31 @@ def test_size_budget():
         p = make(genre, 1, "full")
         assert sum(len(x.events) for pat in p.patterns for x in pat.parts.values()) < 12000
         assert len(p.to_json()) < 700_000
+
+
+def test_a_named_scale_wins_over_the_mood():
+    from fl_mcp.music import theory
+
+    assert compose("techno", key="Am", mood="dark").scale == "minor"
+    assert compose("techno", key="A", mood="dark").scale == "phrygian"
+    assert theory.parse_chord("IVm7") == (5, (0, 3, 7, 10))
+    assert theory.parse_chord("Vm9") == (7, (0, 3, 7, 10, 14))
+    assert theory.parse_chord("V7") == (7, (0, 4, 7, 10))
+
+
+def test_a_transpose_out_of_the_keyboard_is_refused():
+    from fl_mcp.music import theory
+
+    with pytest.raises(ValueError, match="takes note 120 out of 0-127"):
+        theory.transform_notes([[60, 0, 1, 90], [120, 0, 1, 90]], "transpose=+12")
+
+
+@pytest.mark.parametrize("mode", ["pedal_keys", "pedal_mel", "mono_wind", "let_ring", "guitar6"])
+def test_a_repeated_note_is_struck_again(mode):
+    from fl_mcp.music.articulation import apply_instrument_physics
+
+    events = [[k / 8, 0.1, 60, 90] for k in range(4)]
+    out = apply_instrument_physics(events, mode)
+    assert [e[0] for e in out] == [e[0] for e in events]
+    assert all(a[0] + a[1] <= b[0] for a, b in zip(out, out[1:], strict=False)), out
+    assert len(apply_instrument_physics([[0, 1, 60, 90], [0.01, 1, 60, 80]], mode)) == 1

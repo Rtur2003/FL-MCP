@@ -2,6 +2,7 @@
 
 import hashlib
 import random
+import re
 import secrets
 from dataclasses import replace
 
@@ -349,7 +350,7 @@ def pick_key(
     notes: list[str] = []
     if key:
         tonic, scale = th.parse_key(key)
-        if "scale" not in key.lower() and len(key.split()) == 1 and mood:
+        if mood and re.fullmatch(r"\s*[A-Ga-g][#b♯♭]?\s*", key):  # a tonic without a scale
             scale = g.mood_scale[mood]
     else:
         tonic = th.pc_of(rng.choice(("C", "D", "E", "F", "G", "A", "A", "Bb", "F#", "C#")))

@@ -876,7 +876,9 @@ def main(argv: list[str] | None = None) -> None:
     scr.add_argument("out", help="output .flp path")
     scr.add_argument("--donor", help="optional donor .flp providing a Sampler channel seed")
     scr.add_argument(
-        "--no-harmony", action="store_true", help="skip automatic 10-pass ensemble harmony solver"
+        "--no-harmony",
+        action="store_true",
+        help="leave the notes alone, also when the score has resolve_harmony",
     )
     scr.add_argument("--json", action="store_true", help="output JSON")
     args = parser.parse_args(argv)
@@ -1092,7 +1094,7 @@ def main(argv: list[str] | None = None) -> None:
                 data,
                 args.out,
                 donor_flp=args.donor,
-                resolve_harmony=not args.no_harmony,
+                resolve_harmony=False if args.no_harmony else None,
             )
         except (OSError, ValueError) as exc:
             print(exc, file=sys.stderr)

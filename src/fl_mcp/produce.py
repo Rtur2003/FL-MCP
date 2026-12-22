@@ -596,6 +596,15 @@ def arrange_flp(
 
     mode_key = length if length in arrangements else "short"
     form = arrangements[mode_key]
+    # What the arrangement does not lay out anew stays where it is: audio, automation, and
+    # patterns without a note.
+    stays = [
+        c
+        for c in ([] if replace_playlist else project.playlist_items())
+        if c.get("pattern") not in non_empty
+    ]
+    taken = {c["track"] for c in stays} | project.muted_tracks()
+    lanes = [t for t in range(1, 501) if t not in taken][:12]
     clips: list[tuple[int, int, int, int]] = []
     markers: list[tuple[int, str]] = []
     bar_cursor = 0
@@ -609,7 +618,7 @@ def arrange_flp(
             use = list(dict.fromkeys([*melodic_pids, *bass_pids]))
         else:
             use = full_pids
-        for lane, pid in enumerate(use[:12], start=1):
+        for lane, pid in zip(lanes, use, strict=False):
             step_bars = max(1, (pat_lengths[pid] + bar_ticks - 1) // bar_ticks)
             off = 0
             while off < sec_bars:
@@ -618,8 +627,13 @@ def arrange_flp(
                 off += step_bars
         bar_cursor += sec_bars
 
-    playlist_mode = "replace" if replace_playlist else "replace"
-    written = project.set_playlist(clips, playlist_mode, synthesize=True)
+    placed = {pid for _, pid, _, _ in clips}
+    written = project.set_playlist(
+        clips,
+        "replace" if replace_playlist else "merge",
+        synthesize=True,
+        instead_of=full_pids,
+    )
     _, arr_hi = project._arrangement_bounds(0)
     insert_at = next(
         (i + 1 for i in range(arr_hi) if project.events[i].id == flp.PLAYLIST),
@@ -639,7 +653,8 @@ def arrange_flp(
         ]
         project.events[insert_at:insert_at] = block
         insert_at += len(block)
-    project.set_end_marker(bar_cursor * bar_ticks, create=True)
+    ends = [c["position"] + c["length"] for c in stays]
+    project.set_end_marker(max([bar_cursor * bar_ticks, *ends]), create=True)
     slug = re.sub(r"[^a-z0-9_-]+", "-", src.stem.lower()).strip("-") or "project"
     out_path = paths.data_dir() / "out" / f"arranged-{slug}-{int(time.time())}.flp"
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -652,5 +667,7 @@ def arrange_flp(
         "sections": [[name, bars] for name, bars in form],
         "preserved_patterns": full_pids,
         "clips": written,
+        **({"kept_clips": len(stays)} if stays else {}),
+        **({"not_placed": left} if (left := [p for p in full_pids if p not in placed]) else {}),
         "verify": ver,
     }
