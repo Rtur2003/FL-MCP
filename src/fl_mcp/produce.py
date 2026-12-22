@@ -518,7 +518,6 @@ def arrange_flp(
     replace_playlist: bool = False,
 ) -> dict[str, Any]:
     """Expand an existing .flp/.zip loop into a multi-section arrangement, keeping patterns."""
-    import struct
     import time
 
     arrangements = {
@@ -634,25 +633,10 @@ def arrange_flp(
         synthesize=True,
         instead_of=full_pids,
     )
-    _, arr_hi = project._arrangement_bounds(0)
-    insert_at = next(
-        (i + 1 for i in range(arr_hi) if project.events[i].id == flp.PLAYLIST),
-        arr_hi,
-    )
-    existing_marks = project.markers(0)
-    if existing_marks:
-        insert_at = max(m["idx_name"] or m["idx_pos"] for m in existing_marks) + 1
+    starts_named = any(m["position"] == 0 for m in project.markers(0))
     for tick, title in markers:
-        if tick == 0 and any(m["position"] == 0 for m in existing_marks):
-            continue
-        block = [
-            flp.Event(flp.TIME_MARKER_POS, struct.pack("<I", tick)),
-            flp.Event(33, b"\x04"),
-            flp.Event(34, b"\x04"),
-            flp.Event(flp.TIME_MARKER_NAME, flp._utf16(title)),
-        ]
-        project.events[insert_at:insert_at] = block
-        insert_at += len(block)
+        if tick or not starts_named:
+            project.add_marker(tick, title)
     ends = [c["position"] + c["length"] for c in stays]
     project.set_end_marker(max([bar_cursor * bar_ticks, *ends]), create=True)
     slug = re.sub(r"[^a-z0-9_-]+", "-", src.stem.lower()).strip("-") or "project"

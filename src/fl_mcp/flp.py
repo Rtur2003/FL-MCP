@@ -1091,14 +1091,33 @@ class Flp:
             None,
         ) or next((m for m in marks if m["name"].strip().lower() == "end"), None)
         if existing is not None:
-            ev = self.events[existing["idx_pos"]]
-            old_raw = struct.unpack("<I", ev.data)[0]
+            begin = existing["idx_pos"]
+            stop = (existing["idx_name"] or begin) + 1
+            block = self.events[begin:stop]
+            old_raw = struct.unpack("<I", block[0].data)[0]
             new_raw = (old_raw & 0xFF000000) | (ticks & 0x00FFFFFF)
-            ev.data, ev.raw = struct.pack("<I", new_raw), None
+            block[0].data, block[0].raw = struct.pack("<I", new_raw), None
+            del self.events[begin:stop]
+            at = self._marker_place(ticks, arrangement)
+            self.events[at:at] = block
             return {"action": "updated", "position": ticks}
         if not create:
             return None
         return self.add_marker(ticks, "end", arrangement=arrangement)
+
+    def _marker_place(self, ticks: int, arrangement: int) -> int:
+        """Where a marker's events go: FL stores the markers in the order of their time."""
+        marks = self.markers(arrangement)
+        later = next((m for m in marks if m["position"] > ticks), None)
+        if later is not None:
+            return later["idx_pos"]
+        if marks:
+            return (marks[-1]["idx_name"] or marks[-1]["idx_pos"]) + 1
+        start, stop = self._arrangement_bounds(arrangement)
+        return next(
+            (i + 1 for i in range(start, stop) if self.events[i].id == PLAYLIST),
+            stop,
+        )
 
     def add_marker(
         self,
@@ -1113,15 +1132,7 @@ class Flp:
         """Insert a playlist marker (mode=8 for time-signature change) into `arrangement`."""
         if ticks < 0:
             raise FlpError("marker ticks must be >= 0")
-        marks = self.markers(arrangement)
-        if marks:
-            anchor = max(m["idx_name"] or m["idx_pos"] for m in marks) + 1
-        else:
-            start, stop = self._arrangement_bounds(arrangement)
-            anchor = next(
-                (i + 1 for i in range(start, stop) if self.events[i].id == PLAYLIST),
-                stop,
-            )
+        anchor = self._marker_place(ticks, arrangement)
         raw_pos = ((int(mode) & 0xFF) << 24) | (int(ticks) & 0x00FFFFFF)
         block = [
             Event(TIME_MARKER_POS, struct.pack("<I", raw_pos)),
@@ -2148,49 +2159,42 @@ def _tick_at(tempo: list[tuple[int, float]], seconds: float, ppq: int) -> float:
     return at + seconds * ppq * bpm / 60.0
 
 
-def _tempo_ticks(
-    points: list[tuple[float, float]], bpm: float, ppq: int, ramp: bool
-) -> dict[float, float]:
-    """The ticks of tempo points given in seconds. `bpm` holds up to the first one; between two
-    of them the tempo holds or ramps."""
-    at, tick = 0.0, 0.0
-    out: dict[float, float] = {}
-    for k, (seconds, new) in enumerate(points):
-        # the mean tempo of a ramp over time, which is linear in ticks, is the logarithmic one
-        ramps = ramp and k and abs(new - bpm) > 1e-6
-        mean = (new - bpm) / math.log(new / bpm) if ramps else bpm
-        tick += (seconds - at) * ppq * mean / 60.0
-        out[seconds] = tick
-        at, bpm = seconds, new
-    return out
-
-
 def _score_tempo(
     score: dict[str, Any], bpm: float, ppq: int, seconds: bool
-) -> tuple[list[tuple[int, float]], list[tuple[int, float]]]:
-    """The tempo of a score as (tick, bpm) steps from tick 0, and its `tempo_map` in ticks."""
-    steps, mapped = [(0, bpm)], []
-    if score.get("tempo_map"):
-        points = sorted((float(p[0]), float(p[1])) for p in score["tempo_map"])
-        if points[0][0] < 0 or any(not 10.0 <= b <= 522.0 for _, b in points):
-            raise FlpError("tempo points need a time >= 0 and bpm in 10..522")
-        if points[0][0] > 0:
-            points.insert(0, (0.0, bpm))  # `tempo` holds up to the first point
-        at = _tempo_ticks(points, bpm, ppq, False) if seconds else {t: t * ppq for t, _ in points}
-        mapped = [(int(round(at[t])), b) for t, b in points]
-        steps = [(0, mapped[0][1]), *mapped]
+) -> list[tuple[int, float]]:
+    """The tempo of a score as (tick, bpm) steps from tick 0. Automation of the tempo takes the
+    place of `tempo_map` from its first point to its last."""
+    points = [(float(p[0]), float(p[1]), False) for p in score.get("tempo_map") or []]
     for spec in score.get("automation") or []:
-        if str(spec.get("target", "")).strip().lower() != "tempo" or not spec.get("points"):
-            continue
-        points = sorted((float(p[0]), float(p[1])) for p in spec["points"])
-        if points[0][0] < 0 or any(not 10.0 <= b <= 522.0 for _, b in points):
-            raise FlpError("tempo points need a time >= 0 and bpm in 10..522")
-        ramp = str(spec.get("curve") or "linear").lower() != "hold"
-        first = steps[0][1]
-        at = _tempo_ticks(points, first, ppq, ramp) if seconds else {t: t * ppq for t, _ in points}
-        lane = automation_lanes([spec], at.__getitem__, ppq)[REC_TEMPO]
-        steps = [steps[0], *((t, v / 1000.0) for t, v in lane)]
-    return steps, mapped
+        if str(spec.get("target", "")).strip().lower() == "tempo" and spec.get("points"):
+            own = sorted((float(p[0]), float(p[1])) for p in spec["points"])
+            ramp = str(spec.get("curve") or "linear").lower() != "hold"
+            points = [p for p in points if not own[0][0] <= p[0] <= own[-1][0]]
+            points += [(at, value, ramp and k > 0) for k, (at, value) in enumerate(own)]
+    points.sort(key=lambda p: p[0])
+    if any(at < 0 or not 10.0 <= value <= 522.0 for at, value, _ in points):
+        raise FlpError("tempo points need a time >= 0 and bpm in 10..522")
+    if not points or points[0][0] > 0:
+        points.insert(0, (0.0, bpm, False))  # `tempo` holds up to the first point
+    step = max(1, ppq // 8)
+    steps, at, tick, now = [(0, points[0][1])], 0.0, 0.0, points[0][1]
+    for time, new, ramp in points:
+        if not seconds:
+            tick = time * ppq
+        elif ramp and abs(new - now) > 1e-6:
+            # the mean tempo of a ramp over time, which is linear in ticks, is the logarithmic one
+            tick += (time - at) * ppq * (new - now) / math.log(new / now) / 60.0
+        else:
+            tick += (time - at) * ppq * now / 60.0
+        begin, end = steps[-1][0], int(round(tick))
+        if ramp:
+            steps += [
+                (t, now + (new - now) * (t - begin) / (end - begin))
+                for t in range(begin + step, end, step)
+            ]
+        steps.append((end, new))
+        at, now = time, new
+    return steps
 
 
 def _add_score_audio(
@@ -2420,8 +2424,8 @@ def _group_of(role: str) -> str:
 def _note_changes(
     before: dict[str, list[list[Any]]], after: dict[str, list[list[Any]]]
 ) -> dict[str, dict[str, Any]]:
-    """For each channel: how many notes went, and [time, old pitch, new pitch] of the first ten
-    that moved."""
+    """For each channel: how many notes were joined with another, moved to another pitch and
+    given another length, and [time, old pitch, new pitch] of the first ten that moved."""
     out: dict[str, dict[str, Any]] = {}
     for key, old in before.items():
         new = after.get(key, [])
@@ -2434,8 +2438,15 @@ def _note_changes(
             if was is not None:
                 left.remove(was)
                 moved.append([at, was[1], pitch])
-        if len(old) > len(new) or moved:
-            out[key] = {"joined": len(old) - len(new), "moved": len(moved), "first": moved[:10]}
+        lasts = {(round(e[0], 4), int(e[2])): e[1] for e in new}
+        resized = sum(abs(lasts.get((round(e[0], 4), int(e[2])), e[1]) - e[1]) > 0.005 for e in old)
+        if len(old) > len(new) or moved or resized:
+            out[key] = {
+                "joined": len(old) - len(new),
+                "moved": len(moved),
+                "resized": resized,
+                "first": moved[:10],
+            }
     return out
 
 
@@ -2480,11 +2491,11 @@ def build_from_score(
 
     flp = Flp.open(template)
     mended = flp.mend()
-    bpm = float(score.get("tempo") or 120.0)
+    bpm = 120.0 if score.get("tempo") is None else float(score["tempo"])
     flp.set_tempo(bpm)
     ppq = flp.ppq
     unit = str(score.get("time_unit") or "seconds").lower()
-    tempo, tempo_points = _score_tempo(score, bpm, ppq, unit == "seconds")
+    tempo = _score_tempo(score, bpm, ppq, unit == "seconds")
 
     def to_tick(time: float) -> float:
         return _tick_at(tempo, time, ppq) if unit == "seconds" else time * ppq
@@ -2687,25 +2698,25 @@ def build_from_score(
         t_pos, num, den = ts_item[:3]
         flp.set_time_signature(int(num), int(den), ticks=int(round(to_tick(float(t_pos)))))
 
-    if tempo_points:
-        flp.set_tempo_map(tempo_points)
     lanes: dict[int, list[tuple[int, int]]] = {}
     if score.get("automation"):
         lanes = automation_lanes(list(score["automation"]), to_tick, ppq, ch_iids)
-        if REC_TEMPO in lanes:
-            lanes[REC_TEMPO] = [(t, round(v * 1000)) for t, v in tempo[1:]]
+    if len(tempo) > 2 or tempo[0][1] != bpm:
+        flp.set_tempo(tempo[0][1])
+        lanes[REC_TEMPO] = [(t, round(v * 1000)) for t, v in tempo]
     audio_clips = _add_score_audio(flp, audio_specs, to_tick, tempo)
 
     ends = [c[0] + c[2] for c in clips] + [c["ticks"][1] for c in audio_clips]
     end_tk = max(ends, default=int(round(to_tick(max_end_unit))))
     auto_report: dict[str, Any] | None = None
-    if lanes:
-        # an event on or after the end tick adds a bar to the song
-        auto_report = flp.set_automation(
-            {rid: [(min(t, end_tk - 1), v) for t, v in pts] for rid, pts in lanes.items()}
-        )
+    # an event on or after the end tick adds a bar to the song
+    lanes = {
+        rid: [(min(t, end_tk - 1), v) for t, v in p if t <= end_tk] for rid, p in lanes.items()
+    }
+    if any(lanes.values()):
+        auto_report = flp.set_automation(lanes)
     flp.set_end_marker(end_tk, create=True)
-    for s_start, s_name in sec_list:  # last: a section called "End" is not the end marker
+    for s_start, s_name in sec_list:  # after it: a section called "End" is not the end marker
         flp.add_marker(int(round(to_tick(s_start))), s_name)
 
     out_path = Path(out).expanduser().resolve()

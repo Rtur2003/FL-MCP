@@ -47,7 +47,7 @@ Times are in `time_unit`: `"seconds"` (default) or `"beats"`.
 | Field | Value |
 | --- | --- |
 | `tempo` | BPM at the start |
-| `tempo_map` | `[[time, bpm], ...]`, a step at each point |
+| `tempo_map` | `[[time, bpm], ...]`, a step at each point; `automation` of `tempo` takes its place between its own first and last point |
 | `time_signatures` | `[[time, numerator, denominator], ...]` |
 | `sections` | `[[time, name], ...]`: one pattern, one playlist clip and one marker per section; notes before the first one go into a section `Main` |
 | `channels` | list of parts, see below |

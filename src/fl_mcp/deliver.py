@@ -216,7 +216,7 @@ def package(
         channels[key] = list(spec.get("events") or [])
         if spec.get("kind") in ("wav", "sampler"):
             skip.append(key)
-    bpm = float(score.get("tempo") or 120.0)
+    bpm = 120.0 if score.get("tempo") is None else float(score["tempo"])
     # events are in seconds, so write them against a fixed 120 BPM grid (1 beat = 0.5 s)
     midis = export_channel_midis(channels, folder / "MIDI", skip=skip, bpm=120.0)
     total = max((float(e[0]) + float(e[1]) for evs in channels.values() for e in evs), default=None)

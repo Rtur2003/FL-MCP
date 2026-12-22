@@ -45,9 +45,11 @@ def test_linear_lanes_are_written_as_steps_and_hold_keeps_the_points():
     assert all(a[0] < b[0] and a[1] > b[1] for a, b in zip(fade, fade[1:], strict=False))
     assert lanes[0x70001FC1] == [(0, -6400), (192, 6400), (384, 0)]
     with pytest.raises(FlpError, match="curve"):
-        flp.automation_lanes([{"target": "tempo", "points": [[0, 120]], "curve": "bezier"}], 96, 96)
+        flp.automation_lanes(
+            [{"target": "tempo", "points": [[0, 120]], "curve": "bezier"}], float, 96
+        )
     with pytest.raises(FlpError, match="needs points"):
-        flp.automation_lanes([{"target": "tempo", "points": []}], 96, 96)
+        flp.automation_lanes([{"target": "tempo", "points": []}], float, 96)
 
 
 def test_automation_gets_its_own_pattern_a_clip_and_song_mode():
@@ -185,14 +187,17 @@ def test_seconds_follow_the_tempo_map(tmp_path):
         tempo_map=[[10, 60]],
         sections=[[0, "A"], [12, "B"]],
         time_signatures=[[14, 3, 4]],
-        automation=[{"target": "insert:1:pan", "points": [[0, 0], [16, 1]], "curve": "hold"}],
+        automation=[
+            {"target": "insert:1:pan", "points": [[0, 0], [12, 1], [16, 0]], "curve": "hold"}
+        ],
         part={"events": [[1, 1, 60, 90], [9, 2, 62, 90], [15, 0.5, 64, 90]]},
     )
     assert notes == [(2, 2, 60), (18, 3, 62), (25, 0.5, 64)]
-    assert marks(p)[-2:] == [("A", 0), ("B", 22)] and ("3/4", 24) in marks(p)
+    assert marks(p) == [("A", 0), ("B", 22), ("3/4", 24), ("end", 25.5)]
     lanes = {row["target"]: row for row in p.automation()}
     assert lanes["tempo"]["ticks"] == [0, 20 * p.ppq] and lanes["tempo"]["range"] == [60000, 120000]
-    assert lanes["insert:1:pan"]["ticks"][1] == int(25.5 * p.ppq) - 1  # past the end: on its edge
+    pan = lanes["insert:1:pan"]  # what comes after the end does not change its last tick
+    assert (pan["points"], pan["ticks"][1]) == (2, 22 * p.ppq)
 
 
 def test_seconds_follow_a_tempo_ramp(tmp_path):
@@ -203,6 +208,26 @@ def test_seconds_follow_a_tempo_ramp(tmp_path):
     assert [n[0] for n in notes] == pytest.approx([14.43, 18.43], abs=0.15)
 
 
+def test_tempo_automation_replaces_the_map_only_where_it_plays(tmp_path):
+    """8 beats at 120, 4 at 60 (the map), then 100 (automation) from second 8, 50 from 14."""
+    held = {"target": "tempo", "points": [[8, 100]], "curve": "hold"}
+    _, p, notes = built(
+        tmp_path,
+        tempo_map=[[4, 60], [14, 50]],
+        automation=[held],
+        part={"events": [[6, 1, 60, 90], [11, 1, 60, 90], [20, 1, 60, 90]]},
+    )
+    assert [n[0] for n in notes] == [10, 17, 27]
+    tempo = next(row for row in p.automation() if row["target"] == "tempo")
+    assert (tempo["points"], tempo["range"]) == (4, [50000, 120000])
+
+
+def test_a_score_with_a_tempo_fl_cannot_have_is_refused(tmp_path):
+    for bad in ({"tempo": 0}, {"tempo_map": [[0, 900]]}, {"tempo_map": [[-1, 90]]}):
+        with pytest.raises(FlpError, match="10"):
+            built(tmp_path, **bad, part={"events": [[0, 1, 60, 90]]})
+
+
 def test_a_score_keeps_its_notes_unless_the_solver_is_asked_for(tmp_path):
     events = [[k / 4, 0.2, 60, 90] for k in range(4)] + [[2, 1, 71, 90], [2, 1, 72, 90]]
     res, _, notes = built(tmp_path, part={"events": events})
@@ -211,7 +236,7 @@ def test_a_score_keeps_its_notes_unless_the_solver_is_asked_for(tmp_path):
     res, _, solved = built(tmp_path, resolve_harmony=True, part={"events": events})
     change = res["harmony_audit"]["changed"]["k"]
     assert len(solved) == len(notes) - change["joined"] < len(notes)
-    assert change["moved"] == len(change["first"]) >= 1
+    assert change["moved"] == len(change["first"]) >= 1 and change["resized"] >= 1
 
 
 def test_notes_before_the_first_section_are_kept(tmp_path):
@@ -221,7 +246,8 @@ def test_notes_before_the_first_section_are_kept(tmp_path):
         sections=[[4, "Drop"]],
         part={"events": [[0, 1, 60, 90], [2, 1, 60, 90], [5, 1, 60, 90]]},
     )
-    assert [n[0] for n in notes] == [0, 2, 5] and marks(p)[-2:] == [("Main", 0), ("Drop", 4)]
+    assert [n[0] for n in notes] == [0, 2, 5]
+    assert marks(p) == [("Main", 0), ("Drop", 4), ("end", 6)]
 
 
 def test_a_section_called_end_stays_where_it_starts(tmp_path):
@@ -231,4 +257,4 @@ def test_a_section_called_end_stays_where_it_starts(tmp_path):
         sections=[[0, "Intro"], [2, "End"]],
         part={"events": [[0, 1, 60, 90], [3, 1, 60, 90]]},
     )
-    assert marks(p) == [("end", 4), ("Intro", 0), ("End", 2)]
+    assert marks(p) == [("Intro", 0), ("End", 2), ("end", 4)]

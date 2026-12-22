@@ -34,6 +34,7 @@ All notable changes to FL-MCP are documented here. The format follows
 - **`chop` wrote over an earlier export** of the same recipe at another tempo, or of a file with the same name in another folder.
 - **A score in seconds with a tempo change** put notes, sections, time signatures and automation where they would be without it. With 120 BPM and 60 from second 10 on, a note at second 15 was on beat 30 instead of 25.
 - **A score in seconds lost its fast repeats**: a pitch struck again within 0.38 s was joined with the note before. An instrument `mode` now joins only starts closer than 0.03 s and ends each note before the next one of its pitch.
+- **A score with `tempo_map` and automation of the tempo** lost the map. The automation takes its place only between its own first and last point. Automation after the end of the song no longer overwrites the value at its last tick, and markers are written in the order of their time, as FL does.
 - **A score's notes before its first section** were left out without a word. They get a section `Main`. A section called `End` stays where it starts instead of being moved to the end of the song.
 - **`arrange` dropped audio and automation clips** also without `replace_playlist`. They stay where they are, and `not_placed` names the patterns beyond the 12 that play at once.
 - **`key="Am"` with a `mood`** took the mood's scale instead of minor. `IVm7` and `Vm9` are minor chords.
@@ -43,6 +44,7 @@ All notable changes to FL-MCP are documented here. The format follows
 - **Two scores or arrangements built within one second** had the same file name, and the second replaced the first. A score file saved with a byte order mark is read.
 - **Staged edits ran in whatever project was open** when they were applied. They are refused in another project than the one they were staged for; `fl_transport(action="apply", value=1)` runs them all the same.
 - **Discarding staged edits while they were being applied** dropped them from the list, but they still ran, and a third client could apply another client's edits a second time.
+- **`fl-mcp service run` beside a running service** took over its files, so `service stop` could not find the first one. It says where the service runs instead.
 - **Edits made by hand in FL** were never reported when FL did not answer at that moment. The next `fl_status` asks again.
 - A clip shorter than 0.4 s is called too short for a loudness instead of silent. Long files need less memory, and their tempo is found faster.
 

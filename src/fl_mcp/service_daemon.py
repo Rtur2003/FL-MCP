@@ -589,6 +589,12 @@ def run_foreground(
 
     _ensure_stdio()
 
+    running = service_status()
+    if running["running"] and running["pid"] != os.getpid():
+        # one service: this one would take the other's files, and nothing could stop that then
+        print(f"fl-mcp service already runs at {running.get('url')}", file=sys.stderr)
+        return 1
+
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:

@@ -313,3 +313,12 @@ def test_mcpb_bundle_contains_icon_and_assets(tmp_path):
     assert "icon.png" in names
     assert "src/fl_mcp/assets/icon-256.png" in names
     assert "src/fl_mcp/assets/studio-backdrop.webp" in names
+
+
+def test_a_second_service_does_not_take_the_files_of_the_first(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("FL_MCP_DIR", str(tmp_path))
+    first = {"running": True, "pid": os.getpid() + 1, "url": "http://127.0.0.1:8765/"}
+    monkeypatch.setattr(service_daemon, "service_status", lambda: first)
+    monkeypatch.setattr(service_daemon, "_clear_runtime_files", lambda: pytest.fail("cleared"))
+    assert service_daemon.run_foreground(port=0) == 1
+    assert "already runs at http://127.0.0.1:8765/" in capsys.readouterr().err
