@@ -20,6 +20,7 @@ import os
 import sys
 import threading
 import time
+from collections.abc import Callable
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -58,6 +59,19 @@ def cached_templates(force: bool = False) -> list[dict[str, Any]]:
         _TEMPLATE_CACHE["items"] = items
         _TEMPLATE_CACHE["ts"] = now
     return items
+
+
+_KEPT: dict[Any, tuple[float, Any]] = {}  # replaced, not emptied, when an action has run
+
+
+def _lately(name: Any, seconds: float, make: Callable[[], Any], reuse: bool) -> Any:
+    """What `make` gave within the last `seconds`, or its answer now."""
+    memory = _KEPT
+    if reuse and name in memory and time.monotonic() - memory[name][0] < seconds:
+        return memory[name][1]
+    value = make()
+    memory[name] = (time.monotonic(), value)
+    return value
 
 
 def _active_port() -> str:
@@ -239,8 +253,10 @@ def build_state(
     kind: str | None = None,
     only_errors: bool = False,
     refresh_templates: bool = False,
+    reuse: bool = False,
 ) -> dict[str, Any]:
-    """Combined payload for `/api/state` and CLI JSON diagnostics."""
+    """Combined payload for `/api/state` and CLI JSON diagnostics. With `reuse` the parts that
+    seldom change and take long are up to 20 s old: the page asks every two seconds."""
     from fl_mcp import app, clients, server, service_daemon, vault
 
     rt = app.detect_runtime()
@@ -258,7 +274,9 @@ def build_state(
             "desktop_mode": desk.mode(),
             "profile": os.environ.get("FL_MCP_PROFILE", "full"),
             "readonly": server._is_readonly(),
-            "tools_count": len(server._tools(desk.enabled())),
+            "tools_count": _lately(
+                ("tools", desk.enabled()), 60, lambda: len(server._tools(desk.enabled())), reuse
+            ),
             "data_dir": str(paths.data_dir()),
             "notes_dir": str(paths.notes_dir()),
         },
@@ -266,12 +284,12 @@ def build_state(
         "studio": snap,
         "session": session_info(),
         "context": telemetry.load_context_layers(proj_title),
-        "doctor": doctor_info(),
+        "doctor": _lately("doctor", 6, doctor_info, reuse),
         "paths": paths.diagnostics(),
-        "clients": clients.client_statuses(),
+        "clients": _lately("clients", 20, clients.client_statuses, reuse),
         "service": service_daemon.service_status(),
         "templates": cached_templates(force=refresh_templates),
-        "vault": vault.status(),
+        "vault": _lately("vault", 20, vault.status, reuse),
     }
 
 
@@ -721,6 +739,8 @@ def dispatch_action(
     except (Exception, SystemExit) as exc:
         return {"ok": False, "action": action, "error": str(exc)}
     finally:
+        global _KEPT
+        _KEPT = {}
         if owns and b is not None:
             try:
                 b.close()
@@ -808,7 +828,7 @@ def make_handler(bridge_factory: Any = Bridge) -> type[BaseHTTPRequestHandler]:
                 return
             if parsed.path == "/api/state":
                 refresh = "refresh_templates=1" in parsed.query
-                self._send_json(build_state(refresh_templates=refresh))
+                self._send_json(build_state(refresh_templates=refresh, reuse=not refresh))
                 return
             if parsed.path == "/api/doctor":
                 self._send_json(doctor_info())

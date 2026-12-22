@@ -1,4 +1,5 @@
 import os
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -46,6 +47,12 @@ def isolated_fl_user_dir(monkeypatch, tmp_path_factory):
     # install.targets() resolves the real FL Studio user folder; a test that writes there
     # replaces the controller script FL loads.
     monkeypatch.setenv("FL_MCP_FL_USER_DIR", str(tmp_path_factory.mktemp("fl") / "FL Studio"))
+
+
+@pytest.fixture(autouse=True)
+def nothing_kept_for_the_page(monkeypatch):
+    if "fl_mcp.dashboard" in sys.modules:
+        monkeypatch.setattr("fl_mcp.dashboard._KEPT", {})
 
 
 @pytest.fixture(autouse=True)

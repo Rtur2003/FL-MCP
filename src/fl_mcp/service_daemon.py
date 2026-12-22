@@ -432,7 +432,7 @@ def create_asgi_app(
 
         refresh = request.query_params.get("refresh_templates") == "1"
         state = await anyio.to_thread.run_sync(
-            lambda: dashboard.build_state(refresh_templates=refresh)
+            lambda: dashboard.build_state(refresh_templates=refresh, reuse=not refresh)
         )
         state["service"] = {**service_status(), "poller": poller.config()}
         return JSONResponse(state)
