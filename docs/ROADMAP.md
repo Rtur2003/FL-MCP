@@ -115,8 +115,8 @@ reachable by keyboard with a visible focus ring, no decoration that carries no i
 - Reference matching per section: the moves for the chorus apart from the moves for the verse.
 - True peaks for short hits: FL's track meter reads a snare or a hat 1 to 3 dB low, so the
   per-track capture should give the peak where the meter cannot.
-- A self-test that measures FL's meter scale and fader law on the installed build and says
-  when they differ from the ones 0.6.0 was calibrated on (FL Studio 25.2.5).
+- Done: a self-test that measures FL's meter scale, fader law and EQ laws on the installed
+  build and says when they differ from the ones 0.6.0 was calibrated on (FL Studio 25.2.5).
 
 ### 0.8.0: hands
 

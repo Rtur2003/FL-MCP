@@ -5,6 +5,14 @@ All notable changes to FL-MCP are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **`fl-mcp selftest` compares FL's mixer with the curves the server writes by** (`mixer laws`): the fader's dB and the mixer EQ's dB and Hz at 18 positions, on an insert nothing uses, which gets its values back in the same request. The server sets levels and EQ on the master, and in projects it writes without FL, by curves measured on FL Studio 25.2.5; an FL with other curves is now named, with the difference.
+- **`fl-mcp selftest` checks the scale of FL's track meter** (`meter scale`): while the project plays, or with `--deep`, which plays it for 4 to 12 seconds 12 dB lower and puts the master and the song position back, meter values are compared with FL's linear peak. It does not play while FL is set to record, and a difference has to show in two takes before it counts as a failure.
+
+### Fixed
+- **`fl_set stereo` ran the wrong way.** FL's own scale for a mixer track's stereo separation has mono at 1 and the side signal doubled at -1, and the tool passed the number on as it was: `stereo=-1` on a bass, which makes it mono in a score, widened it. Now 1 is wide and -1 mono in both. `fl_call` still speaks FL's scale.
+- **The tests wrote into the user's `~/.fl-mcp` and could reach an open FL Studio.** On Windows most of them replaced the traffic log and some the Studio's snapshot, and several opened the real MIDI port. Every test now gets its own home folder and no MIDI ports.
+
 ## [0.6.0] - 2026-12-11
 
 ### Added
