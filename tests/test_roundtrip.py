@@ -46,7 +46,9 @@ class OpenFL(FakeFL):
         return p.dumps()
 
     def write(self):
+        later = self.path.stat().st_mtime_ns + 2_000_000_000  # FL's saves are seconds apart
         self.path.write_bytes(self.memory)
+        os.utime(self.path, ns=(later, later))
         self.changed = 0
 
     def transport_globalTransport(self, command, value, pmeflags, flags):

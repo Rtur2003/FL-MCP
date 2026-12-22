@@ -2,6 +2,7 @@
 
 import json
 import re
+import time
 
 import pytest
 
@@ -297,15 +298,18 @@ def test_the_list_is_kept_until_a_folder_changes(base, tmp_path, monkeypatch):
     assert atlas.scan() == first and read == []
     assert "Here" in {p.name for p in atlas.installed()} and read == []
 
+    time.sleep(0.05)  # the clock of some systems moves in steps of 16 ms
     plugin.unlink()  # the plugin itself is gone, FL's list has not changed
     assert "Here" not in {p.name for p in atlas.installed()} and read
     assert before == {p: p.stat().st_mtime_ns for p in base.rglob("*")}  # FL's folders stay as is
 
+    time.sleep(0.05)
     plugin.write_bytes(b"x")  # and comes back, as from a drive that was unplugged
     assert "Here" in {p.name for p in atlas.installed()}
 
     add(base, "Effects/VST3/Later")
     assert "Later" in {p.name for p in atlas.installed()}
+    time.sleep(0.05)
     nfo = base / "Installed/Effects/VST3/Later.nfo"
     nfo.write_text("ps_file_vendorname_0=Somebody", encoding="utf-8")  # changed in its place
     assert next(p for p in atlas.installed() if p.name == "Later").vendor == "Somebody"
