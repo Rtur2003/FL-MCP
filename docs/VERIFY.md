@@ -6,7 +6,7 @@ Two questions, two checks. Is the file whole? Its checksum says so. Was it built
 |---|---|---|
 | Up to 0.6.0 | `SHA256SUMS.txt` | none |
 | 0.6.1 | `SHA256SUMS.txt` | every file but `SHA256SUMS.txt` |
-| After 0.6.1 | `SHA256SUMS.txt` | every file, `SHA256SUMS.txt` too |
+| From 0.7.0 | `SHA256SUMS.txt` | every file, `SHA256SUMS.txt` too |
 
 ## The signature
 

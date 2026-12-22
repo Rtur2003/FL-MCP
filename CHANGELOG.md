@@ -5,6 +5,10 @@ All notable changes to FL-MCP are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-22
+
+The controller script is version 11: run `fl-mcp install` and restart FL Studio once. `docs/MIGRATION.md` says which calls behave differently and which projects to build again.
+
 ### Added
 - **A notebook for every project (`fl_transport(action="note", text=...)`)**: a plan with steps to tick off, and dated notes, kept as markdown under the project's name. A new chat, or another model in another client, sees how far the plan is and the next step in its first `fl_status`; before, the playbooks asked for notes of earlier sessions and no tool could write one. A ticked step also sets a checkpoint. A project saved as a new version takes the notebook with it, `[all]` notes hold for every project, and the Studio's Session tab shows the notebook with a place to tick, add and remove. With it come the `handoff` playbook, a plugin skill and the `continue_project` prompt. The plugin's producer, mix and mastering agents read it first and leave a note for the next one.
 - **Live meters on the Studio's mixer** (Mixer & Rack tab, `Live meters`): left and right level of each strip about eight times a second, and the highest peak since the start, from FL's own meters and without an audio device to listen on. They need controller script `v11`: run `fl-mcp install` and restart FL Studio once. They ask FL only while the tab is on the screen, and less often where a request takes long, so the assistant's own calls get through.

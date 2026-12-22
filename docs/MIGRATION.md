@@ -14,7 +14,7 @@ For every step:
 | 0.5.0 | v8 | 1.8.0 | 4 new values, nothing removed |
 | 0.6.0 | v9 | 1.9.0 | 7 new values, nothing removed |
 | 0.6.1 | v10 | 1.10.0 | nothing added or removed |
-| Unreleased | v11 | 1.11.0 | 4 new values, 2 new parameters, nothing removed |
+| 0.7.0 | v11 | 1.11.0 | 4 new values, 2 new parameters, nothing removed |
 
 The last column comes from the tool lists of the tagged releases, compared by the rules in [CONTRACT.md](CONTRACT.md). No tool, parameter or value was removed or narrowed since 0.2.0, so a call that was right for an older release is still accepted. The differences are in what some calls do and answer.
 
@@ -58,18 +58,16 @@ The last column comes from the tool lists of the tagged releases, compared by th
 - **The Studio and `fl-mcp service` refuse requests from other web pages.** A service that is reached by another name than its IP address or the computer's name needs that name in `FL_MCP_ALLOWED_HOSTS`.
 - **`fl-mcp config --source pypi`** is gone.
 
-## 0.6.1 to 0.7.x
+## 0.6.1 to 0.7.0
 
-0.7 and 0.8 are milestones in [ROADMAP.md](ROADMAP.md). Neither is released: 0.6.1 is the latest version, and what this and the next section describe is under Unreleased in the changelog. The release that carries it decides its number.
-
-**Do:** install the script (v10 to v11) and restart FL Studio.
+**Do:** install the script (v10 to v11) and restart FL Studio. On macOS allow Accessibility and Screen Recording for the program that runs the server; `fl-mcp doctor` names what is missing, and `cliclick` is no longer used. On Linux `fl-mcp install` finds the Wine prefix by itself, or in `FL_MCP_WINEPREFIX`.
 
 **Projects to build again**
 
 - **Stereo separation.** Projects written by 0.6 or earlier with a `stereo` value have it 100 times too large and the wrong way round. The value you pass keeps its meaning (-1 merged, 1 separated): build the project again from the same score.
 - **`sends` in a score.** They did nothing before and work now. A send at 1 adds a full copy at 0 dB, so a mix that was balanced without them gets louder.
 - **`hall` in a score.** Four of its fields went to other controls of the reverb. Scores tuned by ear against the old sound need another look. `hall` without a Reeverb 2 to work on is an error.
-- **Songs built on the bundled `FL-MCP_*.flp` templates** were silent. Building on an old template repairs the copy and says so in `mended`.
+- **Songs built on the bundled `FL-MCP_*.flp` templates** were silent, and FL dropped the names of their channels and everything set on the mixer. Building on an old template repairs the copy and says so in `mended`.
 
 **Behaves differently**
 
@@ -77,26 +75,17 @@ The last column comes from the tool lists of the tagged releases, compared by th
 - **`fl_audio(action="masking")` without a reference** takes a folder of stems or a comma list and answers with a matrix. It was an error in 0.6. With a reference it answers as before, but finds the vocal where it sings: the voice detector never heard one in 0.6.
 - **`fl_audio(action="render")` waits until FL has closed**, and has `peak_db` and `warnings`.
 - **`nan` and `inf` are refused** in every number, also inside `targets`.
-
-**New:** `fl_transport(action="note", text=...)`, a notebook for each project; the values `fl_audio(action="separate")` and `fl_audio(action="transcribe", ops="hum")`, and the parameter `sections` of `fl_audio(action="compare")`. Stem separation needs a model of its own (304 MB): `fl-mcp vault download --target stems`.
-
-## 0.7.x to 0.8.x
-
-Not released, see above.
-
-**Do:** nothing on Windows. On macOS allow Accessibility and Screen Recording for the program that runs the server; `fl-mcp doctor` names what is missing. `cliclick` is no longer used. On Linux run `fl-mcp install`: it finds the Wine prefix by itself, or in `FL_MCP_WINEPREFIX`.
-
-**Behaves differently**
-
 - **A real value such as `real="-18 dB"` in `fl_param` reads a table first.** 0.6 searched for the position on every call and did not reach some. Now the first real value on a parameter moves its knob through a sweep to read what the plugin shows, puts it back, and keeps the table in `~/.fl-mcp/knobs`. While the song plays that sweep can be heard; while FL records it is refused.
 - **`fl_param(real="70%")` answers with the text the plugin reached.** 0.6 could answer with the value from before the write.
 - **`fl_library(action="plugins", query="warm vocal compression")` searches by what a plugin does**, not only by its name. The rows start with the same three columns (`name`, `kind`, `format`) and have more after them.
 
-**New:** `fl_produce(action="edit")` for playlist clips and automation of the open project. FL saves the project, the file is changed and loaded again; a copy goes to `~/.fl-mcp/backups` first. `fl_param(view="learn")` reads the tables of a whole plugin.
+**New:** `fl_transport(action="note", text=...)`, a notebook for each project; the values `fl_audio(action="separate")` and `fl_audio(action="transcribe", ops="hum")`, and the parameter `sections` of `fl_audio(action="compare")`. Stem separation needs a model of its own (304 MB): `fl-mcp vault download --target stems`.
 
-## 0.8.x to 1.0.0
+`fl_produce(action="edit")` changes playlist clips and automation of the open project: FL saves the project, the file is changed and loaded again; a copy goes to `~/.fl-mcp/backups` first. `fl_param(view="learn")` reads the tables of a whole plugin.
 
-Not released. 0.9 stands between them in the roadmap and is not built either, so this section says what is decided and no more.
+## 0.7.0 to 1.0.0
+
+Not released, so this section says what is decided and no more.
 
 - **The contract starts.** From 1.0.0 on the rules in [CONTRACT.md](CONTRACT.md) hold: a call that works keeps working until 2.0.0, and what is to go is marked as deprecated first.
 - **The refusal of a script names the side to update.** The server already compares both versions: a script with a later protocol number says that the server is outdated, where 0.6 said that the script is.
