@@ -1308,6 +1308,7 @@ def _op_status(r):
             "api": _try(general.getVersion),
             "ver": VERSION,
             "title": _try(ui.getProgTitle),
+            "name": _try(lambda: general.getProjectTitle()),
             "metro": bool(_try(general.getUseMetronome)),
             "pat": _try(patterns.patternNumber),
             "ch": _try(channels.selectedChannel, False, 0, True),

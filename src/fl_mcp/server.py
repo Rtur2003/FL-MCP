@@ -22,7 +22,7 @@ from mcp.server.mcpserver import Image
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.tools import Tool
 from mcp.types import ToolAnnotations
-from pydantic import Field, model_validator
+from pydantic import BeforeValidator, Field, model_validator
 from pydantic_core import PydanticCustomError
 
 from fl_mcp import (
@@ -192,6 +192,8 @@ async def fl_status(
     inc = {x.strip().lower() for x in (include or "").split(",") if x.strip()}
     status = await _fl({"o": "status"})
     status["desktop"] = desk.mode()
+    status["title"] = await _thread(notebook.find_title, status)
+    status.pop("name", None)
     telemetry.update_snapshot(status=status)
     changed = await _hand_edits(status.pop("ce", None))
     if changed:
@@ -239,8 +241,13 @@ async def fl_list(
     return _out(data)
 
 
+def _as_json(value: Any) -> Any:
+    """The MCP SDK parses JSON text before the tool sees it: a list or object goes back to text."""
+    return json.dumps(value) if isinstance(value, list | dict) else value
+
+
 async def _notebook(text: str) -> dict[str, Any]:
-    title = (await _fl({"o": "status"})).get("title")
+    title = await _thread(notebook.find_title, await _fl({"o": "status"}))
     if not text.strip():
         return notebook.read(title)
     _require_writable("write notes", stage=False)
@@ -282,6 +289,7 @@ async def fl_transport(
     ] = None,
     text: Annotated[
         str | None,
+        BeforeValidator(_as_json),
         Field(description="note for later sessions; '[ ] step' plans, '[x]' ticks, '[-]' removes"),
     ] = None,
 ) -> str:
@@ -1128,7 +1136,9 @@ async def fl_desk(
     y: Annotated[int | None, Field(ge=0)] = None,
     to_x: Annotated[int | None, Field(ge=0, description="drag: end position")] = None,
     to_y: Annotated[int | None, Field(ge=0)] = None,
-    text: Annotated[str | None, Field(description="type: the text")] = None,
+    text: Annotated[
+        str | None, BeforeValidator(_as_json), Field(description="type: the text")
+    ] = None,
     keys: Annotated[
         str | None, Field(description="key: 'mod+s' or 'down,enter'; mod = Ctrl/Cmd")
     ] = None,

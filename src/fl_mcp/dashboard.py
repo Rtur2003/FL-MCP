@@ -205,6 +205,7 @@ def poll_fl_once(bridge_factory: Any = Bridge, *, bridge: Any | None = None) -> 
     b = bridge_factory() if owns else bridge
     try:
         status = b.call({"o": "status"})
+        status["title"] = notebook.find_title(status)
         channels = b.call({"o": "list", "k": "channels", "s": 0, "n": 100, "a": 0})
         mixer = b.call({"o": "list", "k": "mixer", "s": 0, "n": 100, "a": 0})
         patterns = b.call({"o": "list", "k": "patterns", "s": 0, "n": 100, "a": 0})
