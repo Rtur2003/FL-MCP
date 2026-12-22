@@ -295,13 +295,16 @@ def _act_install_client(body: dict[str, Any], http_port: int) -> dict[str, Any]:
     source = str(body.get("source") or "auto").strip()
     proj = Path(str(body["project"])) if body.get("project") else None
     endpoint = str(body.get("url") or body.get("http_url") or "")
-    if transport == "http" and not endpoint and bool(body.get("start_service")):
-        try:
-            svc = service_daemon.start_daemon(port=http_port)
-            endpoint = str(svc.get("mcp_url") or "")
-        except Exception:
-            pass
-    endpoint = endpoint or f"http://127.0.0.1:{http_port}/mcp"
+    if transport == "http" and not endpoint:
+        svc = service_daemon.service_status()
+        if body.get("start_service") and not svc["running"]:
+            try:
+                svc = service_daemon.start_daemon()
+            except Exception as exc:
+                if http_port != service_daemon.DEFAULT_PORT:  # else this window answers there
+                    raise ValueError(f"the background service did not start: {exc}") from exc
+        # the service's address: this window may run on a port that is gone when it closes
+        endpoint = str(svc["mcp_url"])
     if target == "all":
         res: Any = clients.install_all(
             source=source,
@@ -330,14 +333,14 @@ def _act_onboard(body: dict[str, Any], _http_port: int) -> dict[str, Any]:
     res = install.onboard(
         fl_dir=body.get("fl_dir") or None,
         notes_dir=body.get("notes_dir") or None,
-        auto_install_midi=bool(body.get("install_midi", True)),
+        auto_install_midi=bool(body.get("install_midi", False)),
         configure_midi=bool(body.get("configure_midi", True)),
         client=str(body.get("client") or "all"),
         transport=str(body.get("transport") or "http"),
         source=str(body.get("source") or "auto"),
         start_service=bool(body.get("start_service", True)),
         autostart_service=bool(body.get("autostart", False)),
-        desktop_mode=body.get("desktop_mode") or "polite",
+        desktop_mode=body.get("desktop_mode") or None,
         prewarm=bool(body.get("prewarm", False)),
     )
     return {

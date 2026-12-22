@@ -1846,6 +1846,7 @@
             <button type="button" class="compact" data-desk-mode="stealth">Desk: Stealth</button>
             <button type="button" class="compact" data-desk-mode="polite">Desk: Polite</button>
           </div>
+          <p class="meta-note">Auto-Setup copies the FL scripts, installs loopMIDI with winget if it is missing, pairs the port in FL's MIDI settings, starts the background service and registers the AI clients it finds.</p>
         </div>
       </div>
       <div class="grid-equal" style="margin-top: 10px;">
@@ -3001,7 +3002,7 @@
         const cb = ev.target.closest("[data-install-client]");
         const client = cb.dataset.installClient;
         const transport = cb.dataset.transport || "http";
-        await runAction({ action: "install_client", client, transport }, `Registered ${client} (${transport})`);
+        await runAction({ action: "install_client", client, transport, start_service: transport === "http" }, `Registered ${client} (${transport})`);
         return;
       }
       if (ev.target.closest("#connectAllClientsBtn")) {
