@@ -106,40 +106,36 @@ reachable by keyboard with a visible focus ring, no decoration that carries no i
       Limiter on track 5 from track 1. The API has no call for the input, so a preset file
       carries it; the limiter's settings are read before and written back after.
 
-### 0.7.0: ears
+### 0.7.0: ears, hands and runs
 
-- Done: a live loudness and spectrum view in the Studio, and the level of each mixer track. FL's
+- [x] A live loudness and spectrum view in the Studio, and the level of each mixer track. FL's
   API gives no spectrum per track; `fl_mix action=listen targets=...` measures one.
-- A masking matrix on rendered stems, at critical-band resolution (0.6.0 compares seven bands
+- [x] A masking matrix on rendered stems, at critical-band resolution (0.6.0 compares seven bands
   of live captures).
-- Stem separation and humming to MIDI through ONNX models in the vault.
-- Reference matching per section: the moves for the chorus apart from the moves for the verse.
+- [x] Stem separation and humming to MIDI through ONNX models in the vault.
+- [x] Reference matching per section: the moves for the chorus apart from the moves for the verse.
 - [x] **True peaks for short hits, and levels that are FL's own**: FL's track meter reads one
       or two hits up to 5 dB low. `fl_mix action=listen` now reads FL's linear peak on the
       master while it records and raises the capture to it, so a track heard alone comes back
       at its real peak and loudness no longer follows the system's volume.
-- Done: a self-test that measures FL's meter scale, fader law and EQ laws on the installed
+- [x] A self-test that measures FL's meter scale, fader law and EQ laws on the installed
   build and says when they differ from the ones 0.6.0 was calibrated on (FL Studio 25.2.5).
-
-### 0.8.0: hands
-
-- Playlist clips and automation points edited in the open project by a save, edit, reload round
+- [x] Playlist clips and automation points edited in the open project by a save, edit, reload round
   trip, verified after each step.
-- Calibration tables for third-party plugins learned from the plugin's own value strings, so
+- [x] Calibration tables for third-party plugins learned from the plugin's own value strings, so
   `Threshold=-18 dB` works on plugins FL-MCP has never seen.
-- A plugin atlas: search installed plugins by what they do.
-- Linux through Wine, and desktop control on macOS at the level Windows has.
-
-### 0.9.0: runs
-
-- Done: a notebook per project, with a plan that another session or another model picks up (each
+- [x] A plugin atlas: search installed plugins by what they do.
+- [x] Linux through Wine, and desktop control on macOS at the level Windows has. Both ran against a
+  pretend system only; a run on a real Linux computer and a real Mac is open.
+- [x] A notebook per project, with a plan that another session or another model picks up (each
   finished step sets a checkpoint) and notes that follow the project's name, not the chat.
-- Done: roles that hand work to each other (producer, mixer, mastering) through the same notebook.
+- [x] Roles that hand work to each other (producer, mixer, mastering) through the same notebook.
 
 ### 1.0.0: a contract
 
-- The bridge protocol and the tool schema frozen under semantic versioning, with migration notes.
-- A documentation site.
+- [x] The bridge protocol and the tool schema frozen under semantic versioning, with migration
+  notes (in 0.7.0; the promise starts at 1.0.0).
+- [x] A documentation site (in 0.7.0).
 - The self-test extended to every promise in this file.
 
 ## What it will not do
