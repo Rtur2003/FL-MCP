@@ -108,7 +108,8 @@ reachable by keyboard with a visible focus ring, no decoration that carries no i
 
 ### 0.7.0: ears
 
-- Done: a live loudness and spectrum view in the Studio. Open: the same per mixer track, where the API allows.
+- Done: a live loudness and spectrum view in the Studio, and the level of each mixer track. FL's
+  API gives no spectrum per track; `fl_mix action=listen targets=...` measures one.
 - A masking matrix on rendered stems, at critical-band resolution (0.6.0 compares seven bands
   of live captures).
 - Stem separation and humming to MIDI through ONNX models in the vault.

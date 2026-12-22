@@ -261,6 +261,8 @@ class Bridge:
     def _log_midi(**kwargs: Any) -> None:
         from fl_mcp import telemetry
 
+        if kwargs.get("ok") and kwargs.get("op") == "peaks" and "lr" in kwargs["req"]:
+            return  # the live meters, eight times a second: only a failure is worth a line
         telemetry.record_midi(**kwargs)
 
     def _use_box(self, info: dict[str, Any]) -> None:

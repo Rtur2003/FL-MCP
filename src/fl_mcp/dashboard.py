@@ -20,7 +20,7 @@ import os
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -782,6 +782,10 @@ def dispatch_action(
 
 
 def make_handler(bridge_factory: Any = Bridge) -> type[BaseHTTPRequestHandler]:
+    from fl_mcp import live
+
+    meters = live.Tracks(lambda: contextlib.closing(bridge_factory()))
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
             return
@@ -805,16 +809,14 @@ def make_handler(bridge_factory: Any = Bridge) -> type[BaseHTTPRequestHandler]:
             self.end_headers()
             self.wfile.write(body)
 
-        def _stream_live(self, fresh: bool) -> None:
-            from fl_mcp import live
-
+        def _stream(self, events: Iterator[str]) -> None:
             self.close_connection = True
             self.send_response(HTTPStatus.OK)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             with contextlib.suppress(OSError):  # the page was closed
-                for event in live.stream(fresh=fresh):
+                for event in events:
                     self.wfile.write(event.encode("utf-8"))
 
         def _refused(self) -> bool:
@@ -886,7 +888,11 @@ def make_handler(bridge_factory: Any = Bridge) -> type[BaseHTTPRequestHandler]:
                 self._send_json(vault.status())
                 return
             if parsed.path == "/api/live":
-                self._stream_live("fresh" in parse_qs(parsed.query, keep_blank_values=True))
+                fresh = "fresh" in parse_qs(parsed.query, keep_blank_values=True)
+                self._stream(live.stream(fresh=fresh))
+                return
+            if parsed.path == "/api/meters":
+                self._stream(live.stream(meters))
                 return
             if parsed.path == "/api/guide":
                 found = guide_payload(parse_qs(parsed.query).get("key", [""])[0])

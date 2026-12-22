@@ -2227,9 +2227,12 @@ def _op_eq(r):
 
 def _op_peaks(r):
     """Each track's value on FL's meter scale (the host turns it into dBFS) and, as "m", the
-    linear peak of what leaves the master."""
+    linear peak of what leaves the master. With "lr" the left and right value of each instead."""
     ts = [_idx(t, 0, mixer.trackCount() - 2, "track") for t in r["t"][:64]]
-    out = {"p": [round(float(mixer.getTrackPeaks(t, 2)), 4) for t in ts]}
+    if r.get("lr"):
+        out = {"lr": [[round(float(mixer.getTrackPeaks(t, s)), 4) for s in (0, 1)] for t in ts]}
+    else:
+        out = {"p": [round(float(mixer.getTrackPeaks(t, 2)), 4) for t in ts]}
     last = getattr(mixer, "getLastPeakVol", None)
     sides = [_try(last, 0), _try(last, 1)] if last else []
     if sides and all(isinstance(v, (int, float)) for v in sides):

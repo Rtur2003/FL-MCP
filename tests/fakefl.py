@@ -913,7 +913,7 @@ class FakeFL:
 
     def mixer_getTrackPeaks(self, index, mode):
         # FL answers on its meter scale, as measured on 25.2.5: 1.0 is 0 dBFS, K is 3.74
-        assert mode == 2
+        assert mode in (0, 1, 2)
         return math.log1p(math.expm1(3.74) * max(self._peak(index), 0.0)) / 3.74
 
     def mixer_getLastPeakVol(self, section):

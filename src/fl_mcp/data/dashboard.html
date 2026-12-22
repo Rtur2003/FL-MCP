@@ -906,7 +906,8 @@
 
     .meter .bar {
       flex: 1;
-      background: linear-gradient(180deg, var(--red) 0%, var(--amber) 22%, var(--green) 100%);
+      /* as tall as the meter, so that a colour stands for a level and not for the bar's end */
+      background: linear-gradient(180deg, var(--red) 0%, var(--amber) 22%, var(--green) 100%) bottom / 100% 104px no-repeat;
       border-radius: 1px;
       min-height: 2px;
       transition: height 0.12s ease;
@@ -1908,7 +1909,9 @@
     <section class="panel-section" id="panel-mixer" role="tabpanel" aria-labelledby="tab-mixer" hidden>
       <div class="grid-2">
         <div class="card">
-          <h2>Mixer Inserts <span class="meta-note" id="mixMeta"></span></h2>
+          <h2><span>Mixer Inserts <span class="meta-note" id="mixMeta"></span></span>
+            <button type="button" class="compact" id="metersBtn" aria-pressed="false">Live meters</button></h2>
+          <p class="hint" id="metersNote" hidden></p>
           <form id="sidechainForm" class="inline-form" aria-label="Sidechain">
             <div class="field-inline">
               <label for="scSource">Trigger track</label>
@@ -2185,6 +2188,7 @@
       if (focus) btn.focus();
       if (btn.id === "tab-roll" && latest) drawRoll(latest.studio || {});
       syncLive();
+      syncMeters();
     }
 
     for (const t of tabs) {
@@ -2506,8 +2510,13 @@
     const CH_PALETTE = ["#ff7a2f", "#65c466", "#e5a024", "#9da5b4", "#d97757", "#84b59f"];
 
     function dbToMeterPct(db) {
-      if (db == null || Number.isNaN(db) || db <= -60) return 3;
-      return clamp(((Number(db) + 60) / 60) * 100, 3, 100);
+      // the scale beside a strip has its marks at even steps: 0, -6, -12, -24, -48
+      const marks = [[-48, 0], [-24, 25], [-12, 50], [-6, 75], [0, 100]];
+      const at = marks.findIndex(([mark]) => db < mark);
+      if (db == null || Number.isNaN(db) || at === 0) return 0;
+      if (at < 0) return 100;
+      const [[low, from], [high, to]] = [marks[at - 1], marks[at]];
+      return from + ((db - low) / (high - low)) * (to - from);
     }
 
     function insertTracks(studio) {
@@ -2740,21 +2749,16 @@
       $("mixerGrid").innerHTML = mix.length ? mix.slice(0, 24).map((r) => {
         const [i, name, vol, , mute, solo, fxCount] = r;
         const pk = pks.get(i);
-        let lPct = clamp(((vol ?? 0.8) * 0.7) * 100, 3, 100);
-        let rPct = lPct;
+        let lPct = 0;  // nothing measured is nothing shown
+        let rPct = 0;
         let pkLabel = "";
         let isClip = clips.has(i);
         if (pk) {
-          if (typeof pk[1] === "string") {
-            const db = Number(pk[2]);
-            lPct = dbToMeterPct(db);
-            rPct = lPct;
-            pkLabel = Number.isFinite(db) && db > -90 ? `${db.toFixed(1)}dB` : "-inf";
-            if (db >= 0) isClip = true;
-          } else {
-            lPct = clamp((Number(pk[1]) || 0) * 100, 3, 100);
-            rPct = clamp((Number(pk[2]) || 0) * 100, 3, 100);
-          }
+          const db = Number(pk[2]);
+          lPct = dbToMeterPct(db);
+          rPct = lPct;
+          pkLabel = Number.isFinite(db) && db > -90 ? `${db.toFixed(1)}dB` : "-inf";
+          if (db >= 0) isClip = true;
         }
         const barCls = isClip ? "bar clip" : "bar";
         const muteBtn = `<button type="button" class="flag-btn m" data-set-kind="mixer" data-set-index="${i}" data-set-prop="mute" data-set-val="${mute ? 0 : 1}" aria-pressed="${mute ? "true" : "false"}">M<span class="visually-hidden">ute mixer track ${i} ${esc(name)}</span></button>`;
@@ -2768,18 +2772,19 @@
         const fxRack = fxList.length
           ? `<div class="fx-rack">${fxList.slice(0, 2).map((fn) => `<div class="fx-slot" title="${esc(fn)}">${esc(fn.replace(/^Fruity\s+/i, ""))}</div>`).join("")}${fxList.length > 2 ? `<div class="fx-slot more">+${fxList.length - 2} FX</div>` : ""}</div>`
           : "";
-        return `<div class="strip">
+        return `<div class="strip" data-track="${i}">
       <div class="idx">${i === 0 ? "MASTER" : "INS " + i}</div>
       <div class="name" title="${esc(name)}">${esc(carries.get(i) ?? name)}</div>
       <div class="meter-well" title="${esc(pkLabel || "Level")}">
         <div class="db-scale" aria-hidden="true"><span>0</span><span>-6</span><span>-12</span><span>-24</span><span>-48</span></div>
         <div class="meter"><div class="${barCls}" style="height:${lPct}%"></div><div class="${barCls}" style="height:${rPct}%"></div></div>
       </div>
-      <div class="mono" style="font-size:0.65rem;color:var(--muted)">${pkLabel || `${Math.round((vol || 0) * 100)}%`}</div>
+      <div class="mono peak" style="font-size:0.65rem;color:var(--muted)">${pkLabel || `${Math.round((vol || 0) * 100)}%`}</div>
       <div class="flags">${muteBtn}${soloBtn}${fxTag}</div>
       ${fxRack}
     </div>`;
       }).join("") : '<div class="empty">Poll FL Studio to populate mixer inserts.</div>';
+      drawMeters();
 
       const chs = studio.channels?.rows || [];
       const stepMap = new Map((studio.steps?.rows || []).map((s) => [s[0], s[1]]));
@@ -3010,6 +3015,64 @@
       if (!$("panel-audio").hidden) drawLive();
     }
 
+    // FL's own track meters, read while they are on and the mixer is on the screen
+    const meters = { on: false, source: null, rows: [], top: new Map() };
+
+    function syncMeters() {
+      const wanted = meters.on && document.visibilityState === "visible" && !$("panel-mixer").hidden;
+      if (meters.source && !wanted) {
+        meters.source.close();
+        meters.source = null;
+      }
+      if (!wanted || meters.source) return;
+      meters.source = new EventSource("/api/meters");
+      meters.source.onmessage = (e) => {
+        const r = JSON.parse(e.data);
+        if (r.error) {
+          setMeters(false, `The meters stopped: ${r.error}`);
+          announce(`The meters stopped: ${r.error}`);
+          return;
+        }
+        meters.rows = r.rows;
+        for (const [track, ...sides] of r.rows) {
+          const now = Math.max(...sides.map((db) => db ?? -Infinity));
+          if (now > (meters.top.get(track) ?? -Infinity)) meters.top.set(track, now);
+        }
+        drawMeters();
+      };
+      meters.source.onerror = () => {
+        meters.source.close();
+        meters.source = null;
+        setTimeout(syncMeters, 2000);
+      };
+    }
+
+    function setMeters(on, note = on ? "Levels as FL shows them; the number is the highest since the start. Short hits read a few dB low, except on the master." : "") {
+      meters.on = on;
+      meters.rows = [];
+      meters.top.clear();
+      $("metersBtn").setAttribute("aria-pressed", String(on));
+      $("metersBtn").textContent = on ? "Stop meters" : "Live meters";
+      $("metersNote").textContent = note;
+      $("metersNote").hidden = !note;
+      syncMeters();
+      if (!on && latest) renderMixer(latest.studio);
+    }
+
+    function drawMeters() {
+      if (!meters.on) return;
+      for (const [track, ...sides] of meters.rows) {
+        const strip = document.querySelector(`#mixerGrid [data-track="${track}"]`);
+        if (!strip) continue;
+        const top = meters.top.get(track);
+        strip.querySelectorAll(".bar").forEach((bar, side) => {
+          bar.style.height = `${sides[side] == null ? 0 : dbToMeterPct(sides[side])}%`;
+          bar.classList.toggle("clip", top >= 0);
+        });
+        strip.querySelector(".peak").textContent = top == null ? "--" : `${top.toFixed(1)}dB`;
+      }
+    }
+
     function setLive(on, note = LIVE_NOTE) {
       live.on = on;
       $("liveBtn").textContent = on ? "Stop" : "Start";
@@ -3151,6 +3214,7 @@
       }
     }
 
+    $("metersBtn").addEventListener("click", () => setMeters(!meters.on));
     $("liveBtn").addEventListener("click", () => setLive(!live.on));
     $("liveFreshBtn").addEventListener("click", startLive);
     $("liveSpectrum").addEventListener("pointermove", (e) => {
@@ -3160,7 +3224,7 @@
       drawLive();
     });
     $("liveSpectrum").addEventListener("pointerleave", () => { live.hover = -1; drawLive(); });
-    document.addEventListener("visibilitychange", () => syncLive());
+    document.addEventListener("visibilitychange", () => { syncLive(); syncMeters(); });
     window.addEventListener("resize", () => { if (!$("panel-audio").hidden) drawLive(); });
 
     const GATE_NAME = {
