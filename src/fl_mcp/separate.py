@@ -89,7 +89,7 @@ class _Job(threading.Thread):
         session = _session(self.spec, self.model)
         self.began = time.monotonic()
         name, long = session.get_inputs()[0].name, int(self.spec["segment"])
-        middle, spread = float(x.mean()), float(x.mean(axis=0).std() or x.std())
+        middle, spread = float(x.mean()), float(x.mean(axis=0).std() or x.std() or 1.0)
         step, total, names = int(long * (1 - _OVERLAP)), x.shape[1], self.spec["stems"]
         fade = np.minimum(np.arange(1, long + 1), np.arange(long, 0, -1)).astype("float32")
         fade /= fade.max()

@@ -131,6 +131,57 @@ def test_clipping_dc_and_silence_are_counted():
     )
 
 
+def test_clipping_is_counted_in_each_channel_alone():
+    x = np.zeros((FS, 2), "float32")
+    x[[10, 12, 14], 0] = x[[11, 13], 1] = 1.0
+    assert audio.peaks(x)["clipped"] == 0
+    x[100:105, 0] = 1.0
+    assert audio.peaks(x)["clipped"] == 3
+
+
+def test_surround_channels_count_more_and_the_lfe_not_at_all():
+    def level(channels, at):
+        x = np.zeros((FS * 4, channels), "float32")
+        x[:, at] = sine(-20, 4)
+        return audio.loudness(x, FS)["lufs_i"]
+
+    front = level(6, 0)
+    assert front == level(5, 0) == level(2, 0) == pytest.approx(-23.0, abs=0.1)
+    assert level(6, 4) == level(5, 3) == pytest.approx(front + 1.5, abs=0.1)
+    assert level(6, 3) is None
+
+
+def test_the_true_peak_of_a_long_file_is_that_of_its_parts():
+    x = stereo_of(sine(-20, 45, hz=100))
+    spot = 1 << 20  # where one piece ends and the next begins
+    x[spot - 40 : spot + 40] = stereo_of(sine(-1, 1, hz=FS / 4, phase=math.pi / 4))[:80]
+    assert audio.true_peak(x) == audio.true_peak(x[spot - 1000 : spot + 1000]) > -1.5
+
+
+def test_broken_samples_are_named_with_their_place(tmp_path):
+    x = stereo_of(sine(-12, 2))
+    x[FS] = np.nan, 0.1
+    x[FS + 5, 1] = np.inf
+    with pytest.raises(ValueError, match=r"2 samples of x.wav are not numbers .* first at 1.00 s"):
+        audio.report(wav(tmp_path, x))
+
+
+def test_a_file_too_short_for_a_loudness_is_not_called_silent(tmp_path):
+    assert (
+        "shorter than the 0.4 s"
+        in audio.report(wav(tmp_path, stereo_of(sine(-12, 0.2))))["advice"][0]
+    )
+
+
+def test_a_reference_at_a_lower_rate_is_compared_over_what_it_can_hold(tmp_path):
+    from scipy import signal
+
+    noise = np.random.default_rng(5).uniform(-0.3, 0.3, (FS * 8, 2)).astype("float32")
+    low = signal.resample_poly(noise, 147, 320, axis=0).astype("float32")
+    mix, ref = wav(tmp_path, noise), wav(tmp_path, low, "ref.wav", 22050)
+    assert audio.compare(mix, ref)["tonal"] == audio.compare(ref, mix)["tonal"] == []
+
+
 def test_the_report_gives_measurements_and_plain_advice(tmp_path):
     loud = stereo_of(np.clip(sine(8, 10, hz=150), -1, 1))  # hard clipped and loud
     out = audio.report(wav(tmp_path, loud), target_lufs=-14.0)

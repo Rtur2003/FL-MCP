@@ -12,6 +12,12 @@ All notable changes to FL-MCP are documented here. The format follows
 - **`-18,5 dB` in `settings`** was cut at its comma. A comma between digits is a decimal point there as well.
 - **A plugin that shows `dBFS` or `dBTP`** refused a value in dB.
 - **Two AI clients that learned parameters of one plugin at the same time** dropped each other's scales, which were then learned again.
+- **Audio with broken samples (NaN or infinite)** was reported as silent and fine. It is refused now, with the time of the first one, because a plugin in the project sends them.
+- **Clipping was counted across channels**: hot samples that alternate between left and right are no clipping.
+- **`compare` with a reference at a low sample rate** advised to lift the air and cut the bass. Only the range both files can hold is compared.
+- **Loudness of 5.1 and 7.1 files** follows BS.1770: surround channels count 1.5 dB more, the LFE not at all.
+- **Section names such as `Intro (kısa)`** were not recognised, because every `I` in a name with Turkish letters became `ı`.
+- A clip shorter than 0.4 s is called too short for a loudness instead of silent. Long files need less memory, and their tempo is found faster.
 
 ## [0.7.0] - 2026-12-22
 
