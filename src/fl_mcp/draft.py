@@ -26,8 +26,11 @@ class Staged(Exception):
     """Raised where a tool would change the project while draft mode is on."""
 
 
+LOCK_S = 15.0  # a queue held for longer is reported, not written over
+
+
 class Busy(ValueError):
-    """Another client is applying the staged edits."""
+    """Another client is applying the staged edits, or holds their file."""
 
 
 def _path() -> Path:
@@ -35,13 +38,13 @@ def _path() -> Path:
 
 
 @contextlib.contextmanager
-def _locked() -> Iterator[None]:
+def _locked(wait: float | None = None) -> Iterator[None]:
     """One writer at a time, across threads and across the processes that share the file."""
     with _LOCK:
         lock = _path().with_suffix(".lock")
         lock.parent.mkdir(parents=True, exist_ok=True)
         with open(lock, "a+b") as fh:
-            held = _lock_file(fh)
+            held = _lock_file(fh, LOCK_S if wait is None else wait)
             try:
                 yield
             finally:
@@ -49,8 +52,9 @@ def _locked() -> Iterator[None]:
                     _unlock_file(fh)
 
 
-def _lock_file(fh: Any, wait: float = 3.0) -> bool:
-    """Lock the first byte; False when it stays taken (a writer that hangs must not block all)."""
+def _lock_file(fh: Any, wait: float) -> bool:
+    """Lock the first byte; False when the file system knows no locks. A program that ends lets
+    its lock go, so only one that hangs can hold it for all of `wait`."""
     deadline = time.monotonic() + wait
     while True:
         try:
@@ -64,10 +68,15 @@ def _lock_file(fh: Any, wait: float = 3.0) -> bool:
 
                 fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             return True
-        except OSError:
+        except (PermissionError, BlockingIOError):  # somebody else has it
             if time.monotonic() >= deadline:
-                return False
+                raise Busy(
+                    f"another FL-MCP process has held the staged edits for {wait:.0f} s; nothing "
+                    "was changed, try again"
+                ) from None
             time.sleep(0.01)
+        except OSError:
+            return False
 
 
 def _unlock_file(fh: Any) -> None:
@@ -187,7 +196,7 @@ def claim() -> list[dict[str, Any]]:
 
 def release(done: list[int]) -> None:
     """End an apply: the calls that ran leave the queue, the others stay."""
-    with _locked():
+    with _locked(wait=120):  # they would run a second time if they stayed
         state = dict(_load())
         gone = set(done)
         state["queue"] = [e for e in state["queue"] if e.get("n") not in gone]
