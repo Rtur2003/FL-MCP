@@ -599,7 +599,7 @@ def _act_note(body: dict[str, Any], get_bridge: Any) -> dict[str, Any]:
         raise ValueError(f"FL Studio has {name or 'an unsaved project'} open now, not {shown}")
     text = str(body.get("text") or "")
     res = notebook.write(title, text)
-    if notebook.finishes(text) and not draft.on():
+    if res.get("finished") and not draft.on():
         try:
             res["checkpoint"] = get_bridge().call({"o": "undo", "a": "mark"}).get("mark")
         except Exception as exc:

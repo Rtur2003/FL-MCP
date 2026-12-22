@@ -36,6 +36,7 @@ BOX_MIN, BOX_MAX = 96, 4_000_000
 # FL hears its own answer again on the loopback port and drops a request that arrives while it
 # is still reading that echo. Measured on FL Studio 2025: the pause it needs grows with the echo.
 ECHO_GAP_MIN, ECHO_GAP_PER_CC, ECHO_GAP_MAX = 0.003, 0.00012, 0.06
+FRAMES_KEPT = 8  # of the answers that nobody waits for
 TURN_S = 20.0  # how long to wait for other processes that use the port
 DEFAULT_PORT = "FL MCP"
 
@@ -253,6 +254,9 @@ class Bridge:
     def _on_cc(self, cc: int, value: int) -> None:
         done = self._dec.feed(cc, value)
         if done:
+            if self._frames.qsize() >= FRAMES_KEPT:  # answers to other processes, heard while idle
+                with contextlib.suppress(queue.Empty):
+                    self._frames.get_nowait()
             self._frames.put(done)
 
     # -- requests
@@ -261,8 +265,6 @@ class Bridge:
     def _log_midi(**kwargs: Any) -> None:
         from fl_mcp import telemetry
 
-        if kwargs.get("ok") and kwargs.get("op") == "peaks" and "lr" in kwargs["req"]:
-            return  # the live meters, eight times a second: only a failure is worth a line
         telemetry.record_midi(**kwargs)
 
     def _use_box(self, info: dict[str, Any]) -> None:
@@ -301,7 +303,10 @@ class Bridge:
             pass
         return None
 
-    def call(self, req: dict[str, Any], timeout: float | None = None) -> Any:
+    def call(
+        self, req: dict[str, Any], timeout: float | None = None, *, quiet: bool = False
+    ) -> Any:
+        """FL's answer to a request. A `quiet` one is in the traffic log only when it fails."""
         payload = dumps(req)
         base = {
             "op": str(req.get("o") or "?"),
@@ -343,7 +348,7 @@ class Bridge:
                     msg = f"request too large ({len(payload)} bytes, max {MAX_REQ}); split it"
                     self._log_midi(**base, error=msg)
                     raise FLError(msg)
-                return self._roundtrip(packed, timeout)
+                return self._roundtrip(packed, timeout, quiet)
 
     @contextlib.contextmanager
     def _port(self, base: dict[str, Any]) -> Iterator[None]:
@@ -371,7 +376,7 @@ class Bridge:
             self._log_midi(**base, error=msg)
             raise FLError(msg) from None
 
-    def _roundtrip(self, payload: bytes, timeout: float | None) -> Any:
+    def _roundtrip(self, payload: bytes, timeout: float | None, quiet: bool = False) -> Any:
         wait = timeout or self.timeout
         self._fid = self._fid % 127 + 1
         fid = self._fid
@@ -388,6 +393,8 @@ class Bridge:
             pass
 
         def finish(*, ok: bool, error: str = "", res: Any = None) -> None:
+            if ok and quiet:
+                return
             self._log_midi(
                 op=op,
                 fid=fid,
@@ -442,7 +449,7 @@ class Bridge:
                     if boxed is None:
                         self.box = None  # files stopped working: the rest of the session uses MIDI
                         finish(ok=False, error="file answer unreadable, asking again over MIDI")
-                        return self._roundtrip(dumps({"o": "again"}), timeout)
+                        return self._roundtrip(dumps({"o": "again"}), timeout, quiet)
                     res, rx_bytes = boxed
                 if res.get("ok"):
                     result = res.get("r")

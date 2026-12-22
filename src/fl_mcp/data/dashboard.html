@@ -3016,7 +3016,8 @@
     }
 
     // FL's own track meters, read while they are on and the mixer is on the screen
-    const meters = { on: false, source: null, rows: [], top: new Map() };
+    const METERS_NOTE = "Levels as FL shows them; the number is the highest since the start. Short hits read a few dB low, except on the master.";
+    const meters = { on: false, source: null, rows: [], top: new Map(), title: "" };
 
     function syncMeters() {
       const wanted = meters.on && document.visibilityState === "visible" && !$("panel-mixer").hidden;
@@ -3033,6 +3034,7 @@
           announce(`The meters stopped: ${r.error}`);
           return;
         }
+        $("metersNote").textContent = METERS_NOTE;
         meters.rows = r.rows;
         for (const [track, ...sides] of r.rows) {
           const now = Math.max(...sides.map((db) => db ?? -Infinity));
@@ -3043,11 +3045,14 @@
       meters.source.onerror = () => {
         meters.source.close();
         meters.source = null;
+        meters.rows = meters.rows.map(([track]) => [track, null, null]);
+        drawMeters();
+        $("metersNote").textContent = "No answer from the Studio's server. Trying again.";
         setTimeout(syncMeters, 2000);
       };
     }
 
-    function setMeters(on, note = on ? "Levels as FL shows them; the number is the highest since the start. Short hits read a few dB low, except on the master." : "") {
+    function setMeters(on, note = on ? METERS_NOTE : "") {
       meters.on = on;
       meters.rows = [];
       meters.top.clear();
@@ -3061,6 +3066,9 @@
 
     function drawMeters() {
       if (!meters.on) return;
+      const title = latest?.studio?.status?.title || "";
+      if (title !== meters.title) meters.top.clear();  // another song's peaks
+      meters.title = title;
       for (const [track, ...sides] of meters.rows) {
         const strip = document.querySelector(`#mixerGrid [data-track="${track}"]`);
         if (!strip) continue;
@@ -3634,8 +3642,8 @@
     });
     $("planList").addEventListener("change", async (e) => {
       const { step } = e.target.dataset;
-      const out = await runAction(noteAction(`[${e.target.checked ? "x" : " "}] ${step}`), `${e.target.checked ? "Ticked" : "Opened"} ${step}`);
-      if (!out?.ok) sessionSig.note = "";  // draw it as it is
+      sessionSig.note = "";  // draw the plan as the file has it, also when nothing changed there
+      await runAction(noteAction(`[${e.target.checked ? "x" : " "}] ${step}`), `${e.target.checked ? "Ticked" : "Opened"} ${step}`);
       [...$("planList").querySelectorAll("input")].find((el) => el.dataset.step === step)?.focus();
     });
 

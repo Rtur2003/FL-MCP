@@ -20,6 +20,9 @@ SONG = "My Song.flp - FL Studio 2025"
         ("a - b.flp - FL Studio 21", "a - b"),
         ("FL Studio 20 - My Song.flp", "My Song"),
         ("FL Studio 2025", ""),
+        ("FL Studio 2025 (Trial)", ""),
+        ("FL Studio 21.2.3", ""),
+        ("FL Studio Producer Edition - Song.flp", "Song"),
         ("untitled.flp - FL Studio 2025", ""),
         ("FL Studio Beat.flp - FL Studio 2025", "FL Studio Beat"),
         ("FL Studio 20 demo - mix.flp - FL Studio 2025", "FL Studio 20 demo - mix"),
@@ -160,7 +163,84 @@ def test_both_files_are_written_or_none(monkeypatch):
     with pytest.raises(ValueError, match="nothing was written"):
         notebook.write(SONG, "three\n[all] four")
     assert notebook.read(SONG) == before
-    assert not list(paths.context_dir().glob("*.tmp"))
+    assert not [p for p in paths.context_dir().iterdir() if p.suffix in (".new", ".old")]
+
+
+def test_a_disk_that_fills_up_costs_no_notebook(monkeypatch):
+    """The second file fails, and by then nothing more can be written either."""
+    before = notebook.write(SONG, "one\n[all] two")
+    real, full = notebook.os.replace, []
+
+    def replace(src, dst):
+        if str(dst).endswith("studio.md"):
+            full.append(1)
+            raise OSError(28, "No space left on device")
+        real(src, dst)
+
+    def write(self, *args, **kw):
+        if full:
+            raise OSError(28, "No space left on device")
+        return write_text(self, *args, **kw)
+
+    write_text = type(paths.context_dir()).write_text
+    monkeypatch.setattr(notebook.os, "replace", replace)
+    monkeypatch.setattr(type(paths.context_dir()), "write_text", write)
+    monkeypatch.setattr(type(paths.context_dir()), "write_bytes", write)
+    with pytest.raises(ValueError, match="nothing was written, .*studio.md cannot"):
+        notebook.write(SONG, "three\n[all] four")
+    assert notebook.read(SONG) == before
+
+
+def test_it_says_which_file_is_changed_when_that_cannot_be_undone(monkeypatch):
+    notebook.write(SONG, "one\n[all] two")
+    real, calls = notebook.os.replace, []
+
+    def replace(src, dst):
+        calls.append(dst)
+        if len(calls) > 1:
+            raise PermissionError("in use")
+        real(src, dst)
+
+    monkeypatch.setattr(notebook.os, "replace", replace)
+    monkeypatch.setattr(notebook.paths, "patiently", lambda fn: fn())
+    with pytest.raises(ValueError, match=r"only project-my-song\S*\.md was written, .*studio\.md"):
+        notebook.write(SONG, "three\n[all] four")
+    assert not [p for p in paths.context_dir().iterdir() if p.suffix in (".new", ".old")]
+
+
+def test_ticking_what_is_done_changes_nothing():
+    notebook.write(SONG, "[ ] master for streaming\n[ ] drums")
+    assert notebook.write(SONG, "[x] master")["finished"] == 1
+    again = notebook.write(SONG, "[x] master")  # another step is open
+    assert "finished" not in again
+    assert again["plan"] == ["[x] master for streaming", "[ ] drums"]
+    notebook.write(SONG, "[x] drums")
+    done = notebook.write(SONG, "[x] master")  # nothing is open
+    assert done["plan"] == ["[x] master for streaming", "[x] drums"] and "finished" not in done
+
+
+def test_a_long_step_written_by_hand_can_be_ticked():
+    notebook.write(SONG, "[ ] short")
+    path = next(paths.context_dir().glob("project-*.md"))
+    long = "mix " * 100
+    path.write_text(f"# My Song\n\n## Plan\n- [ ] {long}\n", encoding="utf-8")
+    assert notebook.write(SONG, f"[x] {long}")["finished"] == 1
+    with pytest.raises(ValueError, match="300 characters"):
+        notebook.write(SONG, f"[ ] another {long}")
+
+
+def test_a_wrapped_line_without_an_indent_stays_with_its_note():
+    notebook.write(SONG, "first")
+    path = next(paths.context_dir().glob("project-*.md"))
+    path.write_text(
+        "# My Song\n\n## Notes\n- vocal is dry\nbecause she asked\n- other\n", encoding="utf-8"
+    )
+    notebook.write(SONG, "[-] other\nnew one")
+    lines = notebook.lines_in(path)
+    at = lines.index("- vocal is dry")
+    assert lines[at + 1] == "because she asked" and lines[at + 2].endswith("new one")
+    notebook.write(SONG, "[-] vocal is dry")
+    assert "because she asked" not in notebook.lines_in(path)
 
 
 def test_a_file_another_program_holds_is_reported(monkeypatch):
@@ -289,7 +369,10 @@ async def test_the_projects_name_comes_from_the_window_or_its_info(wired, monkey
     assert "no name can be seen" in said
     wired.fake.project_title = "From F11"
     assert (await run("fl_transport", {"action": "note"}))["project"] == ""  # not saved yet
-    windows.clear()  # they cannot be read on this system
+    windows.clear()
+    monkeypatch.setattr(notebook.sys, "platform", "win32")  # FL's window is not visible
+    assert (await run("fl_transport", {"action": "note"}))["project"] == ""
+    monkeypatch.setattr(notebook.sys, "platform", "darwin")  # windows cannot be read
     assert (await run("fl_transport", {"action": "note"}))["project"] == "From F11"
     windows.append((1, SONG))
     assert (await run("fl_status", {}))["title"] == SONG
@@ -311,6 +394,7 @@ async def test_a_done_step_is_where_a_rollback_comes_back_to(wired):
     await run("fl_set", {"kind": "mixer", "index": 1, "volume": 0.5})
     await run("fl_transport", {"action": "note", "text": "[x] levels"})
     await run("fl_set", {"kind": "mixer", "index": 1, "volume": 0.2})
+    assert "checkpoint" not in await run("fl_transport", {"action": "note", "text": "[x] levels"})
     await run("fl_transport", {"action": "rollback"})
     assert wired.fake.tracks[1]["vol"] == pytest.approx(0.5)
 

@@ -252,6 +252,31 @@ def test_track_levels_come_from_fls_meters(fl, monkeypatch):
     assert "peaks" not in logged  # eight lines a second would push everything else out
 
 
+def test_a_slow_fl_is_left_alone_for_three_times_as_long(monkeypatch):
+    clock, rests = [100.0], []
+
+    class Clock:
+        monotonic = staticmethod(lambda: clock[0])
+
+        @staticmethod
+        def sleep(seconds):
+            rests[-1] += seconds
+            clock[0] += seconds
+
+    class Bridge:
+        def call(self, req, timeout, *, quiet):
+            rests.append(0.0)
+            clock[0] += took[len(rests) - 1]
+            return {"lr": [[0.0, 0.0]]}
+
+    took = [0.015, 0.8, 2.0, 0.015]
+    monkeypatch.setattr(live, "time", Clock)
+    tracks = live.Tracks(lambda: contextlib.nullcontext(Bridge()), lambda: [0])
+    monkeypatch.setattr(tracks, "_wanted", lambda: len(rests) < 4)
+    assert tracks._hear() is False
+    assert rests[:3] == pytest.approx([live.TRACKS_S - 0.015, 2.4, 6.0])
+
+
 def test_the_masters_sides_are_scaled_to_its_exact_peak():
     # the meter reads this hit 6 dB low, twice as strong on the left
     k = mixing.METER_K
@@ -265,7 +290,7 @@ def test_track_levels_stop_with_a_reason_after_three_failures(monkeypatch):
     asked = []
 
     class Bridge:
-        def call(self, req):
+        def call(self, req, timeout, *, quiet):
             asked.append(req)
             if len(asked) in (1, 3, 4, 5):
                 raise FLError("FL Studio does not answer")
@@ -273,7 +298,9 @@ def test_track_levels_stop_with_a_reason_after_three_failures(monkeypatch):
 
     events = list(live.stream(live.Tracks(lambda: contextlib.nullcontext(Bridge()), lambda: [3])))
     got = [json.loads(e[6:]) for e in events if e.startswith("data: ")]
-    assert got[0] == {"rows": [[3, None, None]]}
+    assert all(
+        g == {"rows": [[3, None, None]]} for g in got[:-1]
+    )  # the bars fall, they do not stay
     assert got[-1] == {"error": "FL Studio does not answer"} and len(asked) == 5
     with pytest.raises(FLError, match="fl-mcp install"):
         live._levels([3], {"p": [0.1]})  # a script that does not know the two sides
