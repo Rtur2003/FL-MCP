@@ -541,7 +541,7 @@ def test_rollback_restores_the_tempo_and_a_long_pattern(fl):
     fl.call({"o": "tr", "a": "tempo", "v": 91.5})
     fl.call({"o": "steps", "c": 0, "clear": 1})
     back = fl.call({"o": "undo", "a": "to"})
-    assert fl.fake.bpm == was and back["restored"] == 3
+    assert fl.fake.bpm == was and back["restored"] == 2  # both steps: FL brings back the tempo
     assert fl.call({"o": "steps", "c": 0, "n": 64})["on"] == [0, 40]
     fl.call({"o": "undo", "a": "forward", "n": 3})
     assert "areas" not in fl.call({"o": "changes", "since": 0})  # none of it looks like a hand edit

@@ -190,14 +190,14 @@ class FakeFL:
             "slots_enabled": True,
         }
 
-    # ---- undo history, as FL keeps it: levels come back, names and colours do not
+    # ---- undo history, as FL keeps it: levels and the tempo come back, names and colours do not
 
     def enable_history(self, cap=100):
         # top is FL's ring index (getUndoHistoryPos): 1..cap-1, one step for every entry added
         self.hist = {"snaps": [self._levels()], "back": 0, "cap": cap, "top": 0}
 
     def _levels(self):
-        return [(t["vol"], t["pan"]) for t in self.tracks]
+        return self.bpm, [(t["vol"], t["pan"]) for t in self.tracks]
 
     def _hist(self):
         if self.hist is None:
@@ -224,7 +224,8 @@ class FakeFL:
         if not 0 <= h["back"] + by <= len(h["snaps"]) - 1:
             return 0
         h["back"] += by
-        for t, (vol, pan) in zip(self.tracks, h["snaps"][self._hist_pos()], strict=True):
+        self.bpm, levels = h["snaps"][self._hist_pos()]
+        for t, (vol, pan) in zip(self.tracks, levels, strict=True):
             t["vol"], t["pan"] = vol, pan
         return 1
 
@@ -361,6 +362,7 @@ class FakeFL:
         self.rec_events.append((eventId, value, flags))
         if eventId == midi.REC_Tempo:
             self.bpm = value / 1000
+            self._hist_push()  # FL logs a tempo change by itself
             return 0
         slot_ref = self._rec_plug_slot(eventId)
         if slot_ref is not None:

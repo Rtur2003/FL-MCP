@@ -98,7 +98,7 @@ Same machine and build as section 6.
 - **The script's own write comes back too, a moment later.** A level, name or step write was reported 31 to 47 ms after it. A browser step was reported 659 and 723 ms later, and during a plugin load through the browser (6 to 7.5 s) the last report came 1088 ms after the last request. Nothing in the report says who made the change, so the only test is time.
 - **A project that has just opened reports names and channels** although nobody touched them.
 - **A hand edit is two reports.** One mouse-wheel step on fader 7 gave `OnDirtyMixerTrack(7)` and a mixer refresh, 0.8 to 0.792.
-- **There is no callback for the tempo.** The script compares it on each request.
+- **There is no callback for the tempo.** The script compares it on each request. FL logs a tempo change in its undo history by itself, whether it comes from `mixer.setCurrentTempo` or from a `REC_Tempo` event, so a rollback brings it back.
 - **`plugins.getName(..., FPN_Preset, GPN_GetCurrentPreset)` is one tick late.** Inside the call that stepped the preset it still returns the old name; the next request, 18 ms later, gets the new one. Several steps in one call work (five took 167 ms).
 - **A plugin that was just loaded names no preset.** Its first `nextPreset` lands on the first preset and its first `prevPreset` on the last; both wrap from then on.
 - **No stock Fruity Limiter preset sets the sidechain input.** The 13 presets are 265 bytes each. With all 18 parameters equal, "Ducking music behind voice" and "Default" gave the same peak on the track (-25.0 dBFS) with a kick routed to it at level 0.
