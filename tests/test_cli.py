@@ -1,6 +1,7 @@
 import json
 import os
 import sys
+from pathlib import Path
 
 import pytest
 from mcp import Client, StdioServerParameters
@@ -390,3 +391,59 @@ def test_the_process_snapshot_decides_before_tasklist(monkeypatch):
         monkeypatch.undo()
         names = install._process_names_win()
         assert names and "python.exe" in names
+
+
+class LoopMidiRegistry:
+    HKEY_CURRENT_USER = KEY_SET_VALUE = REG_DWORD = REG_SZ = 0
+
+    def __init__(self, *ports):
+        self.ports, self.written = list(ports), []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return False
+
+    def OpenKey(self, *_):
+        return self
+
+    CreateKeyEx = OpenKey
+
+    def EnumValue(self, _key, n):
+        if n >= len(self.ports):
+            raise OSError("no more data")
+        return self.ports[n], 1, 4
+
+    def SetValueEx(self, _key, name, *_):
+        self.written.append(name)
+
+
+@pytest.mark.parametrize("ports, closed", [(["FL MCP"], True), (["FL MCP", "Live Set"], False)])
+def test_setup_closes_loopmidi_only_when_nothing_else_uses_it(monkeypatch, ports, closed):
+    from fl_mcp import install
+
+    ran = []
+    monkeypatch.setattr(install.sys, "platform", "win32")
+    monkeypatch.setattr(install, "_winreg", lambda: LoopMidiRegistry(*ports))
+    monkeypatch.setattr(install, "find_loopmidi", lambda: Path("loopMIDI.exe"))
+    monkeypatch.setattr(install, "is_loopmidi_running", lambda: True)
+    monkeypatch.setattr(install, "_mido_port_present", lambda _port: (bool(ran), [], []))
+    monkeypatch.setattr(install.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(install.subprocess, "run", lambda argv, **_: ran.append(argv[0]))
+    monkeypatch.setattr(install.subprocess, "Popen", lambda argv, **_: ran.append(argv[0]))
+    res = install.ensure_loopmidi()
+    assert ran == (["taskkill", "loopMIDI.exe"] if closed else [])
+    assert res["ok"] is closed and res["restarted"] is closed
+    assert ("other ports (Live Set): add the port 'FL MCP'" in res["error"]) is not closed
+
+
+def test_install_only_copies(monkeypatch, tmp_path):
+    from fl_mcp import install
+
+    registry = LoopMidiRegistry()
+    monkeypatch.setattr(install.sys, "platform", "win32")
+    monkeypatch.setattr(install, "_winreg", lambda: registry)
+    (tmp_path / "Settings").mkdir()
+    assert all(p.is_file() for p in install.install(tmp_path, tmp_path / "notes"))
+    assert not registry.written

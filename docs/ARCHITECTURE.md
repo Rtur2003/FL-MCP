@@ -129,6 +129,10 @@ With `cut`, `plan_cuts()` turns each track's worst collision into one move on th
 
 `depth()` measures the result. It reads the source's peak, the target's peak and the song position in one request about twenty-five times a second while the bars play, mutes the source with a plain API call, jumps back to where it started and reads again. A muted track keys nothing, so the second pass is the target without the duck. Readings of the two passes are paired by song position; the dip is the median difference where the source was within 6 dB of its loudest reading.
 
+## The Studio's web server
+
+The Studio window, its JSON interface and the HTTP MCP endpoint are one server on `127.0.0.1` (`service_daemon.py`; `dashboard.py` holds a smaller one on the standard library). A browser lets the page of any website send requests there too, so `localonly.py` looks at each request first: the `Host` must be this computer (another name means a domain was pointed at 127.0.0.1), and an `Origin` must be the server's own. An MCP client that runs as a local web page, such as the MCP Inspector, may use `/mcp` and `/sse` only. Programs send no `Origin` and are answered. A server started with `--host 0.0.0.0` answers to any IP address, to this computer's name and to the names in `FL_MCP_ALLOWED_HOSTS`; it has no password, so do that only on a network you trust.
+
 ## Self-test and setup
 
 `fl-mcp selftest` runs `selftest.py` against the FL that is running: link and script version, status, every list, a small write and put-back of one mixer volume and the tempo, a rollback, the change feed (the writes of the checks before it must not come back as edits made by hand), the mixer's fader and EQ curves on an unused insert, the scale of the track meter while something plays, a plugin parameter solved to its own displayed text and restored, presets, windows, the browser, draft mode, the playbooks, a third of a second recorded from the output device, and what the audio, render and desktop layers have. The result is a JSON report. `fl-mcp setup` installs the scripts, checks the MIDI port and prints the client text from `clients.py`.

@@ -5,11 +5,17 @@ All notable changes to FL-MCP are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+- **The Studio's web server answered requests that came from any web page.** While the Studio or the background service ran, a page open in the browser could send it commands: turn on desktop control, write client configs and rule files, start FL Studio, stop the service. With a domain pointed at 127.0.0.1 it could read the Studio's state and traffic log as well. The server now refuses a request whose `Origin` or `Host` is not its own, and no other site can show the Studio in a frame. Programs on the computer, and MCP clients that run as a local web page, work as before. A service opened to the network with `--host` answers to IP addresses and to this computer's name; other names go in `FL_MCP_ALLOWED_HOSTS`. Everyone who uses the Studio window or `fl-mcp service` should update.
+
 ### Added
 - **`fl-mcp selftest` compares FL's mixer with the curves the server writes by** (`mixer laws`): the fader's dB and the mixer EQ's dB and Hz at 18 positions, on an insert nothing uses, which gets its values back in the same request. The server sets levels and EQ on the master, and in projects it writes without FL, by curves measured on FL Studio 25.2.5; an FL with other curves is now named, with the difference.
 - **`fl-mcp selftest` checks the scale of FL's track meter** (`meter scale`): while the project plays, or with `--deep`, which plays it for 4 to 12 seconds 12 dB lower and puts the master and the song position back, meter values are compared with FL's linear peak. It does not play while FL is set to record, and a difference has to show in two takes before it counts as a failure.
 
 ### Fixed
+- **`fl-mcp service stop` could end another program.** After a crash or a restart of the computer the service's process number can belong to something else; the service is now recognised by when it was started.
+- **A second `fl-mcp config --write` replaced the backup of the user's own file.** The first copy stays as `.bak`, later ones are `.bak2`, `.bak3`. A config with comments in it is left as it is, and the message shows the entry to add.
+- **`fl-mcp install` changed loopMIDI's settings and started it with Windows**, though it says that it only copies two scripts. It only copies now; `fl-mcp onboard` still sets the port up, and no longer closes a loopMIDI that has other ports open.
 - **`fl_set stereo` ran the wrong way.** FL's own scale for a mixer track's stereo separation has mono at 1 and the side signal doubled at -1, and the tool passed the number on as it was: `stereo=-1` on a bass, which makes it mono in a score, widened it. Now 1 is wide and -1 mono in both. `fl_call` still speaks FL's scale.
 - **The tests wrote into the user's `~/.fl-mcp` and could reach an open FL Studio.** On Windows most of them replaced the traffic log and some the Studio's snapshot, and several opened the real MIDI port. Every test now gets its own home folder and no MIDI ports.
 

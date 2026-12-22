@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from fl_mcp import __version__, desk, draft, guides, mixing, paths, produce, telemetry
+from fl_mcp import __version__, desk, draft, guides, localonly, mixing, paths, produce, telemetry
 from fl_mcp.bridge import DEFAULT_PORT, Bridge, FLError, match_port
 from fl_mcp.install import targets
 
@@ -743,13 +743,24 @@ def make_handler(bridge_factory: Any = Bridge) -> type[BaseHTTPRequestHandler]:
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", cache)
+            for name, value in localonly.PAGE_HEADERS.items():
+                self.send_header(name, value)
             self.end_headers()
             self.wfile.write(body)
+
+        def _refused(self) -> bool:
+            bound = str(self.server.server_address[0])
+            refused = localonly.refusal(urlparse(self.path).path, self.headers, bound)
+            if refused is not None:
+                self._send_json({"error": refused[1]}, refused[0])
+            return refused is not None
 
         def do_GET(self) -> None:
             from fl_mcp import clients, service_daemon
             from fl_mcp.assets import load_asset
 
+            if self._refused():
+                return
             parsed = urlparse(self.path)
             if parsed.path == "/":
                 self._send_bytes(
@@ -820,6 +831,8 @@ def make_handler(bridge_factory: Any = Bridge) -> type[BaseHTTPRequestHandler]:
                 return {}
 
         def do_POST(self) -> None:
+            if self._refused():
+                return
             parsed = urlparse(self.path)
             if parsed.path == "/api/poll":
                 self._send_json(poll_fl_once(bridge_factory))

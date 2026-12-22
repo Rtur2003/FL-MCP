@@ -47,7 +47,7 @@ def test_cross_platform_icons_and_manifest_assets():
     assert icns[0][:4] == b"icns"
 
     app = service_daemon.create_asgi_app(poll=False)
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1:8765") as client:
         mf = client.get("/manifest.webmanifest")
         assert mf.status_code == 200
         assert "application/manifest+json" in mf.headers["content-type"]
@@ -261,7 +261,7 @@ def test_interactive_studio_action_endpoint(fl, monkeypatch, tmp_path):
     monkeypatch.setenv("FL_MCP_FL_USER_DIR", str(tmp_path / "fl_user"))
     monkeypatch.setattr(server, "bridge", fl.bridge)
     app = service_daemon.create_asgi_app(poll=False)
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1:8765") as client:
         r_desk = client.post(
             "/api/action", json={"action": "desktop_mode", "mode": "stealth"}
         ).json()
@@ -337,7 +337,7 @@ def test_install_all_and_install_client_action(monkeypatch, tmp_path):
     assert by_id["vscode"]["ok"] is True and by_id["vscode"]["skipped"] is True
 
     app = service_daemon.create_asgi_app(poll=False)
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1:8765") as client:
         r_single = client.post(
             "/api/action",
             json={

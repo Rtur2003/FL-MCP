@@ -305,7 +305,7 @@ def test_render_early_exit_code0_and_stems_and_cleanup(tmp_path):
 
 def test_service_daemon_exposes_api_vault():
     asgi = service_daemon.create_asgi_app(poll=False)
-    with TestClient(asgi) as tc:
+    with TestClient(asgi, base_url="http://127.0.0.1:8765") as tc:
         r = tc.get("/api/vault")
         assert r.status_code == 200
         assert "summary" in r.json()
