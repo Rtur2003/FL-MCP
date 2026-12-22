@@ -71,26 +71,37 @@ def _load() -> dict[str, Any]:
     try:
         # a file that cannot be read is not an empty queue: the next save would drop every edit
         raw = json.loads(patiently(lambda: path.read_text(encoding="utf-8")))
-    except ValueError:
-        raw = {}
-    queue = raw.get("queue") if isinstance(raw, dict) else None
-    state = {
-        "on": bool(isinstance(raw, dict) and raw.get("on")),
-        "queue": [e for e in queue if isinstance(e, dict)] if isinstance(queue, list) else [],
-        "serial": int(raw.get("serial") or 0) if isinstance(raw, dict) else 0,
-        "applying": raw.get("applying") if isinstance(raw, dict) else None,
-    }
+        state = {
+            "on": bool(raw.get("on")),
+            "queue": [e for e in raw.get("queue") or [] if isinstance(e, dict)],
+            "serial": int(raw.get("serial") or 0),
+            "applying": raw.get("applying"),
+        }
+    except (ValueError, TypeError, AttributeError):  # the disk or another program did this
+        # on: an edit must not reach FL as if draft mode had been off
+        state = {"on": True, "queue": [], "serial": 0, "applying": None, "damaged": True}
     _CACHE = (stamp, state)
     return state
 
 
-def _save(state: dict[str, Any]) -> None:
+def _damage() -> str:
+    path = _path()
+    return (
+        f"the file with the staged edits is damaged ({path}): no edit is made until "
+        "fl_transport action=discard, or action=draft with value 1 or 0, starts a new one. "
+        f"The damaged file is kept as {path.with_suffix('.bad').name}"
+    )
+
+
+def _save(state: dict[str, Any], wait: float = 1.0) -> None:
     global _CACHE
     path = _path()
+    if state.pop("damaged", False):
+        patiently(lambda: os.replace(path, path.with_suffix(".bad")))
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(f".{os.getpid()}.tmp")
     tmp.write_text(json.dumps(state, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
-    patiently(lambda: os.replace(tmp, path))
+    patiently(lambda: os.replace(tmp, path), wait)
     _CACHE = None
 
 
@@ -114,6 +125,8 @@ def add(tool: str, args: dict[str, Any], why: str) -> dict[str, Any]:
     """Queue one tool call; returns the entry with its number."""
     with _locked():
         state = dict(_load())
+        if state.get("damaged"):
+            raise ValueError(_damage())
         queue = list(state["queue"])
         if len(queue) >= MAX_PENDING:
             raise ValueError(
@@ -135,6 +148,10 @@ def drop(numbers: list[int] | None = None) -> int:
         queue = list(state["queue"])
         keep = [] if numbers is None else [e for e in queue if e.get("n") not in set(numbers)]
         state["queue"] = keep
+        if state.get("damaged"):
+            if numbers is not None:
+                raise ValueError(_damage())
+            state["on"] = False
         if numbers is None:
             state["applying"] = None  # discarding everything also frees a claim left by a crash
         _save(state)
@@ -165,7 +182,7 @@ def release(done: list[int]) -> None:
         gone = set(done)
         state["queue"] = [e for e in state["queue"] if e.get("n") not in gone]
         state["applying"] = None
-        _save(state)
+        _save(state, wait=120)
 
 
 def describe(entry: dict[str, Any]) -> str:
@@ -184,4 +201,5 @@ def brief() -> dict[str, Any]:
     return {
         "draft": bool(state["on"]),
         "pending": [{"n": e.get("n"), "call": describe(e)} for e in state["queue"]],
+        **({"damaged": _damage()} if state.get("damaged") else {}),
     }

@@ -103,6 +103,21 @@ def test_a_server_opened_to_the_network_answers_addresses_but_not_domains(monkey
     assert status("192.168.1.5:8765", bound="127.0.0.1") == 421
 
 
+def test_a_proxy_that_rewrites_the_host_and_a_server_bound_to_a_name(monkeypatch):
+    refusal = localonly.refusal
+    proxied = [
+        {"host": "127.0.0.1:8765", "origin": "https://fl.lan"},
+        {"host": "fl.lan", "origin": "https://fl.lan:8443"},
+    ]
+    assert all(refusal("/api/action", h, "127.0.0.1") for h in proxied)
+    monkeypatch.setenv("FL_MCP_ALLOWED_HOSTS", "fl.lan")
+    assert not any(refusal("/api/action", h, "127.0.0.1") for h in proxied)
+    assert refusal("/api/action", {**proxied[0], "origin": "https://a.b"}, "127.0.0.1")[0] == 403
+    assert refusal("/", {"host": "mypc.example:8765"}, "MyPC.example") is None
+    assert refusal("/", {"host": "other.example:8765"}, "mypc.example")[0] == 421
+    assert refusal("/", {}, "")[0] == 421
+
+
 def test_mcp_is_guarded_by_the_same_rule(studio, monkeypatch):
     hello = {
         "jsonrpc": "2.0",

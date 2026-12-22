@@ -2115,13 +2115,13 @@
       }
 
       const queue = ses.pending || [];
-      const dSig = JSON.stringify([ses.draft, queue]);
+      const dSig = JSON.stringify([ses.draft, queue, ses.damaged]);
       if (dSig !== sessionSig.draft) {
         sessionSig.draft = dSig;
         const on = Boolean(ses.draft);
         $("draftToggleBtn").textContent = `Draft mode: ${on ? "On" : "Off"}`;
         $("draftToggleBtn").setAttribute("aria-pressed", on ? "true" : "false");
-        $("draftHint").textContent = on
+        $("draftHint").textContent = ses.damaged ? `Nothing gets through: ${ses.damaged}.` : on
           ? "Draft mode is on. Edits from AI clients wait here until you apply them; reading and playback still work."
           : "Draft mode is off: edits reach FL Studio at once. Turn it on to hold them here until you apply them.";
         $("draftList").hidden = !queue.length;
@@ -2131,7 +2131,7 @@
         </li>`).join("");
         $("draftApplyBtn").textContent = queue.length ? `Apply ${queue.length} staged edit${queue.length === 1 ? "" : "s"}` : "Apply staged edits";
         $("draftApplyBtn").disabled = !queue.length;
-        $("draftDiscardBtn").disabled = !queue.length;
+        $("draftDiscardBtn").disabled = !queue.length && !ses.damaged;
       }
 
       const edits = (studio.hand_edits || []).slice().reverse();
