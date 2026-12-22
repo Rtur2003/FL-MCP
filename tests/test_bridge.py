@@ -244,6 +244,15 @@ def test_incoming_messages_are_filtered_and_decoded(mido):
     assert bridge._frames.get_nowait() == (4, b'{"ok":1}') and bridge._frames.empty()
 
 
+def test_answers_to_other_processes_do_not_pile_up(mido):
+    bridge = Bridge(port="FL MCP")
+    for k in range(100):
+        for cc, value in b.encode(k % 127 + 1, b'{"ok":1}'):
+            bridge._on_cc(cc, value)
+    kept = [bridge._frames.get_nowait()[0] for _ in range(bridge._frames.qsize())]
+    assert kept == list(range(100 - b.FRAMES_KEPT + 1, 101))
+
+
 def test_close_never_raises(mido):
     bridge = Bridge(port="FL MCP")
     bridge._open()

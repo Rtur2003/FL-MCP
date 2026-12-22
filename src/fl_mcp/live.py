@@ -32,6 +32,7 @@ _BINS_PER_LU = 10
 _LOOK_S = 2.0  # how often a feed looks whether the device or the tracks are others now
 TRACKS_S = 0.12  # FL's meters are read this often, or less where a request takes long
 TRACKS_MAX = 24  # the strips the Studio draws
+_ANSWER_S = 0.5  # a level that takes longer is not worth holding the port for
 
 
 @lru_cache(maxsize=2)
@@ -194,6 +195,15 @@ class Shared:
             self._thread = None  # under the lock: a read after this starts another thread
             return False
 
+    def _rest(self, seconds: float) -> bool:
+        """Wait; False as soon as nobody reads any more, and then the thread has to end."""
+        end = time.monotonic() + seconds
+        while (left := end - time.monotonic()) > 0:
+            if not self._wanted():
+                return False
+            time.sleep(min(left, 0.25))
+        return True
+
     def _run(self) -> None:
         try:
             while self._hear():
@@ -272,16 +282,18 @@ class Tracks(Shared):
                 if began - looked > _LOOK_S:
                     tracks, looked = self._shown(), began
                 try:
-                    got = bridge.call({"o": "peaks", "t": tracks, "lr": 1})
+                    got = bridge.call({"o": "peaks", "t": tracks, "lr": 1}, _ANSWER_S, quiet=True)
                     failed = 0
                     self._put({"rows": _levels(tracks, got)})
                 except FLError:
                     failed += 1
                     if failed == 3:
                         raise
+                    self._put({"rows": [[t, None, None] for t in tracks]})
                 took = time.monotonic() - began
                 # what the assistant asks for goes through the same port: leave it most of the time
-                time.sleep(min(1.0, max(TRACKS_S - took, 3 * took)))
+                if not self._rest(max(TRACKS_S - took, 3 * took)):
+                    break
         return False
 
 

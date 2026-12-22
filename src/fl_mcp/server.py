@@ -252,7 +252,7 @@ async def _notebook(text: str) -> dict[str, Any]:
         return await _thread(notebook.read, title)
     _require_writable("write notes", stage=False)
     res = await _thread(notebook.write, title, text)
-    if notebook.finishes(text) and not draft.on():
+    if res.get("finished") and not draft.on():
         # a step is done: from here on a rollback comes back to this point
         try:
             res["checkpoint"] = (await _fl({"o": "undo", "a": "mark"})).get("mark")

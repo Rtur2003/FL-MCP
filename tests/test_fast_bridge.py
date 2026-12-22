@@ -545,3 +545,20 @@ def test_rollback_restores_the_tempo_and_a_long_pattern(fl):
     assert fl.call({"o": "steps", "c": 0, "n": 64})["on"] == [0, 40]
     fl.call({"o": "undo", "a": "forward", "n": 3})
     assert "areas" not in fl.call({"o": "changes", "since": 0})  # none of it looks like a hand edit
+
+
+def test_a_quiet_request_is_not_logged_as_a_file_either(boxed, monkeypatch):
+    """The live meters ask eight times a second. Past 96 bytes the request travels as a file."""
+    from fl_mcp import telemetry
+
+    boxed.call({"o": "status"})
+    logged = []
+    monkeypatch.setattr(telemetry, "record_midi", lambda **kw: logged.append(kw["op"]))
+    req = {"o": "peaks", "t": [0, *range(100, 116)], "lr": 1}
+    boxed.call(req, quiet=True)
+    assert boxed.bridge.box and logged == []
+    boxed.call(req)
+    assert logged == ["box"]
+    with pytest.raises(FLError):
+        boxed.call({"o": "no such thing"}, quiet=True)
+    assert len(logged) == 2

@@ -323,9 +323,10 @@ class _BackgroundPoller:
             cfg = self.config()
             if cfg["enabled"] and self._port_present():
                 bridge_lock = getattr(self._bridge, "_lock", None)
-                if bridge_lock is not None and bridge_lock.locked():
-                    pass
-                else:
+                # an answer to the live meters is worth waiting for, a long job is not
+                if bridge_lock is None or bridge_lock.acquire(timeout=1.0):
+                    if bridge_lock is not None:
+                        bridge_lock.release()
                     res = dashboard.poll_fl_once(bridge=self._bridge)
                     with self._lock:
                         self.last_poll_ts = time.time()
