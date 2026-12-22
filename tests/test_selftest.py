@@ -186,6 +186,17 @@ def test_late_reads_leave_the_master_on_the_fader_step_it_was_on(fl, home, monke
     assert fl.fake.tracks[0]["vol"] == 0.7124375
 
 
+def test_the_track_and_the_plugin_get_back_the_values_fl_held(fl, home, monkeypatch):
+    """Lists show four places; written back, they left a fader and a knob a step off."""
+    monkeypatch.setattr(selftest.time, "sleep", lambda _: None)
+    fl.fake.tracks[1]["vol"] = 0.7124375
+    knobs = fl.fake.params[("c", 2, -1)] = [["Level", 0.7124375, "db"], ["Attack", 0.2, "ms"]]
+    checks = by_name(selftest.run(fl.call))
+    assert checks["mixer write"]["status"] == checks["plugin real units"]["status"] == "ok", checks
+    assert fl.fake.tracks[1]["vol"] == 0.7124375
+    assert [x for _, x, _ in knobs] == [0.7124375, 0.2]
+
+
 def test_late_reads_move_the_masters_eq_where_a_rollback_is_exact(fl, home, monkeypatch):
     """The master's EQ reads back late too. Without FL's undo history the band is left alone
     (the test above); with it the band is moved, read and rolled back."""
