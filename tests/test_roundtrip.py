@@ -2,13 +2,14 @@
 
 import json
 import os
+import struct
 from pathlib import Path
 from types import SimpleNamespace
 
 import midi
 import pytest
 
-from fl_mcp import clips, draft, locks, roundtrip, server
+from fl_mcp import clips, draft, flp, locks, roundtrip, server
 from fl_mcp.bridge import FLError
 from fl_mcp.flp import Flp
 from tests.fakefl import FakeFL, LoopbackBridge, load_script
@@ -23,13 +24,26 @@ class OpenFL(FakeFL):
 
     def __init__(self, path):
         super().__init__()
-        self.path, self.memory = path, path.read_bytes()
+        self.counted = 0
+        self.path, self.memory = path, self.recount(path.read_bytes())
         self.title = f"{path.name} - FL Studio 2025"
         self.on_save = self.write
         self.on_load = lambda raw: raw
         self.answers = self.loads_files = True
         self.log = []
         self.script = None
+
+    def recount(self, raw):
+        """FL numbers the clips anew when it loads them, from 1 after a start and on from there."""
+        p = Flp.parse(raw)
+        for ev in p.events:
+            if ev.id == flp.PLAYLIST and ev.data:
+                size, data = p._record_size(ev.data), bytearray(ev.data)
+                for at in range(0, len(data), size):
+                    self.counted += 1
+                    struct.pack_into("<I", data, at + clips.CLIP_NUMBER_AT, self.counted)
+                ev.data, ev.raw = bytes(data), None
+        return p.dumps()
 
     def write(self):
         self.path.write_bytes(self.memory)
@@ -46,7 +60,7 @@ class OpenFL(FakeFL):
 
     def load(self, path):
         self.log.append("load")
-        self.path, self.memory = path, self.on_load(path.read_bytes())
+        self.path, self.memory = path, self.recount(self.on_load(path.read_bytes()))
         self.title = f"{path.name} - FL Studio 2025"
         self.script.OnProjectLoad(0)
         self.script.OnProjectLoad(self.script._PL_OK)
@@ -105,6 +119,24 @@ def song(monkeypatch, tmp_path):
     return out
 
 
+def content(where):
+    """A project without the numbers of its clips, which change with every load."""
+    p = Flp.parse(where if isinstance(where, bytes) else where.read_bytes())
+    for ev in p.events:
+        if ev.id == flp.PLAYLIST and ev.data:
+            size, data = p._record_size(ev.data), bytearray(ev.data)
+            for at in range(clips.CLIP_NUMBER_AT, len(data), size):
+                data[at : at + 4] = bytes(4)
+            ev.data, ev.raw = bytes(data), None
+    return p.dumps()
+
+
+def listed(song):
+    """number -> (kind, start) as the tool shows it."""
+    rows = roundtrip.show(song.call, str(song.path), studio=song.studio)["clips"]["rows"]
+    return {r[0]: (r[4], r[2]) for r in rows}
+
+
 MOVE = {"op": "move", "clip": 1, "at": 40}
 POINT = {"op": "points", "channel": "Ramp", "set": [[8, -6]]}
 
@@ -124,7 +156,7 @@ def test_the_project_is_saved_backed_up_edited_loaded_and_checked(song):
     }  # fmt: skip
     now = Flp.parse(song.path.read_bytes())
     assert song.fake.memory == song.path.read_bytes()
-    assert now.tempo == 133 and row(now, 1)["start"] == 40
+    assert now.tempo == 133 and listed(song)[1] == ("pattern", 40)
     assert clips.automation_clips(now)[0]["points"][1][1] == -6
     (kept,) = song.backups()
     assert str(kept) == out["backup"] and kept.read_bytes() == unsaved
@@ -133,7 +165,7 @@ def test_the_project_is_saved_backed_up_edited_loaded_and_checked(song):
 
 def test_a_change_made_in_fl_during_the_edit_is_kept(song, monkeypatch):
     """FL would drop it with the load, or save it over the edited file."""
-    before, put = song.path.read_bytes(), roundtrip._put
+    before, put = content(song.path), roundtrip._put
 
     def meanwhile(*args):
         put(*args)
@@ -143,7 +175,7 @@ def test_a_change_made_in_fl_during_the_edit_is_kept(song, monkeypatch):
     with pytest.raises(ValueError, match="something was changed in FL .* as FL saved it") as said:
         song.edit(MOVE)
     assert song.fake.log == ["save"]  # the edited file never reached FL
-    assert song.path.read_bytes() == before and song.left() == ["Night drive.flp"]
+    assert content(song.path) == before and song.left() == ["Night drive.flp"]
     assert str(song.backups()[0]) in str(said.value)
     monkeypatch.setattr(roundtrip, "_put", put)
     assert song.edit(MOVE)["loaded"] is True
@@ -156,15 +188,77 @@ def test_an_fl_that_always_reports_a_change_can_still_be_edited(song):
 
 
 def test_the_undo_it_names_brings_the_project_back(song):
-    before = song.path.read_bytes()
+    before = content(song.path)
     out = song.edit(MOVE)
-    edited = song.path.read_bytes()
+    edited = content(song.path)
     plan = out["undo"].split("plan=")[1]
     back = song.edit(plan=plan)
-    assert song.path.read_bytes() == before == song.fake.memory
+    assert content(song.path) == before == content(song.fake.memory)
     assert back["loaded"] and back["verified"] and back["done"] == ["restored the backup"]
     song.edit(plan="restore")  # and the restore can be taken back as well
-    assert song.path.read_bytes() == edited == song.fake.memory
+    assert content(song.path) == edited == content(song.fake.memory)
+
+
+def test_a_clip_keeps_the_number_the_client_knows(song):
+    first = listed(song)
+    assert first == {
+        1: ("pattern", 0),
+        2: ("automation", 0),
+        3: ("pattern", 8),
+        6: ("audio", 4),
+        7: ("audio", 20),
+    }
+    out = song.edit({"op": "copy", "clip": 6, "at": 60}, {"op": "move", "clip": 8, "at": 64})
+    assert out["loaded"] and "clip 8" in out["done"][1]
+    assert min(c["number"] for c in clips.clips(Flp.open(song.path))) > 5  # FL counted anew
+    song.edit({"op": "move", "clip": 8, "at": 70}, {"op": "remove", "clip": 6})
+    assert listed(song) == {**{n: first[n] for n in (1, 2, 3, 7)}, 8: ("audio", 70)}
+
+
+def test_a_plan_from_before_fl_was_started_finds_its_clips(song):
+    """FL starts from 1: clip 3 of the file is clip 1 of FL, and clip 1 is clip 2."""
+    out = song.edit({"op": "remove", "clip": 3})  # nothing was listed: the file has the numbers
+    assert out["loaded"] and listed(song) == {
+        1: ("pattern", 0), 2: ("automation", 0), 6: ("audio", 4), 7: ("audio", 20),
+    }  # fmt: skip
+
+
+def by_hand(song, *ops):
+    p = Flp.parse(song.fake.memory)
+    clips.edit(p, list(ops))
+    song.fake.memory = p.dumps()
+
+
+def test_a_clip_made_by_hand_is_not_taken_for_the_next_one(song):
+    listed(song)
+    by_hand(song, {"op": "copy", "clip": 1, "at": 80, "track": 9})
+    ops = [{"op": "copy", "clip": 6, "at": 60}, {"op": "move", "clip": 8, "at": 64}]
+    with pytest.raises(ValueError, match="clip 8 may not be the one that is meant: list"):
+        song.edit(*ops)
+    assert song.fake.log == ["save"] and song.backups() == []
+    now = listed(song)
+    assert now[8] == ("pattern", 80)
+    assert song.edit(ops[0], {"op": "move", "clip": 9, "at": 64})["loaded"]
+    assert listed(song) == {**now, 9: ("audio", 64)}
+
+
+def test_a_clip_changed_by_hand_has_to_be_listed_again(song):
+    listed(song)
+    by_hand(song, {"op": "move", "clip": 4, "at": 90})  # what the listing calls 6
+    with pytest.raises(ValueError, match="no playlist clip has the number 6: list"):
+        song.edit({"op": "remove", "clip": 6})
+    assert ("audio", 90) in listed(song).values()
+
+
+def test_a_new_clip_under_an_old_number_is_not_touched(song):
+    """After a start FL gives the number of a clip that was removed to the next one made."""
+    song.fake.write()  # with the numbers 1 to 5
+    assert sorted(listed(song)) == [1, 2, 3, 4, 5]
+    by_hand(song, {"op": "remove", "clip": 5}, {"op": "copy", "clip": 1, "at": 80, "track": 9})
+    assert max(c["number"] for c in clips.clips(Flp.parse(song.fake.memory))) == 5
+    with pytest.raises(ValueError, match="no playlist clip has the number 5: list"):
+        song.edit({"op": "move", "clip": 5, "at": 64})
+    assert ("pattern", 80) in listed(song).values()
 
 
 def test_playback_stops_first(song):
@@ -212,10 +306,10 @@ def test_an_edit_that_changes_nothing_writes_nothing(song):
 
 
 def refused(song, why, *ops, **kw):
-    before = song.path.read_bytes()
+    before = content(song.path)
     with pytest.raises(ValueError, match=why) as caught:
         song.edit(*(ops or (MOVE,)), **kw)
-    assert song.path.read_bytes() == before and song.left() == ["Night drive.flp"]
+    assert content(song.path) == before and song.left() == ["Night drive.flp"]
     return str(caught.value)
 
 
@@ -374,7 +468,7 @@ def test_a_load_of_some_other_project_is_not_ours(song):
 
 
 def test_an_edit_fl_does_not_keep_is_taken_back(song):
-    before = song.path.read_bytes()
+    before = content(song.path)
     lost = []
 
     def load(raw):  # FL drops the moved clip on the first load
@@ -388,7 +482,7 @@ def test_an_edit_fl_does_not_keep_is_taken_back(song):
     song.fake.on_load = load
     with pytest.raises(ValueError, match=r"did not keep the edit .*: clips\).*loaded again"):
         song.edit(MOVE)
-    assert song.path.read_bytes() == before == song.fake.memory
+    assert content(song.path) == before == content(song.fake.memory)
     assert song.fake.log == ["save", "start", "load", "save", "start", "load"]
 
 

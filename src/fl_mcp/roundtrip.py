@@ -109,6 +109,7 @@ def start_fl(project: Path, program: str) -> Any:
 
 STUDIO = Studio(fl_windows, start_fl)
 _BUSY = threading.Lock()
+_LISTED: dict[str, clips.Listing] = {}  # project -> its clips under the numbers the client knows
 
 
 @contextlib.contextmanager
@@ -328,7 +329,8 @@ def show(
     """The clips and automation of a project as its file has them. Changes nothing."""
     windows = (studio or STUDIO).windows()
     project = _locate(template, [w[0] for w in windows])
-    _, parsed = clips.load(project)
+    parsed = _numbered(project, clips.load(project)[1])
+    _LISTED[os.path.normcase(project)] = clips.listing(parsed)
     names = {("channel", c.iid): c.name for c in parsed.channels()}
     names |= {("pattern", i): p["name"] for i, p in parsed.patterns().items()}
     rows = [
@@ -369,6 +371,14 @@ def show(
             if _changed(call):
                 out["unsaved"] = "FL has changes that are not in the file yet; an edit saves first"
     return out
+
+
+def _numbered(project: Path, parsed: flp.Flp, ops: list[Any] | None = None) -> flp.Flp:
+    """`parsed` with the clip numbers that were given out for this project before, if any were."""
+    known = _LISTED.get(os.path.normcase(project))
+    if known is not None:
+        clips.keep_numbers(parsed, known, ops)
+    return parsed
 
 
 def _words(row: dict[str, Any]) -> str:
@@ -419,12 +429,14 @@ def _edit(call: Call, template: str | None, plan: str, studio: Studio) -> dict[s
     ops = [] if restore else _plan(plan)
     windows = studio.windows()
     project = _locate(template, [w[0] for w in windows])
-    live, settled = bool(windows), False
+    live, settled, key = bool(windows), False, os.path.normcase(project)
     wanted = _backup_named(project, name.strip()) if restore else b""  # before FL is asked to save
     if live:
         _open_here(call, project, windows)
         if not restore:
-            clips.edit(clips.load(project)[1], ops)  # a plan that cannot work stops here
+            before = _numbered(project, clips.load(project)[1], ops)
+            _LISTED.setdefault(key, clips.listing(before))
+            clips.edit(before, ops)  # a plan that cannot work stops here
         call({"o": "tr", "a": "stop"})
         raw = _save(call, project, studio)
         settled = not _changed(call)
@@ -434,17 +446,23 @@ def _edit(call: Call, template: str | None, plan: str, studio: Studio) -> dict[s
     report: dict[str, Any]
     if restore:
         new, report = wanted, {"done": ["restored the backup"]}
+        parsed = _numbered(project, flp.Flp.parse(new))
+        same = new == raw
     else:
+        as_listed = _numbered(project, parsed, ops).dumps()
         report = clips.edit(parsed, ops)
         new = parsed.dumps()
-        report["checked"] = clips.untouched(raw, new)
+        same = new == as_listed
+        clips.untouched(raw, new)
+        report["checked"] = clips.untouched(as_listed, new)
         if clips.state(flp.Flp.parse(new)) != clips.state(parsed):
             raise ValueError(
                 "the edited project does not read back as it was made: nothing written"
             )
     out: dict[str, Any] = {"project": str(project), **report}
-    if new == raw:
+    if same:
         return {**out, "note": "nothing differs from the project as it is"}
+    listed = clips.listing(parsed)
     try:
         kept = back_up(project, raw, studio.now())
     except OSError as exc:
@@ -453,9 +471,12 @@ def _edit(call: Call, template: str | None, plan: str, studio: Studio) -> dict[s
     if not windows or not windows[0][1]:
         out["undo"] += f" template={project}"
     _put(project, raw, new, studio)
-    if not live:
-        return {**out, "loaded": False, "note": "FL Studio is not running: the file is edited"}
-    return _reload(call, project, windows[0][1], raw, new, out, studio, settled)
+    if live:
+        out = _reload(call, project, windows[0][1], raw, new, out, studio, settled)
+    else:
+        out |= {"loaded": False, "note": "FL Studio is not running: the file is edited"}
+    _LISTED[key] = listed
+    return out
 
 
 def _put(project: Path, old: bytes, new: bytes, studio: Studio) -> None:

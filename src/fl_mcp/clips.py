@@ -104,7 +104,8 @@ def _records(project: Flp, arrangement: int) -> tuple[Event, int, list[bytes]]:
     if size < 60:
         raise FlpError(
             f"this project was saved by FL Studio {project.version or '20 or older'}, whose clips "
-            "have no numbers: save it in FL Studio 21 or newer first"
+            "have no numbers: save it once in FL Studio 21 or newer (when it is open there: "
+            "fl_transport action=save)"
         )
     return ev, size, [ev.data[k : k + size] for k in range(0, len(ev.data), size)]
 
@@ -153,6 +154,65 @@ def next_number(project: Flp) -> int:
     for k in range(sum(e.id == flp.PLAYLIST for e in project.events)):
         last = max([last, *(number(r) for r in _records(project, k)[2])])
     return last + 1
+
+
+Listing = list[dict[int, tuple[Any, ...]]]  # per arrangement: number -> what that clip plays
+
+
+def _rows(project: Flp, arrangement: int) -> list[tuple[int, tuple[Any, ...]]]:
+    """(number, what else tells the clip from others) of each clip, in the order of the file."""
+    kinds = {c.iid: c.kind for c in project.channels()}
+    out = []
+    for record in _records(project, arrangement)[2]:
+        r = _facts(record, kinds, project.ppq)
+        part = None if r["from"] is None else round(r["from"], 2)
+        what = (r["track"], r["start"], r["length"], r["kind"], r["item"], r["muted"], part)
+        out.append((r["number"], what))
+    return out
+
+
+def listing(project: Flp) -> Listing:
+    return [
+        dict(_rows(project, k)) for k in range(sum(e.id == flp.PLAYLIST for e in project.events))
+    ]
+
+
+def keep_numbers(project: Flp, known: Listing, ops: list[Any] | None = None) -> None:
+    """Give the clips of `project` the numbers they have in `known`, which `ops` was written from.
+
+    FL counts its clips anew when it loads a project, from 1 after a start and from its last number
+    otherwise. The number in a listing then names another clip, or none. A clip that `known` does
+    not have (made or changed in FL since) gets a number nobody was told, so that no plan touches
+    it unseen."""
+    last = top = max((n for part in known for n in part), default=0)
+    for k in range(sum(e.id == flp.PLAYLIST for e in project.events)):
+        waiting: dict[tuple[Any, ...], list[int]] = {}
+        for n, what in (known[k] if k < len(known) else {}).items():
+            waiting.setdefault(what, []).append(n)
+        rows = _rows(project, k)
+        names: dict[int, int] = {}
+        for own in (True, False):  # of clips that play the same, each keeps its own number first
+            for i, (n, what) in enumerate(rows):
+                left = waiting.get(what, [])
+                if i not in names and left and (n in left or not own):
+                    names[i] = n if own else left[0]
+                    left.remove(names[i])
+        event, _, records = _records(project, k)
+        for i, record in enumerate(records):
+            if i not in names:
+                last += 1
+            new = bytearray(record)
+            struct.pack_into("<I", new, CLIP_NUMBER_AT, names.get(i, last))
+            records[i] = bytes(new)
+        if b"".join(records) != event.data:
+            event.data, event.raw = b"".join(records), None
+    named = [op.get("clip") for op in ops or () if isinstance(op, dict)]
+    ahead = [n for n in named if isinstance(n, int) and n > top]
+    if last > top and ahead:
+        raise FlpError(
+            f"clips were made or changed in FL since they were listed, so clip {max(ahead)} may "
+            "not be the one that is meant: list the clips again"
+        )
 
 
 def read_points(data: bytes) -> list[list[float]]:
