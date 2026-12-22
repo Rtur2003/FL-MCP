@@ -166,14 +166,6 @@ def manifest() -> dict:
         "license": "MIT",
         "keywords": ["fl studio", "music", "daw", "mixing", "mastering", "midi"],
         "userConfig": {
-            "license_key": {
-                "type": "string",
-                "title": "Licence key",
-                "description": "Only for the credit-based tools; leave empty otherwise.",
-                "sensitive": True,
-                "required": False,
-                "default": "",
-            },
             "desktop": {
                 "type": "boolean",
                 "title": "Desktop control",
@@ -199,7 +191,6 @@ def mcp_config() -> dict:
                 "command": "uvx",
                 "args": args,
                 "env": {
-                    "FL_MCP_LICENSE": "${user_config.license_key}",
                     "FL_MCP_DESKTOP": "${user_config.desktop}",
                     "FL_MCP_PORT": "${user_config.port}",
                 },
@@ -251,7 +242,7 @@ The skills are generated from the playbooks packaged with the server
 
 The first start downloads the Python packages (numpy and scipy for the audio tools take a
 minute). Warm the cache once so the client does not time out waiting:
-`uvx --from "fl-mcp[audio] @ git+https://github.com/Rtur2003/FL-MCP" fl-mcp doctor`, or set
+`uvx --python {clients.PYTHON} --from "{clients.requirement()}" fl-mcp doctor`, or set
 `MCP_TIMEOUT=120000` for Claude Code.
 
 FL Studio itself needs a one-time setup (virtual MIDI port, controller script): run

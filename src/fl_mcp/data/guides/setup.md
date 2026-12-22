@@ -13,10 +13,10 @@ Run `fl-mcp onboard --install-midi --desktop` (or click **One-Click Auto-Setup**
 ## Manual / per-client steps
 
 - `fl-mcp setup --write --client <client>` (or `fl-mcp setup --auto` for full onboarding).
-- `fl-mcp config <client|all> --source <auto|pypi|git|local> --transport <stdio|http> --write` (`--status` shows all 12 clients).
+- `fl-mcp config <client|all> --source <auto|git|local> --transport <stdio|http> --write` (`--status` shows all 12 clients).
 - `fl-mcp doctor` checks every layer including FL Registry F10 bindings (`loopMIDI` / CoreMIDI IAC).
 - `fl-mcp selftest` (`--deep` also loads a plugin and undoes it, and plays the project for some seconds to check the meter scale).
-- Tool profiles & safety: `fl-mcp serve --profile <full|compact|produce|mix|read-only>` (`FL_MCP_PROFILE`) or `FL_MCP_READONLY=1` for strict read-only inspection. The audio tools need `uv tool install "fl-mcp[audio]"`.
+- Tool profiles & safety: `fl-mcp serve --profile <full|compact|produce|mix|read-only>` (`FL_MCP_PROFILE`) or `FL_MCP_READONLY=1` for strict read-only inspection. The audio tools need the `audio` extra: `uv tool install --python 3.12 "fl-mcp[audio] @ https://github.com/Rtur2003/FL-MCP/archive/main.zip"`.
 
 Live monitoring & Studio tools:
 - `fl-mcp app` (or `fl-mcp-studio`): launches FL-MCP Studio as a native desktop app window (`--native` tkinter fallback, `--install-shortcut` Start Menu / `.app` / `.desktop`).

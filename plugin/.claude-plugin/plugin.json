@@ -19,14 +19,6 @@
     "midi"
   ],
   "userConfig": {
-    "license_key": {
-      "type": "string",
-      "title": "Licence key",
-      "description": "Only for the credit-based tools; leave empty otherwise.",
-      "sensitive": true,
-      "required": false,
-      "default": ""
-    },
     "desktop": {
       "type": "boolean",
       "title": "Desktop control",

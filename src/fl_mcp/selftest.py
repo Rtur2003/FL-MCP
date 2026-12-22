@@ -15,6 +15,7 @@ from typing import Any
 from fl_mcp import (
     __version__,
     audio,
+    clients,
     desk,
     draft,
     guides,
@@ -600,7 +601,7 @@ class Run:
 
     def audio_tools(self) -> str:
         if not audio.available():
-            raise Skip("not installed: pip install 'fl-mcp[audio]' (analysis and fl_audio)")
+            raise Skip(f"not installed: {clients.install_command('audio')} (analysis and fl_audio)")
         return "numpy, scipy and soundfile are available"
 
     def renderer(self) -> str:

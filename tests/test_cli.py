@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -152,15 +153,74 @@ async def test_real_stdio_server_speaks_mcp():
 # ---- selftest, desktop, config, setup
 
 
+ARCHIVE = "https://github.com/Rtur2003/FL-MCP/archive/main.zip"
+
+
+def test_no_text_sends_anyone_to_a_package_name_that_is_not_ours():
+    """fl-mcp is not on PyPI: `uvx fl-mcp` fails today and runs a stranger's code tomorrow. And
+    python-rtmidi has to be compiled on a Python later than 3.12."""
+    root = Path(__file__).resolve().parents[1]
+    files = [root / "README.md", *root.glob("docs/*.md"), *root.glob("packaging/*.py")]
+    for folder in ("src/fl_mcp", "plugin", "scripts"):
+        files += [
+            p for p in (root / folder).rglob("*") if p.suffix in (".py", ".md", ".html", ".json")
+        ]
+    commands = 0
+    for path in files:
+        if path.name == "CROWNCODE.md":  # says what to do about it
+            continue
+        for line in path.read_text("utf-8").splitlines():
+            for said in re.findall(
+                r"(?:uvx|uv tool install|pip install) [^`]*?fl-mcp\b[^`]*", line
+            ):
+                commands += 1
+                assert "--python" in said and (ARCHIVE in said or "{" in said), (path, said)
+    assert commands >= 5
+
+
+def test_what_runs_now_is_what_a_client_is_given(monkeypatch, tmp_path):
+    from fl_mcp import clients
+
+    installed = str(tmp_path / "bin" / "fl-mcp")
+    monkeypatch.setattr(clients.shutil, "which", lambda name: installed)
+    assert clients.command() == (installed, [])
+    # `uvx ... fl-mcp setup --write`: uv empties its cache without asking
+    cached = tmp_path / "uv" / "cache" / "archive-v0" / "ahVH_FgH" / "bin"
+    monkeypatch.setattr(
+        clients.shutil, "which", lambda name: str(cached / name) if name == "fl-mcp" else name
+    )
+    monkeypatch.setattr(clients.sys, "executable", str(cached / "python"))
+    assert clients.command() == (
+        "uvx",
+        ["--python", "3.12", "--from", f"fl-mcp[audio] @ {ARCHIVE}", "fl-mcp"],
+    )
+    monkeypatch.setattr(clients.shutil, "which", lambda name: None)
+    monkeypatch.setattr(clients.sys, "executable", str(tmp_path / "venv" / "python"))
+    assert clients.command() == (str(tmp_path / "venv" / "python"), ["-m", "fl_mcp"])
+
+
+def test_a_free_build_does_not_offer_to_sign_in(monkeypatch, capsys):
+    monkeypatch.setenv("FL_MCP_SERVICE", "")
+    with pytest.raises(SystemExit):
+        cli.main(["--help"])
+    text = capsys.readouterr().out
+    assert "doctor" in text and "licence" not in text and "credits" not in text
+    monkeypatch.setenv("FL_MCP_SERVICE", "https://licence.example.com")
+    with pytest.raises(SystemExit):
+        cli.main(["--help"])
+    assert "licence key" in capsys.readouterr().out
+
+
 def test_config_prints_ready_text_for_every_client(capsys):
     from fl_mcp import clients
 
+    args = ["--python", "3.12", "--from", f"fl-mcp[audio] @ {ARCHIVE}", "fl-mcp"]
     for name in clients.CLIENTS:
-        where, text = clients.snippet(name, "pypi")
+        where, text = clients.snippet(name, "git")
         if name == "claude-code":
             assert text.startswith("claude mcp add --scope user fl-studio -- ") and "fl-mcp" in text
         elif name == "codex":
-            assert text.startswith("[mcp_servers.fl-studio]") and 'args = ["--from"' in text
+            assert text.startswith("[mcp_servers.fl-studio]") and 'args = ["--python"' in text
             if sys.version_info >= (3, 11):
                 import tomllib
 
@@ -169,18 +229,15 @@ def test_config_prints_ready_text_for_every_client(capsys):
             doc = json.loads(text)
             server = doc["mcp"]["fl-studio"]
             assert server["type"] == "local"
-            assert server["command"][1:] == ["--from", "fl-mcp[audio]", "fl-mcp"]
+            assert server["command"][1:] == args
         else:
             doc = json.loads(text)
             section = doc.get("mcpServers") or doc.get("servers") or doc["context_servers"]
             server = section["fl-studio"]
-            assert server["args"] == ["--from", "fl-mcp[audio]", "fl-mcp"]
+            assert server["args"] == args
             assert ("type" in server) is (name == "vscode")
-    assert json.loads(clients.snippet("cursor", "pypi", audio=False)[1])["mcpServers"]["fl-studio"][
-        "args"
-    ] == ["fl-mcp"]
-    git = json.loads(clients.snippet("cursor", "git")[1])["mcpServers"]["fl-studio"]["args"]
-    assert git[1].endswith("@ git+https://github.com/Rtur2003/FL-MCP")
+    plain = json.loads(clients.snippet("cursor", "git", audio=False)[1])
+    assert plain["mcpServers"]["fl-studio"]["args"][3].startswith("fl-mcp @ https://")
     local = json.loads(clients.snippet("cursor", "local")[1])["mcpServers"]["fl-studio"]
     assert local["command"] == sys.executable and local["args"] == ["-m", "fl_mcp"]
     with pytest.raises(ValueError, match="source must"):

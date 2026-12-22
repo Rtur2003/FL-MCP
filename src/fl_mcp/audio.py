@@ -26,9 +26,11 @@ def _libs() -> tuple[Any, Any, Any]:
         import soundfile
         from scipy import signal
     except ImportError:
+        from fl_mcp import clients
+
         raise ValueError(
             "audio analysis needs numpy, scipy and soundfile: install fl-mcp with the audio "
-            "extra (uv tool install 'fl-mcp[audio]')"
+            f"extra ({clients.install_command('audio')})"
         ) from None
     return numpy, signal, soundfile
 

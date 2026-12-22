@@ -121,7 +121,7 @@ The client is Python on the customer's machine; anyone can read it and remove th
 python packaging/build_mcpb.py --service https://licence.example.com
 ```
 
-writes `dist/fl-mcp-<version>.mcpb` (reproducible; the address is baked in). Without `--service` the bundle is unmetered. For other clients publish the wheel (`uv tool install fl-mcp`, `uvx fl-mcp`) built with the same `issuer.json`. The `.mcpb` follows manifest 0.4 with the `uv` runtime and a sensitive `license_key` setting; it was checked against the specification and by starting the unpacked bundle, but **not** installed in Claude Desktop, so install it once yourself before announcing it.
+writes `dist/fl-mcp-<version>.mcpb` (reproducible; the address is baked in). Without `--service` the bundle is unmetered. For other clients publish a wheel built with the same `issuer.json`. The `.mcpb` follows manifest 0.4 with the `uv` runtime and, in a build with `--service`, a sensitive `license_key` setting; it was checked against the specification and by starting the unpacked bundle, but **not** installed in Claude Desktop, so install it once yourself before announcing it.
 
 ## Decisions that are yours
 
