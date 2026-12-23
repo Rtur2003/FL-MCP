@@ -623,7 +623,7 @@ def _write_stem_projects(project: Path, folder: Path) -> list[str]:
         (folder / f"{name}.flp").write_bytes(solo.dumps())
         out.append(name)
     if not out:
-        raise ValueError(f"no stems: no channel of {project.name} has notes or clips")
+        raise ValueError(f"no stems: no channel of {project.name} is on and has notes or clips")
     return out
 
 

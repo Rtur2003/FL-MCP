@@ -567,7 +567,7 @@ def test_a_render_without_stems_to_make_says_why(tmp_path):
     project = flpfile.Flp.parse(template(version="25.2.5.5319", inserts=5, clips=0))
     project.set_song_mode()  # the notes of its pattern are in no clip
     empty.write_bytes(project.dumps())
-    with pytest.raises(ValueError, match="no channel of empty.flp has notes or clips"):
+    with pytest.raises(ValueError, match="no channel of empty.flp is on and has notes or clips"):
         run_render(tmp_path, empty, split_mixer=True)
     with pytest.raises(ValueError, match="stems are audio"):
         run_render(tmp_path, empty, fmt="mid", split_mixer=True)
