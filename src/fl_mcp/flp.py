@@ -1019,13 +1019,14 @@ class Flp:
             raise FlpError("an audio clip needs position >= 0, length >= 1 (ticks), offset_s >= 0")
         if seconds is not None and not 0 < seconds < math.inf:
             raise FlpError("seconds is how long the audio clip lasts and must be above 0")
-        if not math.isfinite(gain_db):
+        if math.isnan(gain_db) or gain_db == math.inf:
             raise FlpError("the gain of an audio clip must be a number in dB")
         begin = 1000.0 * offset_s
         if seconds is None:
             seconds = length * 60.0 / (self.ppq * self.tempo)
         span = (begin, begin + 1000.0 * seconds)
-        gain = 10 ** (max(-60.0, min(12.0, float(gain_db))) / 20)
+        silent = gain_db == -math.inf
+        gain = 0.0 if silent else 10 ** (max(-60.0, min(12.0, float(gain_db))) / 20)
         if size < 60 and abs(gain_db) > 0.005:
             raise FlpError("clip gain needs a project saved by FL Studio 21 or newer")
         _clip_record(size, position, 0, length, track, 1)  # a bad track fails before any change
@@ -1859,6 +1860,33 @@ class Flp:
             "track": placed,
         }
 
+    def _last_sound(self) -> int:
+        """The tick where the last note or audio clip of the playlist ends. The clip of a pattern
+        is often longer than its music."""
+        notes = {
+            iid: [
+                NOTE.unpack_from(ev.data, k)[:4]
+                for s, e in b["notes"]
+                for ev in self.events[s:e]
+                if ev.id == NOTES
+                for k in range(0, len(ev.data) - NOTE.size + 1, NOTE.size)
+            ]
+            for iid, b in self._pattern_blocks().items()
+        }
+        audio = {c.iid for c in self.channels() if c.kind == "audio"}
+        data = self._playlist_event(0).data
+        size, last = self._record_size(data), 0
+        for n, it in enumerate(self.playlist_items()):
+            begin, length = it["position"], it["length"]
+            if it.get("channel") in audio:
+                last = max(last, begin + length)
+            # where a cut clip starts in its pattern; -1 is a clip that is not cut
+            skip = max(0, struct.unpack_from("<i", data, n * size + 24)[0])
+            for at, _, _, held in notes.get(it.get("pattern", -1), ()):
+                if skip <= at < skip + length:
+                    last = max(last, begin + at - skip + min(held, skip + length - at))
+        return last
+
     def verify(self) -> dict[str, Any]:
         """Run an offline structural & musical readiness check on this `.flp`."""
         chans = self.channels()
@@ -1903,12 +1931,16 @@ class Flp:
         warnings: list[str] = []
         if not items:
             warnings.append("playlist has no arrangement clips")
-        if end_m is not None and max_tick > 0 and end_m["position"] < max_tick:
-            warnings.append(
-                f"'end' marker at tick {end_m['position']} cuts off arrangement ending at "
-                f"{max_tick}"
-            )
-        if end_m is not None and max_tick > 0 and end_m["position"] > max_tick + 16 * self.ppq:
+        if end_m is not None and end_m["position"] < max_tick:
+            last = self._last_sound()
+            if end_m["position"] < last:
+                warnings.append(
+                    f"'end' marker at tick {end_m['position']} cuts off arrangement ending at "
+                    f"{last}"
+                )
+        # up to half a minute is the ring of the last notes
+        ring = 30 * self.ppq * max(1.0, self.tempo) / 60
+        if end_m is not None and max_tick > 0 and end_m["position"] > max_tick + ring:
             warnings.append(
                 f"'end' marker at tick {end_m['position']} extends past arrangement end {max_tick}"
             )

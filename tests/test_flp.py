@@ -496,6 +496,27 @@ def test_new_sounds_leave_the_buses_of_a_project_alone(tmp_path):
     assert names == {15: "Hall", 17: "Kick", 18: "Clap"}
 
 
+def test_an_end_marker_is_reported_when_it_cuts_music_or_stands_far_behind():
+    """The clip of a pattern goes to the end of a bar, its last note to beat 3."""
+
+    def said(p):
+        return [w for w in p.verify()["warnings"] if "'end' marker" in w]
+
+    p = Flp.parse(template(version="25.2.5.5319", clips=0))
+    p.put_pattern(2, [flp.note_record(at, 96, 60, 0, 100) for at in (0, 192)], "A")
+    p.set_playlist([(384, 2, 384, 1)], mode="replace", synthesize=True)
+    for tick, fault in ((384 + 288, False), (384 + 287, True), (768 + 30 * 192, False)):
+        p.set_end_marker(tick)
+        assert bool(said(p)) is fault, tick
+    p.set_end_marker(768 + 30 * 192 + 1)
+    assert "extends past" in said(p)[0]
+    data = p._playlist_event(0)
+    cut = bytearray(data.data)
+    struct.pack_into("<i", cut, 24, 192)  # the clip starts at the second note
+    data.data, data.raw = bytes(cut), None
+    assert p._last_sound() == 384 + 96
+
+
 def test_sounds_can_share_the_master_and_a_missing_sampler_is_reported(tmp_path):
     src = tmp_path / "t.flp"
     src.write_bytes(template(sampler=True))
@@ -615,11 +636,11 @@ def test_markers_verify_and_build_with_fst_and_sf2(tmp_path, monkeypatch):
     monkeypatch.setattr(flp, "_find_soundfont_fst", lambda: fst_sf2)
 
     proj = Flp.parse(template(clips=1, sampler=True))
-    proj.set_end_marker(96, create=True)
+    proj.set_end_marker(12, create=True)
     # Truncated 'end' marker + unrouted channel triggers verify warnings
     bad_ver = proj.verify()
     assert bad_ver["ok"] is False
-    assert any("'end' marker at tick 96 cuts off" in w for w in bad_ver["warnings"])
+    assert any("'end' marker at tick 12 cuts off" in w for w in bad_ver["warnings"])
     assert any("route to Master" in w for w in bad_ver["warnings"])
 
     src = tmp_path / "template.flp"
@@ -1006,6 +1027,13 @@ def test_every_clip_has_its_own_number():
     p.set_playlist([(0, 1, 384, 4)], mode="merge")
     numbers = [struct.unpack_from("<I", r, 32)[0] for r in _clips(p)]
     assert len(numbers) == 5 and len(set(numbers)) == 5
+
+
+def test_an_audio_clip_can_be_silent():
+    p = Flp.parse(template(version="25.2.5.5319", wide=True, sampler=True))
+    p.add_audio_clip("a.wav", 0, 96, 3, gain_db=float("-inf"))
+    assert struct.unpack_from("<f", _clips(p)[-1], flp.CLIP_GAIN_AT) == (0.0,)
+    assert p.silence_causes() == ["1 audio clips have a gain of 0 and play silence"]
 
 
 @pytest.mark.parametrize(
