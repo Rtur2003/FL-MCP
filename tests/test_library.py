@@ -380,6 +380,11 @@ async def test_fl_library_errors_are_plain(packs):
     async with Client(server.mcp) as client:
         result = await client.call_tool("fl_library", {"action": "find", "role": "kick"})
         assert result.is_error and "run fl_library action=scan" in result.content[0].text
+        for file, why in ((packs / "gone.wav", "no sample at"), (packs / "readme.txt", "cannot")):
+            for action in ("info", "similar"):
+                args = {"action": action, "path": str(file)}
+                result = await client.call_tool("fl_library", args)
+                assert result.is_error and why in result.content[0].text
         result = await client.call_tool("fl_library", {"action": "info"})
         assert result.is_error and "info needs path" in result.content[0].text
 

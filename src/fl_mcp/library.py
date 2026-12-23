@@ -647,6 +647,20 @@ def find(
     return out[:limit]
 
 
+def measure(path: str | Path) -> dict[str, Any]:
+    """`analyze` for a file the user names: it says why there is nothing."""
+    file = Path(path).expanduser()
+    if not file.is_file():
+        raise ValueError(f"no sample at '{path}'")
+    found = analyze(file)
+    if found is None:
+        raise ValueError(
+            f"cannot measure '{file.name}': it is no audio, or its format needs the audio "
+            "extra of fl-mcp"
+        )
+    return found
+
+
 def find_similar(
     path: str | Path,
     role: str | None = None,
@@ -656,14 +670,7 @@ def find_similar(
     """Rank indexed samples by weighted acoustic distance from a seed sample. Files nobody has
     measured yet are measured for up to `seconds`; `unmeasured` counts those that were not."""
     seed_path = Path(path).expanduser()
-    if not seed_path.is_file():
-        raise ValueError(f"seed sample not found: {path}")
-    seed_feat = analyze(seed_path)
-    if seed_feat is None:
-        raise ValueError(
-            f"cannot measure '{seed_path.name}': it is no audio, or its format needs the audio "
-            "extra of fl-mcp"
-        )
+    seed_feat = measure(seed_path)
     index = load()
     roles = (
         {r.strip().lower() for r in role.split(",") if r.strip()}

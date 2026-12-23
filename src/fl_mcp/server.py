@@ -922,8 +922,8 @@ async def fl_library(
     if action == "info":
         if not path:
             raise ToolError("info needs path")
-        found = await _thread(library.analyze, path)
-        return _out({"role": library.classify_name(Path(path)), "features": found})
+        features = await _thread(library.measure, path)
+        return _out({"role": library.classify_name(Path(path)), "features": features})
     if action == "kit":
         picked = await _thread(library.pick_kit, genre, list(library.DRUMS), None)
         sounds = "; ".join(f"{r}={c['p']}" for r, c in picked.items())
