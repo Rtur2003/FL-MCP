@@ -10,7 +10,6 @@ All notable changes to FL-MCP are documented here. The format follows
 
 ### Changed
 - **A score's notes stay as written**: the harmony solver ran on every score in seconds, moved and lengthened notes, and said nothing about it. It runs only with `"resolve_harmony": true` in the score, and the answer lists its changes under `harmony_audit.changed`. `fl-mcp score --no-harmony` keeps it off in any case.
-
 - **A score names its limits**: sends above 1, a pan beyond -1 and 1, and a tempo beyond 10 to 522 BPM are refused instead of written as FL's nearest value. The mixer inserts of a score go up to 500, as in FL 25; an automation or a send to one that nothing sets up is refused.
 
 ### Fixed
