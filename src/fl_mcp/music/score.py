@@ -10,6 +10,7 @@ from typing import Any
 PITCH, VELOCITY, LATEST = (0, 131), (0, 128), 100_000.0
 # FL 25 has up to 500 mixer inserts; whether the project has one is seen when it is used
 INSERTS = (0, 500)
+LEVEL_DB = (-math.inf, 24)  # "-inf" is silence
 
 FIELDS = {
     "tempo", "tempo_map", "time_signatures", "time_unit", "sections", "channels", "audio",
@@ -36,21 +37,23 @@ HALL = {
 }  # fmt: skip
 
 
-def number(where: str, value: Any, low: float = -math.inf, high: float = math.inf) -> float:
+def number(where: str, value: Any, low: float | None = None, high: float | None = None) -> float:
     try:
         found = math.nan if isinstance(value, bool) else float(value)
     except (TypeError, ValueError):
         found = math.nan
-    if not math.isfinite(found):
+    if not math.isfinite(found) and found != low:
         raise ValueError(f"{where} must be a number, got {value!r}")
-    if not low <= found <= high:
+    if (low is not None and found < low) or (high is not None and found > high):
         raise ValueError(f"{where} must be {_range(low, high)}, got {value!r}")
     return found
 
 
-def _range(low: float, high: float) -> str:
-    if high == math.inf:
+def _range(low: float | None, high: float | None) -> str:
+    if high is None:
         return f"{low:g} or more"
+    if low in (None, -math.inf):
+        return f"{high:g} or less"
     return f"{low:g} to {high:g}"
 
 
@@ -116,12 +119,12 @@ def time_unit(score: dict[str, Any]) -> str:
 
 def channel_keys(channels: list[dict[str, Any]]) -> list[str]:
     """What each channel is called in the answer and in `channel:<id>`: its `id`, or its `name`
-    when no channel before it has that one. Large and small letters are the same there."""
-    ids = [str(c["id"]).lower() for c in channels if c.get("id")]
+    when no channel before it has that one in large or small letters."""
+    ids = [str(c["id"]) for c in channels if c.get("id")]
     if double := next((i for k, i in enumerate(ids) if i in ids[:k]), None):
         raise ValueError(f"two channels have the id {double!r}: give each its own")
     keys: list[str] = []
-    taken = set(ids)
+    taken = {i.lower() for i in ids}
     for k, channel in enumerate(channels):
         key = str(channel.get("id") or channel.get("name") or f"ch{k}")
         if not channel.get("id"):
@@ -171,11 +174,13 @@ def check(score: Any) -> list[str]:
         if channel.get("insert") is not None:
             whole(f"{where}.insert", channel["insert"], *INSERTS)
         _optional(
-            where, channel, level_db=(-200, 24), pan=(-1, 1), pre_ms=(0, 1000), min_ring=(0, 600)
+            where, channel, level_db=LEVEL_DB, pan=(-1, 1), pre_ms=(0, 1000), min_ring=(0, 600)
         )
         for key, limits in (("sf2_release", (0, 65535)), ("lo", (0, 131)), ("hi", (11, 131))):
-            if channel.get(key) is not None:
+            if isinstance(channel.get(key), str):
                 whole(f"{where}.{key}", channel[key], *limits)
+            elif channel.get(key) is not None:
+                number(f"{where}.{key}", channel[key], *limits)
         low, high = channel.get("lo"), channel.get("hi")
         if low is not None and high is not None and int(low) > int(high):
             raise ValueError(f"{where}.lo ({low}) is above its hi ({high})")
@@ -198,7 +203,7 @@ def check(score: Any) -> list[str]:
         if item.get("track") is not None:
             whole(f"{where}.track", item["track"], 1, 500)
         _optional(where, item, start=(0, LATEST), length=(0, LATEST), offset_s=(0, LATEST),
-                  pan=(-1, 1), gain_db=(-200, 24))  # fmt: skip
+                  pan=(-1, 1), gain_db=LEVEL_DB)  # fmt: skip
         ignored += [f"{where}.{key}" for key in sorted(set(map(str, item)) - AUDIO)]
     for k, lane in enumerate(_objects("automation", score.get("automation"))):
         where = f"automation[{k}]"
@@ -207,7 +212,7 @@ def check(score: Any) -> list[str]:
             number(f"{where}.points[{n}] value", row[1])
         ignored += [f"{where}.{key}" for key in sorted(set(map(str, lane)) - AUTOMATION)]
     for name in ("inserts", "hall"):
-        if score.get(name) is not None and not isinstance(score[name], dict):
+        if score.get(name) and not isinstance(score[name], dict):
             raise ValueError(f"{name} must be an object, got {score[name]!r}")
     hall = score.get("hall") or {}
     _optional("hall", hall, **HALL)
@@ -217,9 +222,11 @@ def check(score: Any) -> list[str]:
     for insert, item in (score.get("inserts") or {}).items():
         where = f"inserts.{insert}"
         whole(f"{where}: the insert", insert, *INSERTS)
+        if item is None:
+            continue
         if not isinstance(item, dict):
             raise ValueError(f"{where} must be an object, got {item!r}")
-        _optional(where, item, gain_db=(-200, 24), pan=(-1, 1), stereo=(-1, 1))
+        _optional(where, item, gain_db=LEVEL_DB, pan=(-1, 1), stereo=(-1, 1))
         for key, kind in (("sends", dict), ("eq", list), ("comp", dict)):
             if item.get(key) is not None and not isinstance(item[key], kind):
                 what = "an object" if kind is dict else "a list of bands"

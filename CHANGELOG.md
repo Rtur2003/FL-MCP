@@ -11,7 +11,7 @@ All notable changes to FL-MCP are documented here. The format follows
 ### Changed
 - **A score's notes stay as written**: the harmony solver ran on every score in seconds, moved and lengthened notes, and said nothing about it. It runs only with `"resolve_harmony": true` in the score, and the answer lists its changes under `harmony_audit.changed`. `fl-mcp score --no-harmony` keeps it off in any case.
 
-- **A score names its limits**: sends above 1, a pan beyond -1 and 1, and a tempo beyond 10 to 522 BPM are refused instead of written as FL's nearest value. The mixer inserts of a score go up to 500, as in FL 25, and one that the project does not have is refused.
+- **A score names its limits**: sends above 1, a pan beyond -1 and 1, and a tempo beyond 10 to 522 BPM are refused instead of written as FL's nearest value. The mixer inserts of a score go up to 500, as in FL 25, and one that the project does not have is refused. A channel or an audio clip may go there as before, and `warning` names it.
 
 ### Fixed
 - **"No answer from FL Studio" named a window that is not FL's**: any window with FL Studio in its title counted, such as a chat or a browser tab. Only windows of FL's own program count now, so the message says when FL is not running.

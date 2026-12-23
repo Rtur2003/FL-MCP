@@ -1,3 +1,4 @@
+import errno
 import filecmp
 import json
 import os
@@ -104,13 +105,16 @@ def write_whole(target: Path, text: str) -> None:
 
 def replace_whole(part: Path, target: Path) -> None:
     """Put the finished file `part` in the place of `target`. While another program holds the
-    target open, Windows lets nobody replace it, but often write into it."""
+    target open, Windows lets nobody replace it, but often write into it. One that is mapped into
+    memory gives EINVAL then."""
     try:
         patiently(lambda: os.replace(part, target))
     except PermissionError:
         try:
             shutil.copyfile(part, target)
-        except PermissionError:
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EPERM, errno.EINVAL):
+                raise
             raise ValueError(
                 f"{target} is open in another program, so it was left as it is: close it there "
                 "and run this again"

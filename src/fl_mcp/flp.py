@@ -1260,9 +1260,12 @@ class Flp:
         raw = max(0, min(12800, int(round(max(0.0, min(1.0, float(level))) * 12800))))
         return self.patch_init_events({(src_insert, 0x2000 + int(dst_insert)): raw})
 
-    def need_insert(self, insert: int) -> None:
+    def last_insert(self) -> int:
         blocks = sum(e.id == INSERT_FLAGS for e in self.events)
-        last = blocks - 1 if blocks else self._max_insert()
+        return blocks - 1 if blocks else self._max_insert()
+
+    def need_insert(self, insert: int) -> None:
+        last = self.last_insert()
         if not 0 <= insert <= last:
             raise FlpError(f"mixer insert {insert} is not in the project (0..{last})")
 
@@ -1703,8 +1706,10 @@ class Flp:
         *,
         track: int | None = None,
         arrangement: int = 0,
+        missing: Collection[int] = (),
     ) -> dict[str, Any]:
         """Write event automation lanes, {REC id: [(tick, raw value), ...]}, to one pattern.
+        A mixer insert the project does not have is refused, except those in `missing`.
 
         The lanes live in a pattern named "Automation" that holds no notes. FL plays pattern
         event data from the playlist only, so the pattern gets a clip at tick 0 on a free
@@ -1715,7 +1720,8 @@ class Flp:
             if not 0 <= int(rid) <= 0xFFFFFFFF:
                 raise FlpError(f"automation id {rid} is out of range")
             if NEW_MIXER <= rid >> 16 < NEW_MIXER + 501 * 0x40:
-                self.need_insert(((rid >> 16) - NEW_MIXER) // 0x40)
+                if (insert := ((rid >> 16) - NEW_MIXER) // 0x40) not in missing:
+                    self.need_insert(insert)
                 rid -= (NEW_MIXER - self.mixer_ids()) << 16
             for tick, val in pts:
                 if int(tick) < 0 or not -(2**31) <= int(val) < 2**31:
@@ -1967,8 +1973,11 @@ def automation_target(
             return rid, lambda v: _clamp(v * 6400, -6400, 6400)
         if kind == "channel":
             name, _, param = rest.rpartition(":")
-            lookup = {str(k).lower(): int(i) for k, i in (channels or {}).items()}
-            iid = lookup[name.lower()] if name.lower() in lookup else int(name)
+            named = {str(k): int(i) for k, i in (channels or {}).items()}
+            alike = [i for k, i in named.items() if k.lower() == name.lower()]
+            if len(alike) > 1 and name not in named:
+                raise ValueError
+            iid = named[name] if name in named else alike[0] if alike else int(name)
             if not 0 <= iid < 0x1000 or param.lower() not in CHANNEL_PARAMS:
                 raise ValueError
             rid = (iid << 16) | CHANNEL_PARAMS[param.lower()]
@@ -2588,6 +2597,7 @@ def build_from_score(
     donor = Flp.open(donor_flp) if donor_flp else None
     has_local_sampler = any(c.kind == "sampler" for c in flp.channels())
     ch_iids: dict[str, int] = {}
+    last, beyond = flp.last_insert(), {}  # what goes to an insert the project does not have
 
     for idx, (key, spec) in enumerate(zip(keys, ch_specs, strict=True)):
         label = str(spec.get("name") or key)
@@ -2630,6 +2640,8 @@ def build_from_score(
                         struct.pack_into("<I", buf, 4, round(vol * 12800))
                         ev.data, ev.raw = bytes(buf), None
         ch_iids[key] = iid
+        if insert > last:
+            beyond.setdefault(insert, f"channel '{label}'")
         if spec.get("enabled") is False:
             flp.set_channel_enabled(iid, False)
         flp.rename_insert(insert, label)
@@ -2727,6 +2739,9 @@ def build_from_score(
         flp.set_tempo(tempo[0][1])
         lanes[REC_TEMPO] = [(t, round(v * 1000)) for t, v in tempo]
     audio_clips = _add_score_audio(flp, audio_specs, to_tick, tempo)
+    for spec in audio_specs:
+        if (insert := int(spec.get("insert") or 0)) > last:
+            beyond.setdefault(insert, f"audio '{spec.get('wav') or spec.get('sample')}'")
 
     ends = [c[0] + c[2] for c in clips] + [c["ticks"][1] for c in audio_clips]
     end_tk = max(ends, default=int(round(to_tick(max_end_unit))))
@@ -2736,7 +2751,7 @@ def build_from_score(
         rid: [(min(t, end_tk - 1), v) for t, v in p if t <= end_tk] for rid, p in lanes.items()
     }
     if any(lanes.values()):
-        auto_report = flp.set_automation(lanes)
+        auto_report = flp.set_automation(lanes, missing=beyond)
     flp.set_end_marker(end_tk, create=True)
     for s_start, s_name in sec_list:  # after it: a section called "End" is not the end marker
         flp.add_marker(int(round(to_tick(s_start))), s_name)
@@ -2759,4 +2774,12 @@ def build_from_score(
         "melody_audit": melody_audit,
         "automation": auto_report,
         **({"mended": mended} if mended else {}),
+        **(
+            {
+                "warning": f"the project has the mixer inserts 0 to {last}, and this goes to "
+                "others: " + ", ".join(f"{who} to {n}" for n, who in beyond.items())
+            }
+            if beyond
+            else {}
+        ),
     }

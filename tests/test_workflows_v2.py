@@ -190,12 +190,16 @@ def test_sf2_inspect_and_patch_release(tmp_path: Path, monkeypatch):
     def in_use(*_a, **_k):
         raise PermissionError(13, "used by another process")
 
+    def mapped(*_a, **_k):
+        raise OSError(22, "Invalid argument")
+
     font = src.read_bytes()
-    with monkeypatch.context() as m:  # FL plays from it
-        m.setattr(paths.os, "replace", in_use)
-        m.setattr(paths.shutil, "copyfile", in_use)
-        with pytest.raises(ValueError, match="is open in another program"):
-            sf2.patch_sf2_release(src, 5.0, backup=True)
+    for refusal in (in_use, mapped):  # FL plays from it
+        with monkeypatch.context() as m:
+            m.setattr(paths.os, "replace", in_use)
+            m.setattr(paths.shutil, "copyfile", refusal)
+            with pytest.raises(ValueError, match="is open in another program"):
+                sf2.patch_sf2_release(src, 5.0, backup=True)
     assert src.read_bytes() == font and not list(src.parent.glob("*.part"))
     assert Path(str(src) + ".bak").read_bytes() == before
 

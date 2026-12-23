@@ -2,6 +2,8 @@
 
 import copy
 import json
+import wave
+from pathlib import Path
 
 import mido
 import pytest
@@ -9,6 +11,7 @@ import pytest
 from fl_mcp import deliver, flp, server
 from fl_mcp.music import reference
 from fl_mcp.music import score as scores
+from tests.flpgen import template
 from tests.test_workflows_v2 import _make_sf_template
 
 BASE = {
@@ -57,7 +60,7 @@ def changed(value, *path):
         ([0, None], ("automation", 0, "points", 0), r"automation\[0\]\.points\[0\] value"),
         (7, ("inserts", "1", "sends"), "inserts.1.sends must be an object"),
         (2, ("inserts", "1", "sends", "3"), r"inserts\.1\.sends\.3 must be 0 to 1"),
-        ([], ("hall",), "hall must be an object"),
+        ([3], ("hall",), "hall must be an object"),
     ],
 )
 def test_a_wrong_value_is_named_by_its_place(tmp_path, value, path, message):
@@ -108,8 +111,56 @@ def test_a_field_may_be_null_and_a_row_may_hold_a_note_of_its_own(tmp_path):
 def test_channel_names_differ_in_more_than_their_capitals():
     """`channel:<name>` does not look at capitals, so "Pad" and "pad" were one channel there."""
     assert scores.channel_keys([{"name": "Pad"}, {"name": "pad"}]) == ["Pad", "pad 2"]
-    with pytest.raises(ValueError, match="two channels have the id 'pad'"):
-        scores.channel_keys([{"id": "Pad"}, {"id": "pad"}])
+
+
+def test_ids_that_differ_in_capitals_are_two_channels():
+    assert scores.channel_keys([{"id": "B"}, {"id": "b"}]) == ["B", "b"]
+    both = {"Ab": 4, "aB": 5}
+    assert flp.automation_target("channel:Ab:vol", both)[0] >> 16 == 4
+    assert flp.automation_target("channel:aB:vol", both)[0] >> 16 == 5
+    assert flp.automation_target("channel:ab:vol", {"Ab": 4})[0] >> 16 == 4
+    with pytest.raises(flp.FlpError, match="unknown automation target 'channel:ab:vol'"):
+        flp.automation_target("channel:ab:vol", both)
+
+
+def test_silence_and_empty_parts_of_a_score_are_read(tmp_path):
+    score = changed(float("-inf"), "channels", 0, "level_db")
+    score["channels"][0].update(lo=60.5, sf2_release=250.5)
+    score["hall"] = False
+    score["inserts"] = {"1": {"gain_db": "-inf"}, "2": None}
+    assert scores.check(score) == []
+    built = flp.build_from_score(_make_sf_template(tmp_path / "t.flp"), score, tmp_path / "o.flp")
+    assert Path(built["file"]).is_file()
+    for bad in (float("inf"), float("nan"), 25):
+        with pytest.raises(ValueError, match=r"level_db must be"):
+            scores.check(changed(bad, "channels", 0, "level_db"))
+
+
+def test_channels_beyond_the_mixer_of_the_project_are_named(tmp_path):
+    """FL 25 saves only the inserts a project uses, and a channel without `insert` gets the next."""
+    wav = tmp_path / "a.wav"
+    with wave.open(str(wav), "wb") as w:
+        w.setparams((1, 2, 8000, 0, "NONE", ""))
+        w.writeframes(bytes(16000))
+    tpl = tmp_path / "t.flp"
+    tpl.write_bytes(template(sampler=True, version="25.2.5.5319", inserts=18))
+    part = {"kind": "wav", "wav": str(wav), "events": [[0, 1, 60, 90]]}
+    score = {
+        "time_unit": "beats",
+        "channels": [{**part, "name": f"P{n + 1}"} for n in range(19)],
+        "audio": [{"wav": str(wav), "insert": 300}],
+        "automation": [{"target": "insert:19:vol", "points": [[0, -6], [1, 0]]}],
+    }
+    built = flp.build_from_score(tpl, score, tmp_path / "o.flp")
+    assert built["warning"] == (
+        "the project has the mixer inserts 0 to 17, and this goes to others: channel 'P18' to 18, "
+        f"channel 'P19' to 19, audio '{wav}' to 300"
+    )
+    score["automation"][0]["target"] = "insert:20:vol"
+    with pytest.raises(flp.FlpError, match=r"insert 20 is not in the project \(0\.\.17\)"):
+        flp.build_from_score(tpl, score, tmp_path / "o.flp")
+    score["channels"], score["audio"], score["automation"] = score["channels"][:3], [], []
+    assert "warning" not in flp.build_from_score(tpl, score, tmp_path / "o.flp")
 
 
 def test_a_score_takes_the_inserts_fl_has(tmp_path):
