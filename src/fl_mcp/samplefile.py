@@ -28,6 +28,8 @@ def _chunks(file: BinaryIO) -> dict[bytes, tuple[int, int]]:
     at = 12
     while len(head := file.read(8)) == 8:
         name, size = struct.unpack("<4sI", head)
+        if not size and name == bytes(4):  # silence behind a data chunk of unknown size
+            break
         at += 8
         found.setdefault(name, (at, size))
         at += size + (size & 1)

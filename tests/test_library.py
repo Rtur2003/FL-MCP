@@ -125,6 +125,15 @@ def packs(tmp_path, monkeypatch):
         ("Packs/Loops/DL_Ride Break.wav", "loop"),
         ("Strings Solo/VRZ Full Strings.wav", "other"),
         ("Packs/Vocals/Laurie Webb Baby.wav", "vocal"),
+        ("Roland MC-909/Strings C3.wav", "other"),
+        ("909/Vox Oh.wav", "vocal"),
+        ("808s/808 Ma Boi.wav", "bass"),
+        ("TR-808/07.MA.808.wav", "perc"),
+        ("Drums/Cymbals/808 Crash.wav", "fx"),
+        ("Drums/Percussion/808 Clav.wav", "perc"),
+        ("Drum Kit 04/FPC_CowBell_808.wav", "perc"),
+        ("808/808 Congas.wav", "perc"),
+        ("Kit/808 OH Long.wav", "ohat"),
     ],
 )
 def test_samples_get_a_role_from_their_name_and_folders(path, role):
@@ -277,6 +286,43 @@ def test_a_query_finds_only_what_has_its_words(packs):
     assert names(query="zildjian", role="hat") == names(query=packs.parent.name) == set()
     both = library.find(query="kick house")
     assert both[0]["named"] == max(g["named"] for g in both)
+
+
+def test_the_name_of_the_sample_folder_counts_for_a_query(packs, monkeypatch):
+    monkeypatch.setenv("FL_MCP_SAMPLES", str(packs.rename(packs.parent / "Cymatics Samples")))
+    library.scan()
+    assert [Path(s["p"]).name for s in library.find(role="clap", query="cymatics")] == [
+        "Clap 01.wav",
+        "CP House.wav",
+    ]
+    assert library.find(query="a xylophone") == [], "one letter is in every name"
+
+
+@pytest.mark.parametrize(
+    ("path", "pack"),
+    [
+        ("Legacy/Drums/Kits/Drum Kit 01/Kick.wav", "Legacy/Drum Kit 01"),
+        ("Drums/Kits/TR 909/Kick.wav", "TR 909"),
+        ("Legacy/Kits/Kicks/Kick 1.wav", "Legacy"),
+        ("Drums/Kicks/Kick 1.wav", "Packs"),
+    ],
+)
+def test_a_folder_in_kits_is_a_pack(path, pack):
+    assert library.pack_of(Path("/s/Packs") / path, Path("/s/Packs")) == pack
+
+
+def test_a_damaged_sample_is_no_match(packs):
+    """One value that is not a number would make every distance to it one."""
+    bad = noise(0.3, 12, seed=9)
+    bad[100] = float("nan")
+    sf = pytest.importorskip("soundfile")
+    sf.write(str(packs / "Drums" / "Claps" / "Clap 02.wav"), bad, 44100, subtype="FLOAT")
+    library.scan()
+    seed = packs / "Drums" / ".." / "Drums" / "Claps" / "Clap 01.wav"
+    names = [Path(m["p"]).name for m in library.find_similar(seed)["matches"]]
+    assert names == ["CP House.wav"], "neither the damaged file nor the sample itself"
+    with pytest.raises(ValueError, match="it is damaged"):
+        library.measure(packs / "Drums" / "Claps" / "Clap 02.wav")
 
 
 def test_a_cache_that_cannot_be_written_does_not_stop_a_search(packs, monkeypatch):

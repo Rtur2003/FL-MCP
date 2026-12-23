@@ -344,10 +344,36 @@ def test_a_syncopated_loop_is_no_slower_than_it_is_long():
     assert chop.loop_tempo(11.0, 80.0) == (80.0, "estimated")
 
 
+@pytest.mark.parametrize(("bpm", "beats"), [(100, 32 / 3), (128, 64 / 3)])
+def test_a_take_that_is_no_whole_number_of_bars_keeps_its_tempo(bpm, beats, tmp_path):
+    """Its length is 4 bars at 150 or 96 BPM as well, but its hits are not on their 1/16 notes."""
+    x = np.zeros(round(beats * 60 / bpm * FS), dtype="float32")
+    hit = np.random.default_rng(5).normal(0, 0.4, 2000) * np.exp(-np.arange(2000) / 300)
+    for k in range(int(beats * 4)):
+        at = round(k * 15 / bpm * FS)
+        part = hit[: len(x) - at] * (1.0 if k % 4 == 0 else 0.3)
+        x[at : at + len(part)] += part.astype("float32")
+    res = chop.run(write(tmp_path / "take.wav", x), "slice grid=1/4", out_dir=tmp_path)
+    assert res["bpm"] == pytest.approx(bpm, abs=0.5) and res["bpm_source"] == "estimated"
+
+
+def test_a_stretched_file_does_not_keep_the_tempo_in_its_name(clicks, tmp_path):
+    named = tmp_path / "Break 12_120bpm.wav"
+    named.write_bytes(clicks.read_bytes())
+    made = chop.run(named, "stretch to=140", out_dir=tmp_path)
+    assert "Break 12_140bpm-" in made["audio"]
+    again = chop.run(made["audio"], "stretch to=140", out_dir=tmp_path)
+    assert again["bpm"] == 140.0 and again["seconds"] == made["seconds"]
+
+
 @pytest.mark.parametrize(
     ("name", "bpm"),
     [
         ("Amen_174bpm", 174.0),
+        ("Drum_Loop_45_BPM120", 120.0),
+        ("SO_100_bpm90", 90.0),
+        ("Loop 98 BPM 120", None),
+        ("Loop 98 BPM 02", 98.0),
         ("Loop 92.5 BPM", 92.5),
         ("BPM128 Top", 128.0),
         ("Funk-100-bpm-Am", 100.0),

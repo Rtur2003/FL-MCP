@@ -884,22 +884,51 @@ _OPS = {
 }
 
 
+_TEMPO = r"(?<![\d.])(\d{2,3}(?:\.\d+)?)(?!\d)"
+
+
 def named_tempo(name: str) -> float | None:
-    """The tempo a sample pack writes into its names: "Amen_174bpm", "Loop 92.5 BPM"."""
-    found = re.search(
-        r"(?<![\d.])(\d{2,3}(?:\.\d+)?)[ _-]?bpm|bpm[ _-]?(\d{2,3})(?!\d)", name, re.I
-    )
-    bpm = float(found[1] or found[2]) if found else 0.0
-    return bpm if 30.0 <= bpm <= 300.0 else None
+    """The tempo a sample pack writes into its names: "Amen_174bpm", "Loop 92.5 BPM". A number
+    that touches "bpm" counts before one that does not."""
+    for near in ("", "[ _-]"):
+        found = [
+            float(m[1])
+            for pattern in (rf"{_TEMPO}{near}bpm", rf"bpm{near}{_TEMPO}")
+            for m in re.finditer(pattern, name, re.I)
+        ]
+        found = [bpm for bpm in found if 30.0 <= bpm <= 300.0]
+        if found:  # "Loop 98 BPM 120" can mean both
+            return found[0] if len(set(found)) == 1 else None
+    return None
 
 
-def loop_tempo(seconds: float, estimate: float | None) -> tuple[float, str]:
-    """A loop is a whole number of bars, which pins its tempo better than beat tracking."""
+def _renamed(stem: str, bpm: float) -> str:
+    """The name for audio of this tempo: the one in the name of the source may have changed."""
+    named = named_tempo(stem)
+    if named is None or abs(named - bpm) < 0.01:
+        return stem
+    return re.sub(_TEMPO, lambda m: f"{bpm:.4g}" if float(m[1]) == named else m[0], stem)
+
+
+def _keeps(np: Any, mono: Any, fs: int, bpm: float) -> float:
+    """How well the onsets lie on the 1/16 notes of about this tempo, 0 to 1."""
+    hop = max(1, round(fs * 0.005))
+    n = len(mono) // hop
+    level = np.sqrt(np.mean(mono[: n * hop].reshape(n, hop) ** 2, axis=1))
+    onset = np.maximum(0.0, np.diff(level, prepend=0.0))
+    around = np.linspace(0.96, 1.04, 61) * bpm / 15.0
+    turns = np.exp(2j * np.pi * np.outer(around, np.arange(n) * hop / fs))
+    return float(np.abs(turns @ onset).max() / max(float(onset.sum()), 1e-12))
+
+
+def loop_tempo(seconds: float, estimate: float | None, sure: bool = False) -> tuple[float, str]:
+    """A loop is a whole number of bars, which pins its tempo better than beat tracking. `sure`
+    says that the audio keeps the 1/16 notes of the estimate."""
     options = [240.0 * bars / seconds for bars in (1, 2, 4, 8, 16, 32) if seconds > 0]
     options = [bpm for bpm in options if 60.0 <= bpm <= 200.0]
     if estimate and options:
         # Beat tracking cannot tell 60 from 120, and a 3-3-2 pattern at 120 looks like 80 or 160.
-        for folds in ((1.0, 2.0, 0.5), (1.5, 0.75)):
+        for folds in ((1.0, 2.0, 0.5), () if sure else (1.5, 0.75)):
             fits = [
                 bpm for bpm in options if any(abs(bpm / (estimate * f) - 1) <= 0.04 for f in folds)
             ]
@@ -990,14 +1019,18 @@ def run(
     elif named := named_tempo(Path(path).stem):
         tempo, origin = named, "file name"
     else:
-        guess: float | None = None
+        guess, sure = None, False
         if seconds >= 3.0:
             try:
-                found, confidence = audio._estimate_bpm(np, x.mean(axis=1), fs)
-                guess = float(found) if found and confidence > 0.1 else None
+                mono = x.mean(axis=1)
+                found, confidence = audio._estimate_bpm(np, mono, fs)
+                if found and confidence > 0.1:
+                    # Measured: 0.37 at most in FL's loops that are heard a third too slow, and
+                    # above 0.9 in drums at the tempo that is heard.
+                    guess, sure = float(found), _keeps(np, mono, fs, found) > 0.5
             except Exception:
                 guess = None
-        tempo, origin = loop_tempo(seconds, guess)
+        tempo, origin = loop_tempo(seconds, guess, sure)
     ctx = _Ctx(np, signal, fs, tempo)
     source, table, score_at = x, None, None
     for op in ops:
@@ -1017,7 +1050,7 @@ def run(
     src = Path(path).expanduser()
     made_of = json.dumps([ops, tempo, str(src.resolve())], sort_keys=True, default=str)
     stamp = zlib.crc32(made_of.encode())
-    stem = f"{src.stem}-{stamp:08x}"
+    stem = f"{_renamed(src.stem, ctx.bpm)}-{stamp:08x}"
     folder = Path(out_dir).expanduser() if out_dir else paths.data_dir() / "exports" / "chops"
     folder.mkdir(parents=True, exist_ok=True)
     out = folder / f"{stem}.wav"

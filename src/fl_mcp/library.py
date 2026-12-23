@@ -15,6 +15,7 @@ import time
 import wave
 from array import array
 from collections.abc import Iterable
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -64,10 +65,17 @@ ROLE_TOKENS = {
         "tamb",
         "tambourine",
         "conga",
+        "congas",
         "bongo",
+        "bongos",
         "cowbell",
+        "cowbells",
         "clave",
+        "claves",
+        "maraca",
+        "maracas",
         "snap",
+        "snaps",
     },
     "bass": {"808", "808s", "sub", "subbass", "bass", "basses"},
     "fx": {
@@ -99,7 +107,7 @@ DRUM_MACHINES = {"505", "606", "707", "727", "808", "909"}
 MACHINE_CODES = {
     "oh": "ohat", "ch": "hat", "cy": "cymbal", "rs": "perc", "cb": "perc", "cl": "perc",
     "ma": "perc", "hc": "perc", "mc": "perc", "lc": "perc", "ht": "perc", "mt": "perc",
-    "lt": "perc",
+    "lt": "perc", "clav": "perc",
 }  # fmt: skip
 LOOP_TOKENS = {"loop", "loops", "bpm", "break", "breaks", "groove"}
 GENRE_WORDS = {  # and the drum machines a genre is known for
@@ -168,17 +176,18 @@ def pack_of(path: Path, root: Path) -> str:
     except ValueError:
         return path.parent.name
     role_words = set().union(*ROLE_TOKENS.values()) | GENERIC_FOLDERS | {"open", "closed", "opened"}
-    for name in folders:
-        if not set(tokens(name)) <= role_words:
-            return name
-    return root.name
+    own = [name for name in folders if not set(tokens(name)) <= role_words]
+    for above, kit in pairwise(folders):
+        if tokens(above) == ["kits"] and kit in own:  # Legacy/Drums/Kits/Drum Kit 01
+            return kit if own[0] == kit else f"{own[0]}/{kit}"
+    return own[0] if own else root.name
 
 
 def _words(text: str) -> set[str]:
     """The words of a name, and their letters and numbers apart: "Snare2" is a snare, and
     "BD2500" a bass drum."""
     found = tokens(text)
-    out = {*found, *(["bassdrum"] if "bassdrum" in "".join(found) else [])}
+    out = {*found, *(word for word in ("bassdrum", "cowbell") if word in "".join(found))}
     for word in found:
         out |= {part for part in re.findall(r"[^\W\d_]+|\d+", word) if len(part) > 1}
     return out
@@ -193,6 +202,13 @@ def _role(words: set[str], wanted: Iterable[str]) -> str | None:
     return None
 
 
+def _machine_code(words: set[str]) -> str | None:
+    """What a drum machine calls the sound; "808 Ma Boi" is a title and no maracas."""
+    if any(w.isalpha() for w in words - MACHINE_CODES.keys() - {"tr", "roland"}):
+        words = words - {"ma", "mc"}
+    return next((role for code, role in MACHINE_CODES.items() if code in words), None)
+
+
 def classify_name(path: Path) -> str:
     """A role of ROLE_TOKENS, ohat, loop or other."""
     stem = _words(path.stem)
@@ -201,15 +217,18 @@ def classify_name(path: Path) -> str:
     if stem & LOOP_TOKENS or (folder & LOOP_TOKENS and not (found or _role(stem, REST))):
         only_a_word = not stem & LOOP_TOKENS - {"break", "breaks"}
         return "fx" if only_a_word and folder & ROLE_TOKENS["fx"] else "loop"
-    if found:
+    if found := found or _role(stem, ("vocal",)):
         return found
-    machine = (stem | folder) & DRUM_MACHINES
-    if machine and (code := next((c for c in MACHINE_CODES if c in stem), None)):
-        return MACHINE_CODES[code]
+    if (stem | folder) & DRUM_MACHINES and (code := _machine_code(stem)):
+        return code
+    if stem & ROLE_TOKENS["bass"] <= {"808", "808s"} and stem & ROLE_TOKENS["fx"]:
+        return "fx"  # "808 Crash" is no bass
     if found := _role(stem, REST):
         return found
-    if machine and (code := next((c for c in MACHINE_CODES if c in folder), None)):
-        return MACHINE_CODES[code]
+    for part in path.parent.parts[-2:]:  # TR-808/CY, but not the MC of "Roland MC-909"
+        words = _words(part)
+        if folder & DRUM_MACHINES and not words & DRUM_MACHINES and (code := _machine_code(words)):
+            return code
     if "tr" in folder:  # TR-808 is the machine, 808s are bass sounds
         folder -= ROLE_TOKENS["bass"]
     return _role(folder, (*HITS, *REST)) or "other"
@@ -290,6 +309,8 @@ def _measure(x: Any, sr: int) -> tuple[float, float, int, float, float]:
 
     energy = x * x
     total = float(energy.sum())
+    if not np.isfinite(total):
+        raise ValueError("a sample is not a number")
     starts = np.arange(0, len(x), win := max(1, sr // 200))
     env = np.sqrt(np.add.reduceat(energy, starts) / np.diff(starts, append=len(x)))
     top = int(env.argmax())
@@ -590,7 +611,8 @@ def _save_cache(cache: dict[str, Any]) -> None:
 
 
 def _squeezed(words: list[str]) -> list[str]:
-    return [w for w in ("".join(tokens(word)) for word in words) if w]
+    whole = [w for w in ("".join(tokens(word)) for word in words) if w]
+    return [w for w in whole if len(w) > 1] or whole  # "a" is in every other name
 
 
 def _hits(words: list[str], names: list[str]) -> int:
@@ -630,6 +652,7 @@ def find(
             continue
         root = next((r for r in roots if s["p"].startswith(r)), "")
         names = tokens(s["k"]) + tokens(s["p"][len(root) :]) if asked or theme else []
+        names += [w for w in tokens(Path(root).name) if w not in GENERIC_FOLDERS | {"packs"}]
         named = _hits(asked, names)
         if asked and not named or not asked and not roles and s["r"] in ("loop", "other"):
             continue
@@ -655,10 +678,17 @@ def measure(path: str | Path) -> dict[str, Any]:
     found = analyze(file)
     if found is None:
         raise ValueError(
-            f"cannot measure '{file.name}': it is no audio, or its format needs the audio "
-            "extra of fl-mcp"
+            f"cannot measure '{file.name}': it is no audio, it is damaged, or its format needs "
+            "the audio extra of fl-mcp"
         )
     return found
+
+
+def _same(path: str, other: Path) -> bool:
+    try:
+        return os.path.samefile(path, other)
+    except OSError:
+        return False
 
 
 def find_similar(
@@ -678,8 +708,12 @@ def find_similar(
         else ({classify_name(seed_path)} - {"other"})
     )
     cache = _features_cache()
-    own = os.path.normcase(os.path.abspath(seed_path))  # resolving every file takes a minute
-    others = [s for s in index["samples"] if os.path.normcase(s["p"]) != own]
+    name = os.path.normcase(seed_path.name)  # asking about every file takes a minute
+    others = [
+        s
+        for s in index["samples"]
+        if os.path.normcase(os.path.basename(s["p"])) != name or not _same(s["p"], seed_path)
+    ]
     pool = [s for s in others if not roles or s["r"] in roles]
     if not pool:
         pool = [s for s in others if s["r"] not in ("loop", "other")]
