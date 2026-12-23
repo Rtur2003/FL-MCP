@@ -2396,6 +2396,7 @@
           <span class="n">${e.n}</span><span class="call">${esc(e.call)}</span>
           <button type="button" class="compact" data-draft-drop="${e.n}" aria-label="Drop staged edit ${e.n}">Drop</button>
         </li>`).join("");
+        applyHere = 0;
         $("draftApplyBtn").textContent = queue.length ? `Apply ${queue.length} staged edit${queue.length === 1 ? "" : "s"}` : "Apply staged edits";
         $("draftApplyBtn").disabled = !queue.length;
         $("draftDiscardBtn").disabled = !queue.length && !ses.damaged;
@@ -2486,6 +2487,8 @@
         <button type="button" class="compact copy-btn" data-copy="${esc(call)}" data-label="Playbook call">Copy</button></div>
         <pre tabindex="0" aria-label="${esc(key)} playbook">${esc(guideCache.get(key))}</pre>`;
     }
+
+    let applyHere = 0; // until then a second press runs edits that were staged for another project
 
     function disarm(btn) {
       clearTimeout(btn._armTid);
@@ -3521,7 +3524,17 @@
         return;
       }
       if (ev.target.closest("#draftApplyBtn")) {
-        await runAction({ action: "draft_apply" }, "Applied staged edits");
+        const btn = $("draftApplyBtn");
+        const anyway = applyHere > Date.now();
+        applyHere = 0;
+        if (anyway) btn.textContent = btn.dataset.text;
+        const out = await runAction({ action: "draft_apply", anyway }, "Applied staged edits");
+        if (out.other_project) {
+          applyHere = Date.now() + 10000;
+          btn.dataset.text = btn.textContent;
+          btn.textContent = "Run them in this project";
+          setTimeout(() => { if (btn.textContent === "Run them in this project") btn.textContent = btn.dataset.text; }, 10000);
+        }
         return;
       }
       if (ev.target.closest("#draftDiscardBtn")) {

@@ -10,7 +10,7 @@ from dataclasses import replace
 import pytest
 
 from fl_mcp import desk, imaging
-from fl_mcp.desk import Combo, Desk, DeskError
+from fl_mcp.desk import Combo, Desk, DeskError, Win
 from tests.fakedesk import BROWSER, DIALOG, FL, FakeDesk
 
 
@@ -212,6 +212,9 @@ def test_a_click_beside_fl_on_the_whole_screen_is_refused():
     with pytest.raises(DeskError, match="not on FL Studio"):
         d.point("drag", 800, 400, 5, 5)
     assert fake.log == []
+    fake.menus = lambda fl: [Win(103, "", (0, 0, 200, 300), fl.process)]
+    d.point("click", 5, 5)  # a menu of FL's own that reaches out of its window
+    assert len(fake.log) == 1
 
 
 def test_the_whole_screen_can_be_captured_too():
@@ -305,6 +308,10 @@ def test_open_and_save(tmp_path):
         d.open_project(tmp_path / "nope.flp")
     fake.log.clear()
     assert d.save() == {"saved": True} and fake.log == [("key", "ctrl+s")]
+    plugin, focus = Win(104, "Serum (Lead)", (0, 0, 300, 300), FL.process), fake.focus
+    fake.focus = lambda win: fake.wins.append(plugin) or focus(win)
+    assert d.save() == {"saved": True}  # a plugin window that comes up with FL is no dialog
+    fake.focus = focus
     fake.on_key = lambda combo: fake.wins.append(DIALOG)  # a new project has no name yet
     out = d.save()
     assert out["saved"] is False and out["dialog"] == "Save as"

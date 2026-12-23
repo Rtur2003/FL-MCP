@@ -370,6 +370,10 @@ def capture_fl_video(
         restore_foreground(prev_fg, skip=hwnd)
         _mute(True)
 
+        already = False
+        if drive_playback and is_playing is not None:
+            with contextlib.suppress(Exception):  # FL does not answer: taken for stopped
+                already = is_playing()
         cmd = build_gfxcapture_cmd(ff, out, duration_s, window_title=window_title, fps=fps, crf=crf)
         t_ff = time.monotonic()
         proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
@@ -384,10 +388,6 @@ def capture_fl_video(
                 )
             play_offset = round(time.monotonic() - t_ff, 3)
             if drive_playback:
-                already = False
-                if is_playing is not None:
-                    with contextlib.suppress(Exception):  # FL does not answer: taken for stopped
-                        already = is_playing()
                 playing = not already and bool(toggle_play_space(hwnd))
                 time.sleep(0.35)
                 _mute(True)

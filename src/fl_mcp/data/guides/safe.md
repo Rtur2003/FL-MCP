@@ -31,7 +31,7 @@ The first real value on a plugin parameter moves that knob through its range to 
 `fl_transport action=draft value=1` turns it on. From then on every tool call that would change the open project is queued instead, and its answer says `staged`. Reads still work.
 
 - `fl_transport action=draft` with no value lists what is waiting, in order.
-- `fl_transport action=apply` runs the queue under one checkpoint and returns each result. Edits staged for another project than the open one are refused; `value=1` runs them anyway.
+- `fl_transport action=apply` runs the queue under one checkpoint and returns each result. Edits staged for another project than the open one stay staged; `value=1` runs them anyway.
 - `fl_transport action=discard` drops it.
 - `fl_transport action=draft value=0` turns draft mode off.
 

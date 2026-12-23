@@ -178,6 +178,24 @@ def test_desk_win_restore_window_skips_iconic_and_post_key_waits(monkeypatch):
     assert last_post < sleep_idx < restore_kb < detach_idx
 
 
+def test_menus_without_a_title_are_kept_apart_from_the_windows(monkeypatch):
+    box = (0, 0, 100, 100)
+    seen = {
+        1: desk.Win(1, "Song - FL Studio 2025", box, "FL64.exe"),
+        2: desk.Win(2, "", box, "FL64.exe"),
+        3: desk.Win(3, "", box, "other.exe"),
+        4: desk.Win(4, "", (0, 0, 0, 0), "FL64.exe"),
+    }
+    backend = object.__new__(desk_win.WindowsBackend)
+    backend._attach_desktop = lambda: None
+    backend._enum_proc = lambda visit: visit
+    backend.EnumWindows = lambda visit, _: [visit(hwnd, 0) for hwnd in seen]
+    backend.IsWindowVisible = lambda hwnd: 1
+    backend._win = seen.get
+    assert [w.handle for w in backend.windows()] == [1]
+    assert [w.handle for w in backend.menus(seen[1])] == [2]
+
+
 def test_export_restores_focus_before_poll_completes(tmp_path):
     target = tmp_path / "out.wav"
     clock = _Clock()

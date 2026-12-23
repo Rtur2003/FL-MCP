@@ -9,7 +9,7 @@ import urllib.request
 import anyio
 import pytest
 
-from fl_mcp import dashboard, draft, guides, sidechain
+from fl_mcp import capture, dashboard, draft, guides, sidechain
 from tests.test_sidechain import add_limiter, playing_loop, steady_clock
 
 
@@ -107,6 +107,20 @@ def test_staged_edits_are_applied_dropped_and_discarded_from_the_studio(studio):
         "action": "draft_apply",
         "error": "nothing is staged",
     }
+
+
+def test_edits_of_another_project_run_after_a_second_press(studio, monkeypatch):
+    monkeypatch.setattr(capture, "fl_windows", lambda: [(1, "Second - FL Studio 2025")])
+    args = {"kind": "mixer", "index": 3, "volume": 0.6}
+    draft.add("fl_set", args, "set", "First")
+    held = studio.act(action="draft_apply")
+    assert held["ok"] is False and held["other_project"] is True
+    assert held["error"].startswith("staged for 'First', but 'Second' is open now. Press")
+    draft.add("fl_set", {**args, "index": 4}, "set", "Second")
+    done = studio.act(action="draft_apply")
+    assert done["ok"] and "1 staged for 'First'" in done["result"]["warning"]
+    assert studio.act(action="draft_apply", anyway=True)["result"]["applied"] == 1
+    assert studio.fake.tracks[3]["vol"] == pytest.approx(0.6) and draft.pending() == []
 
 
 def test_a_failed_staged_edit_is_reported_and_stays_in_the_queue(studio):

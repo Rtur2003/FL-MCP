@@ -313,7 +313,13 @@ def test_launchers_quote_paths_the_way_their_system_reads_them():
     assert Path(plist["StandardOutPath"]) == Path("/tmp/a&b.log")
     unit = service_daemon._render_systemd_unit(argv)
     line = next(row for row in unit.splitlines() if row.startswith("ExecStart="))
-    assert line == ('ExecStart="/home/r&d/50%% $$new/fl-mcp" "say \\"hi\\"" --port 8765')
+    # the program's path is taken as it is, only in the words after it `$$` is a `$`
+    assert line == (
+        'ExecStart=@"/home/r&d/50%% $new/fl-mcp" "/home/r&d/50%% $$new/fl-mcp" '
+        '"say \\"hi\\"" --port 8765'
+    )
+    plain = service_daemon._render_systemd_unit(["/usr/bin/fl-mcp", "$x"])
+    assert "ExecStart=/usr/bin/fl-mcp $$x\n" in plain
     assert app._desktop_word("/usr/bin/fl-mcp") == "/usr/bin/fl-mcp"
     assert app._desktop_word("/home/me/50% off/x") == '"/home/me/50%% off/x"'
     assert app._desktop_word("/opt/$x y") == '"/opt/\\\\$x y"'

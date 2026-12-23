@@ -8,7 +8,7 @@ import pytest
 from mcp import Client
 from mcp.server.mcpserver.exceptions import ToolError
 
-from fl_mcp import draft, guides, locks, server
+from fl_mcp import capture, draft, guides, locks, server
 from tests.flpgen import template
 
 pytestmark = pytest.mark.anyio
@@ -175,6 +175,45 @@ async def test_edits_staged_for_another_project_wait_for_it(wired, monkeypatch):
     assert len(draft.pending()) == 1
     assert (await run("fl_transport", {"action": "apply", "value": 1}))["applied"] == 1
     assert wired.fake.bpm == 150.0
+
+
+async def test_the_edits_of_the_open_project_run_and_the_others_wait(wired, monkeypatch):
+    titles = ["First - FL Studio 2025"]
+    monkeypatch.setitem(server._FEED_SILENT, "until", 0.0)
+    monkeypatch.setattr(capture, "fl_windows", lambda: [(1, titles[0])])
+    draft.set_on(True)
+    await run("fl_transport", {"action": "tempo", "value": 150})
+    titles[0] = "Second - FL Studio 2025"
+    await run("fl_transport", {"action": "tempo", "value": 160})
+    done = await run("fl_transport", {"action": "apply"})
+    assert (done["applied"], done["pending"], wired.fake.bpm) == (1, 1, 160.0)
+    assert done["warning"] == "1 staged for 'First' not applied, still staged"
+    # FL answers again: that it was silent a moment ago must not let the edit through
+    monkeypatch.setitem(server._FEED_SILENT, "until", server.time.monotonic() + 60)
+    said = await run("fl_transport", {"action": "apply"}, expect_error=True)
+    assert "staged for 'First', but 'Second' is open" in said
+    titles[0] = "FL Studio 2025"
+    said = await run("fl_transport", {"action": "apply"}, expect_error=True)
+    assert "but a project without a name is open" in said and wired.fake.bpm == 160.0
+    titles[0] = "First_2 - FL Studio 2025"  # saved as a new version since
+    assert (await run("fl_transport", {"action": "apply"}))["applied"] == 1
+    assert wired.fake.bpm == 150.0
+
+
+async def test_an_edit_of_a_project_without_a_name_is_asked_about(wired, monkeypatch):
+    titles = ["FL Studio 2025"]
+    monkeypatch.setitem(server._FEED_SILENT, "until", 0.0)
+    monkeypatch.setattr(capture, "fl_windows", lambda: [(1, titles[0])])
+    draft.set_on(True)
+    for bpm in (150, 160):
+        await run("fl_transport", {"action": "tempo", "value": bpm})
+    draft.drop([2])
+    assert (await run("fl_transport", {"action": "apply"}))["applied"] == 1
+    await run("fl_transport", {"action": "tempo", "value": 170})
+    titles[0] = "Song - FL Studio 2025"
+    said = await run("fl_transport", {"action": "apply"}, expect_error=True)
+    assert "if it is the same one, saved since then" in said and wired.fake.bpm == 150.0
+    assert (await run("fl_transport", {"action": "apply", "value": 1}))["applied"] == 1
 
 
 async def test_staging_does_not_wait_for_a_silent_fl_twice(wired, monkeypatch):

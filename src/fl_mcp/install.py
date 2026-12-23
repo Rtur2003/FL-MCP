@@ -788,7 +788,7 @@ def onboard(
                 url=http_url,
                 only_installed=True,
             )
-            ok_cl = all(r.get("ok", True) for r in cl_res)
+            failed = clients.failures(cl_res)
         elif client:
             cl_res = clients.install_client(
                 client,
@@ -796,13 +796,14 @@ def onboard(
                 transport=transport,
                 url=http_url,
             )
-            ok_cl = True
+            failed = ""
         else:
             cl_res = []
-            ok_cl = True
-        report["ok"] = report["ok"] and ok_cl
+            failed = ""
+        report["ok"] = report["ok"] and not failed
         report["steps"]["clients"] = {
-            "ok": ok_cl,
+            "ok": not failed,
+            **({"error": failed} if failed else {}),
             "result": cl_res,
             "statuses": clients.client_statuses(),
         }
@@ -810,5 +811,11 @@ def onboard(
         report["ok"] = False
         report["steps"]["clients"] = {"ok": False, "error": str(exc)}
 
+    if not report["ok"]:
+        report["error"] = "; ".join(
+            f"{name}: {step.get('error') or 'failed'}"
+            for name, step in report["steps"].items()
+            if step.get("ok") is False
+        )
     report["fl_diagnostics"] = diagnose_fl_midi(port)
     return report

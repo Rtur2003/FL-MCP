@@ -272,6 +272,8 @@ def test_interactive_studio_action_endpoint(fl, monkeypatch, tmp_path):
     monkeypatch.setenv("FL_MCP_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("FL_MCP_FL_USER_DIR", str(tmp_path / "fl_user"))
     monkeypatch.setattr(server, "bridge", fl.bridge)
+    (tmp_path / "fl_user" / "Settings").mkdir(parents=True)
+    script = install.install()[1]
     app = service_daemon.create_asgi_app(poll=False)
     with TestClient(app, base_url="http://127.0.0.1:8765") as client:
         r_desk = client.post(
@@ -289,6 +291,7 @@ def test_interactive_studio_action_endpoint(fl, monkeypatch, tmp_path):
             "/api/action", json={"action": "notes", "chords": "Am7@0:4, Fmaj7@4:4"}
         ).json()
         assert r_notes["ok"] is True and r_notes["queued"] == 8
+        assert "'notes': [[" in script.read_text(encoding="utf-8")  # for an FL that reads no file
 
         r_prev = client.post(
             "/api/action",
@@ -298,6 +301,12 @@ def test_interactive_studio_action_endpoint(fl, monkeypatch, tmp_path):
 
         r_clr = client.post("/api/action", json={"action": "notes", "clear": "queue"}).json()
         assert r_clr["ok"] is True and r_clr["cleared_queue"] is True
+        assert "_BAKED = {}" in script.read_text(encoding="utf-8")
+
+        roll = client.post("/api/action", json={"action": "notes", "clear": "roll"}).json()
+        assert roll["ok"] is True and roll["cleared"] is True
+        queued = json.loads((tmp_path / "data" / "inbox.json").read_text(encoding="utf-8"))
+        assert queued["replace"] is True and queued["notes"] == [] and queued["serial"]
 
         r_tr = client.post(
             "/api/action",
@@ -351,25 +360,29 @@ def test_auto_setup_that_missed_a_step_is_not_ok(monkeypatch, tmp_path):
     monkeypatch.setattr(install, "install", lambda *_a: [tmp_path / "x.py"])
     monkeypatch.setattr(install, "ensure_loopmidi", lambda *_a, **_kw: {"ok": True})
     monkeypatch.setattr(install, "diagnose_fl_midi", lambda *_a: {"configured": True})
-    monkeypatch.setattr(clients, "client_statuses", lambda: [])
+    monkeypatch.setattr(clients, "client_statuses", lambda **_kw: [])
     monkeypatch.setattr(service_daemon, "start_daemon", lambda: {"mcp_url": "http://x/mcp"})
     monkeypatch.setattr(clients, "install_all", lambda **_kw: [{"ok": True}])
 
     def run():
-        return install.onboard(configure_midi=False, prewarm=False, desktop_mode=None)["ok"]
+        res = install.onboard(configure_midi=False, prewarm=False, desktop_mode=None)
+        return res["ok"], res.get("error")
 
     def fails(*_a, **_kw):
         raise RuntimeError("no")
 
-    assert run() is True
+    assert run() == (True, None)
     with monkeypatch.context() as broken:
         broken.setattr(service_daemon, "start_daemon", fails)
-        assert run() is False
+        assert run() == (False, "service: no")
+    rows = [{"ok": True}, {"ok": False, "label": "Cursor", "error": "not plain JSON"}]
     with monkeypatch.context() as broken:
-        broken.setattr(clients, "install_all", lambda **_kw: [{"ok": True}, {"ok": False}])
-        assert run() is False
+        broken.setattr(clients, "install_all", lambda **_kw: rows)
+        assert run() == (False, "clients: Cursor: not plain JSON")
+        res = dashboard.dispatch_action({"action": "install_client", "client": "all"})
+        assert (res["ok"], res["error"]) == (False, "Cursor: not plain JSON")
     monkeypatch.setattr(clients, "install_all", fails)
-    assert run() is False
+    assert run() == (False, "clients: no")
 
 
 def test_auto_setup_leaves_desktop_control_as_it_is(monkeypatch):

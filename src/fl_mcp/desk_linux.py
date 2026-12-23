@@ -193,6 +193,9 @@ class X11Backend(Backend):
         fresh = [self._look(int(n)) for n in reversed(text.split()) if int(n) not in managed]
         return [seen[0] for seen in fresh if seen and min(seen[0].rect[2:]) >= 20]
 
+    def menus(self, fl: Win) -> list[Win]:
+        return self.popups(fl.process)
+
     def foreground(self) -> Win | None:
         for ask in ("getactivewindow", "getwindowfocus"):  # the second without a window manager
             with contextlib.suppress(DeskError, ValueError):

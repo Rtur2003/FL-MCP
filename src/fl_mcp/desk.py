@@ -45,6 +45,10 @@ class Backend:
     def windows(self) -> list[Win]:
         raise NotImplementedError
 
+    def menus(self, fl: Win) -> list[Win]:
+        """The open menus of the program of `fl` that windows() leaves out."""
+        return []
+
     def foreground(self) -> Win | None:
         raise NotImplementedError
 
@@ -410,7 +414,8 @@ class Desk:
             )
         sx = self.last.origin[0] + round(x / self.last.scale)
         sy = self.last.origin[1] + round(y / self.last.scale)
-        frames = [w.rect for w in self.backend.windows() if self.is_fl(w)]
+        mine = [w for w in self.backend.windows() if self.is_fl(w)]
+        frames = [w.rect for w in (*mine, *(self.backend.menus(mine[0]) if mine else ()))]
         if not any(a <= sx < a + w and b <= sy < b + h for a, b, w, h in frames):
             raise DeskError(f"({x}, {y}) is not on FL Studio, and input only goes to FL Studio")
         return sx, sy
@@ -657,8 +662,9 @@ class Desk:
 
     def save(self) -> dict[str, Any]:
         prev = self.backend.foreground()
-        before = {w.handle for w in self.backend.windows()}
         try:
+            self.focus_fl()  # it may bring plugin windows along: no dialogs
+            before = {w.handle for w in self.backend.windows()}
             self._keys("mod+s")
             self.sleep(1.0)
             asks = [

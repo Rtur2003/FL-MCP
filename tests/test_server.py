@@ -203,6 +203,10 @@ async def test_what_is_no_number_is_refused(tool, args):
         server._note([60, 0, 1, math.nan])
 
 
+async def run_call(name):
+    return await server.fl_call(json.dumps([[name, 0]]))
+
+
 async def test_a_change_whose_answer_is_too_long_is_said_to_be_made(wired, monkeypatch):
     def too_long(req):
         raise FLError("result too large, narrow the request")
@@ -212,6 +216,9 @@ async def test_a_change_whose_answer_is_too_long_is_said_to_be_made(wired, monke
         await server._fl({"o": "set", "k": "mixer", "i": 7, "p": {"vol": 0.5}})
     with pytest.raises(ToolError) as read:
         await server._fl({"o": "list", "k": "mixer"})
+    assert "was made" not in str(read.value)
+    with pytest.raises(ToolError) as read:
+        await run_call("plugins.getPluginName")
     assert "was made" not in str(read.value)
 
 
@@ -856,6 +863,15 @@ async def test_a_transform_of_the_roll_keeps_all_the_notes_have(wired):
     assert out["queued"] == 2 and out["cleared"] is True
     inbox = json.loads((wired.dir / "inbox.json").read_text(encoding="utf-8"))
     assert inbox["notes"] == [[72, 0, 1, 100, {"slide": True, "c": 3}], [74, 1, 1, 1]]
+
+
+async def test_a_transform_with_replace_does_not_empty_the_roll(wired):
+    export(wired.dir, [[60, 0, 1, 100]])
+    out = await run("fl_notes", {"transform": "transpose=12", "replace": True})
+    assert out["queued"] == 1 and out["cleared"] is True
+    for other in ({"delete": [[60]]}, {"clear": "roll"}):
+        args = {"transform": "transpose=12", **other}
+        assert "send it alone" in await run("fl_notes", args, expect_error=True)
 
 
 @pytest.mark.parametrize(

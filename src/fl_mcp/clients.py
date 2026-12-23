@@ -716,6 +716,13 @@ def install_all(
     return results
 
 
+def failures(results: list[dict[str, Any]]) -> str:
+    """What went wrong in the answer of install_all, "" when nothing did."""
+    return "; ".join(
+        f"{r['label']}: {r.get('error') or 'failed'}" for r in results if not r.get("ok", True)
+    )
+
+
 def client_statuses(project: Path | None = None) -> list[dict[str, Any]]:
     """Inspect whether FL-MCP is registered in each supported AI client config."""
     out: list[dict[str, Any]] = []

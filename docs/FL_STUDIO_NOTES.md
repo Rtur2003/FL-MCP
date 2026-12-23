@@ -12,7 +12,7 @@ Empirical format and Win32 behavior notes verified on FL Studio 2024 / 2025 duri
 - **Background Capture & Keystrokes (`desk_win.py`)**:
   - Window thumbnails use `PrintWindow(hwnd, hdc, PW_RENDERFULLCONTENT=2)` with DWM frame cropping and all-black detection, allowing inspection without unminimizing or focusing FL in `stealth`/`polite` modes.
   - Key combos sent without focus attach to the target window's GUI thread (`GetWindowThreadProcessId` + `GUITHREADINFO.hwndFocus` + `AttachThreadInput`), update modifier states via `SetKeyboardState`, and post `WM_KEYDOWN` / `WM_KEYUP` (or `WM_SYSKEYDOWN`/`WM_SYSKEYUP` for Alt combinations) with `PostMessageW`.
-  - `GetLastInputInfo` tracks seconds since the user's last mouse or keyboard activity so `polite` mode waits (idle threshold 1.2 s) before requesting focus and restores the user's previous foreground window afterwards.
+  - `GetLastInputInfo` tracks seconds since the user's last mouse or keyboard activity so `polite` mode waits (idle threshold 1.5 s) before requesting focus and restores the user's previous foreground window afterwards.
 - **Context Menu Confirmation (`popupkeys.py`)**:
   - Browser item loading opens `TQuickPopupMenuWindow`. Confirming Item 1 tries `PostMessageW(VK_RETURN)` followed by client-coordinate `WM_MOUSEMOVE` / `WM_LBUTTONDOWN` / `WM_LBUTTONUP`; dismissing tries `VK_ESCAPE` followed by `WM_CANCELMODE`.
   - Physical cursor fallback (`SetCursorPos` + `mouse_event`, saving and restoring `GetCursorPos`) is disabled by default (`allow_cursor_fallback=False`) and only enabled in `foreground` mode.

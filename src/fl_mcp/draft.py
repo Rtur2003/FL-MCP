@@ -122,9 +122,9 @@ def set_on(flag: bool) -> dict[str, Any]:
     return brief()
 
 
-def add(tool: str, args: dict[str, Any], why: str, project: str = "") -> dict[str, Any]:
-    """Queue one tool call for `project`, when its name is known; returns the entry with its
-    number."""
+def add(tool: str, args: dict[str, Any], why: str, project: str | None = None) -> dict[str, Any]:
+    """Queue one tool call for `project`: "" is one that was never saved, None one that is not
+    known. Returns the entry with its number."""
     with _locked():
         state = dict(_load())
         if state.get("damaged"):
@@ -137,7 +137,7 @@ def add(tool: str, args: dict[str, Any], why: str, project: str = "") -> dict[st
             )
         state["serial"] = int(state["serial"]) + 1
         entry = {"n": state["serial"], "tool": tool, "args": args, "why": why, "t": time.time()}
-        if project:
+        if project is not None:
             entry["project"] = project
         json.dumps(entry)  # an argument that cannot be stored must fail here, not at apply
         state["queue"] = [*queue, entry]

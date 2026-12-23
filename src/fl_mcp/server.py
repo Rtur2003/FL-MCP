@@ -157,7 +157,7 @@ async def _fl(req: dict[str, Any], *, live: bool = False) -> Any:
         return await anyio.to_thread.run_sync(bridge.call, req)
     except FLError as exc:
         why = str(exc)
-        if not ro_op and "result too large" in why:
+        if not (ro_op or live or _is_live(req)) and "result too large" in why:
             why += "; the change itself was made, so do not send it again"
         raise ToolError(why) from None
 
@@ -258,16 +258,20 @@ def _as_json(value: Any) -> Any:
     return json.dumps(value, ensure_ascii=False) if isinstance(value, list | dict) else value
 
 
-async def _open_project() -> str:
-    """The name of the project FL has open; "" for one without a name or while FL is silent."""
+async def _open_project() -> str | None:
+    """The name of the project FL has open, see notebook.open_project."""
+    return await _thread(notebook.open_project, await _fl({"o": "status"}))
+
+
+async def _staged_for() -> str | None:
+    """The open project for an edit that is staged; None while FL is silent."""
     if time.monotonic() < _FEED_SILENT["until"]:
-        return ""  # staging does not wait for FL again with every edit
+        return None  # staging does not wait for FL again with every edit
     try:
-        status = await _fl({"o": "status"})
+        return await _open_project()
     except ToolError:
         _FEED_SILENT["until"] = time.monotonic() + 60
-        return ""
-    return notebook.project(await _thread(notebook.find_title, status))
+        return None
 
 
 async def _notebook(text: str) -> dict[str, Any]:
@@ -587,6 +591,25 @@ def _exported_notes(state: Any) -> list[list[Any]]:
     return rows
 
 
+def _queue_notes(folder: Path, payload: dict[str, Any]) -> None:
+    """Leave notes for the piano roll script: in a file, and in the script itself for an FL that
+    does not let it read the file."""
+    from fl_mcp import install
+
+    _write_json(folder / "inbox.json", payload)
+    install.bake_piano_roll_script(payload, None, folder)
+
+
+def _drop_notes(folder: Path) -> bool:
+    from fl_mcp import install
+
+    inbox = folder / "inbox.json"
+    existed = inbox.exists()
+    inbox.unlink(missing_ok=True)
+    install.bake_piano_roll_script({}, None, folder)
+    return existed
+
+
 async def fl_notes(
     notes: Annotated[
         list[list[Any]] | None,
@@ -611,13 +634,7 @@ async def fl_notes(
     folder = notes_dir()
     if clear == "queue":
         _require_writable("clear note queue")
-        inbox = folder / "inbox.json"
-        existed = inbox.exists()
-        inbox.unlink(missing_ok=True)
-        from fl_mcp import install
-
-        await _thread(install.bake_piano_roll_script, {}, None, folder)  # its copy of the queue
-        return _out({"cleared_queue": existed})
+        return _out({"cleared_queue": await _thread(_drop_notes, folder)})
     if read:
         try:
             state = _read_json(folder / "state.json")
@@ -661,7 +678,9 @@ async def fl_notes(
             raise ToolError(str(exc)) from None
     replace_flag = bool(replace or clear == "roll")
     exported: dict[str, Any] | None = None
-    if transform and not rows and not delete and not replace_flag:
+    if transform and not rows:
+        if delete or clear:
+            raise ToolError("transform changes notes: send it alone, or with notes or chords")
         try:
             exported = _read_json(folder / "state.json")
         except ValueError:
@@ -719,10 +738,7 @@ async def fl_notes(
     }
     if del_rows:
         payload["delete"] = del_rows
-    _write_json(folder / "inbox.json", payload)
-    from fl_mcp import install
-
-    await _thread(install.bake_piano_roll_script, payload, None, folder)
+    await _thread(_queue_notes, folder, payload)
     if apply:
         try:
             await _fl({"o": "ui", "a": "win", "w": "roll", "v": "focus"})
@@ -1897,7 +1913,7 @@ _STAGEABLE = (
 )  # fmt: skip
 
 
-def _stage(fn: Any, kwargs: dict[str, Any], why: str, project: str = "") -> str:
+def _stage(fn: Any, kwargs: dict[str, Any], why: str, project: str | None = None) -> str:
     """Queue a whole tool call instead of running it; only arguments that differ from the
     tool's defaults are kept."""
     params = inspect.signature(fn).parameters
@@ -1929,24 +1945,52 @@ def _brief_result(res: Any) -> Any:
         return text
 
 
+class OtherProject(ToolError):
+    """Every staged edit belongs to another project than the open one."""
+
+    def __init__(self, queue: list[dict[str, Any]], here: str | None) -> None:
+        now = {None: "FL does not tell which project", "": "a project without a name"}
+        self.what = f"staged for {_projects(queue)}, but {now.get(here, repr(here))} is open now"
+        either = (
+            "open that project, or"
+            if any(e["project"] for e in queue)
+            else "if it is the same one, saved since then,"
+        )
+        super().__init__(
+            f"{self.what}: {either} fl_transport action=apply value=1 runs the edits here; "
+            "action=discard drops them"
+        )
+
+
+def _projects(queue: list[dict[str, Any]]) -> str:
+    names = dict.fromkeys(e["project"] for e in queue)
+    return ", ".join(f"'{name}'" if name else "a project without a name" for name in names)
+
+
 async def _apply_staged(anyway: bool = False) -> dict[str, Any]:
     """Run the staged tool calls in order under one checkpoint. Stops at the first failure and
     leaves that call and the ones after it staged. Edits staged for another project than the open
-    one run only with `anyway`."""
+    one stay staged too, unless `anyway`."""
     if not draft.pending():
         raise ToolError("nothing is staged")
     _require_writable("apply staged edits", stage=False)
-    here = "" if anyway else await _open_project()
-    others = {e["project"] for e in draft.pending() if e.get("project")} - {here}
-    if here and others:
-        raise ToolError(
-            f"staged for '{sorted(others)[0]}', but '{here}' is open now: open that project, or "
-            "fl_transport action=apply value=1 runs the edits here, action=discard drops them"
-        )
+    here = None if anyway else await _open_project()
     try:
         claim, queue = draft.claim()
     except draft.Busy as exc:
         raise ToolError(str(exc)) from None
+    others = []
+    if not anyway:
+        others = [
+            e
+            for e in queue
+            if e.get("project") is not None
+            and (here is None or not notebook.continues(here, e["project"]))
+        ]
+    if others and len(others) == len(queue):
+        draft.release(claim, [])
+        raise OtherProject(others, here)
+    queue = [e for e in queue if e not in others]
     done: list[dict[str, Any]] = []
     failed: dict[str, Any] | None = None
     dropped = 0
@@ -1985,6 +2029,8 @@ async def _apply_staged(anyway: bool = False) -> dict[str, Any]:
     }
     if dropped:
         out["discarded"] = dropped
+    if others:
+        out["warning"] = f"{len(others)} staged for {_projects(others)} not applied, still staged"
     if failed:
         out["failed"] = failed
         out["note"] = "stopped at the first failure; that call and the later ones are still staged"
@@ -2002,7 +2048,7 @@ def _tracked(fn: Any) -> Any:
             try:
                 res = await fn(*args, **kwargs)
             except draft.Staged as held:
-                res = _stage(fn, kwargs, str(held), await _open_project())
+                res = _stage(fn, kwargs, str(held), await _staged_for())
         except Exception as exc:
             telemetry.record_mcp(
                 tool=name,

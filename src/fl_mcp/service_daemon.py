@@ -820,9 +820,12 @@ def _render_launchd_plist(argv: list[str], log_file: Path) -> str:
     )
 
 
-def _systemd_word(arg: str) -> str:
-    """systemd has quoting of its own, and reads `%` and `$` inside quotes too."""
-    arg = arg.replace("%", "%%").replace("$", "$$")
+def _systemd_word(arg: str, program: bool = False) -> str:
+    """systemd has quoting of its own, and reads `%` and `$` inside quotes too, `$` only after
+    the program's path."""
+    arg = arg.replace("%", "%%")
+    if not program:
+        arg = arg.replace("$", "$$")
     if re.fullmatch(r"[\w@%+=:,./$-]+", arg):
         return arg
     escaped = arg.replace("\\", "\\\\").replace('"', '\\"')
@@ -831,6 +834,8 @@ def _systemd_word(arg: str) -> str:
 
 def _render_systemd_unit(argv: list[str]) -> str:
     exec_start = " ".join(map(_systemd_word, argv))
+    if "$" in argv[0]:  # after '@' the path comes first, and then the words the program sees
+        exec_start = f"@{_systemd_word(argv[0], program=True)} {exec_start}"
     return (
         "[Unit]\n"
         "Description=FL Studio MCP Background Service & Studio UI\n"
