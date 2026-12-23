@@ -92,6 +92,7 @@ The last column comes from the tool lists of the tagged releases, compared by th
 - **A score in seconds keeps its notes.** The harmony solver was always on. Add `"resolve_harmony": true` to a score that was tuned by ear with it.
 - **A score in seconds with a `tempo_map`** is laid out along that map. A score whose times were corrected by hand for the old error has to go back to real seconds.
 - **`fl_produce(action="arrange")` keeps audio and automation clips.** `replace_playlist=true` drops them, as before.
+- **`fl_audio(action="render", split_mixer=true)` writes the stems.** It wrote one mix. FL renders the project once more for each mixer track that plays, so a song with six tracks takes about seven times as long as its mix.
 
 ## 0.7.1 to 1.0.0
 
