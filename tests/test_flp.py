@@ -711,6 +711,20 @@ def test_a_project_without_those_faults_is_not_touched():
     assert not any("arrangement" in line for line in named.mend())
 
 
+def test_a_channel_on_an_insert_the_mixer_lacks_is_named_and_mended():
+    p = Flp.parse(template(version="25.2.5.5319", sampler=True, inserts=17))
+    p.add_sampler("Cymbals", "C:/c.wav", 16)
+    route = next(e for e in reversed(p.events) if e.id in (flp.CHAN_ROUTE, flp.CHAN_ROUTE_16))
+    route.data, route.raw = (b"\x11" if route.id == flp.CHAN_ROUTE else b"\x11\0"), None
+    said = "channels play into mixer inserts the project does not have (0..16): 17"
+    assert said in p.verify()["warnings"]
+    assert p.mend() == ["the mixer got its inserts after 16, which channels play into"]
+    p = Flp.parse(p.dumps())
+    assert p.last_insert() == 17 and p.mend() == [] and said not in p.verify()["warnings"]
+    old = Flp.parse(template(inserts=126))
+    assert old.last_insert() == 125 and old.add_inserts(200) is False
+
+
 def test_names_and_colours_of_a_hand_written_project_reach_fl():
     """Measured on FL 25.2.5: a channel without the generator bit is called after its sample, and a
     project without insert blocks has no mixer names."""

@@ -31,6 +31,7 @@ NEW_CHAN, CHAN_TYPE, CHAN_NAME, PLUGIN_NAME, SAMPLE_PATH = 64, 21, 203, 201, 196
 INSERT_NAME = 204
 INSERT_OUTPUT, INSERT_FLAGS = 147, 236  # last and first event of a mixer insert's block
 INSERT_ROUTES = 235  # one byte per target insert: 1 = this insert plays into it
+MIXER_BLOCKS = 103  # how many insert blocks follow, with the master and the current track
 SLOT_END = 98  # closes one of the ten effect slots of an insert; the effect's events precede it
 PLUGIN_FLAGS, PLUGIN_PARAMS = 212, 213
 CHAN_ROUTE, CHAN_ROUTE_16, CHAN_COLOR, CHAN_LEVELS = 22, 104, 128, 219  # insert, RGB, pan/vol
@@ -566,6 +567,7 @@ class Flp:
         limit = self._max_insert()
         if not 0 <= insert <= limit:
             raise FlpError(f"insert must be 0-{limit}")
+        self.add_inserts(insert)
         spans = self._channel_spans()
         start, stop = spans[seed_iid]
         block = [
@@ -1192,7 +1194,7 @@ class Flp:
         if ev is not None:
             ev.data, ev.raw = _utf16(name), None
             return True
-        blocks = [i for i, e in enumerate(self.events) if e.id == INSERT_FLAGS]
+        blocks = self._insert_blocks()
         if not 0 <= insert < len(blocks):
             return False
         self.events.insert(blocks[insert], Event(INSERT_NAME, _utf16(name)))
@@ -1260,9 +1262,36 @@ class Flp:
         raw = max(0, min(12800, int(round(max(0.0, min(1.0, float(level))) * 12800))))
         return self.patch_init_events({(src_insert, 0x2000 + int(dst_insert)): raw})
 
+    def _insert_blocks(self) -> list[int]:
+        """Where the block of each mixer insert starts, the master first. The last block of a
+        mixer is no insert: it holds FL's "Current" track, which does not play into the master."""
+        return [i for i, e in enumerate(self.events) if e.id == INSERT_FLAGS][:-1]
+
     def last_insert(self) -> int:
-        blocks = sum(e.id == INSERT_FLAGS for e in self.events)
-        return blocks - 1 if blocks else self._max_insert()
+        return len(self._insert_blocks()) - 1 if self._has_mixer() else self._max_insert()
+
+    def _has_mixer(self) -> bool:
+        return any(e.id == INSERT_FLAGS for e in self.events)
+
+    def add_inserts(self, last: int) -> bool:
+        """Give the mixer its inserts up to `last`. FL 25 saves as many as a project has, often
+        16; a channel can go to a higher one only when the file holds it."""
+        more = min(last, self._max_insert()) - self.last_insert()
+        if more <= 0:
+            return False
+        ends = [i for i, e in enumerate(self.events) if e.id == INSERT_OUTPUT]
+        blank = {INSERT_FLAGS: struct.pack("<III", 0, 0x4C, 0), INSERT_ROUTES: b"\x01"}
+        plain = (INSERT_FLAGS, SLOT_END, INSERT_ROUTES, 165, 166, 49, 154, INSERT_OUTPUT)
+        current = self.events[ends[-2] + 1 : ends[-1] + 1]
+        lead = current[:1] if current[0].id == 42 else []
+        block = [*lead, *(e for e in current if e.id in plain)]
+        self.events[ends[-2] + 1 : ends[-2] + 1] = [
+            Event(e.id, blank.get(e.id, e.data)) for _ in range(more) for e in block
+        ]
+        count = self.first(MIXER_BLOCKS)
+        if count is not None:
+            count.data, count.raw = struct.pack("<H", len(ends) + more), None
+        return True
 
     def need_insert(self, insert: int) -> None:
         last = self.last_insert()
@@ -1301,7 +1330,7 @@ class Flp:
 
     def _route(self, insert: int, target: int) -> None:
         """Open the route from one insert to another; FL ignores a send level without it."""
-        blocks = [i for i, e in enumerate(self.events) if e.id == INSERT_FLAGS]
+        blocks = self._insert_blocks()
         if not blocks:  # every project FL saves has them
             return
         if not (0 <= insert < len(blocks) and 0 <= target < len(blocks)):
@@ -1330,7 +1359,7 @@ class Flp:
     ) -> tuple[Event | None, int, tuple[int, int] | None]:
         """(state event, slot) of the effect `name` on an insert, and (event index, slot) of the
         first free slot."""
-        blocks = [i for i, e in enumerate(self.events) if e.id == INSERT_FLAGS]
+        blocks = self._insert_blocks()
         if not 0 <= insert < len(blocks):
             raise FlpError(f"mixer insert {insert} is not in the project (0..{len(blocks) - 1})")
         free: tuple[int, int] | None = None
@@ -1467,6 +1496,7 @@ class Flp:
         limit = self._max_insert()
         if not 0 <= insert <= limit:
             raise FlpError(f"insert must be 0-{limit}")
+        self.add_inserts(insert)
 
         def _put(eid: int, data: bytes) -> None:
             for k, e in enumerate(block):
@@ -1584,9 +1614,12 @@ class Flp:
             del self.events[k]
         if stray:
             done.append("a name that belongs to nothing is gone: FL gave it to the last channel")
-        if not any(ev.id == INSERT_FLAGS for ev in self.events):
+        if not self._has_mixer():
             self._add_mixer()
             done.append("the mixer got its inserts, so names, sends and effects reach FL")
+        last = self.last_insert()
+        if self.add_inserts(max(self.inserts_in_use(), default=0)):
+            done.append(f"the mixer got its inserts after {last}, which channels play into")
         return done
 
     def _add_mixer(self) -> None:
@@ -1623,6 +1656,13 @@ class Flp:
         blank = self._blank_samplers()
         if blank:
             out.append(f"{len(blank)} Sampler channels have blank settings and play silence")
+        last = self.last_insert()
+        beyond = sorted(n for n in self.inserts_in_use() if n > last)
+        if beyond:
+            out.append(
+                f"channels play into mixer inserts the project does not have (0..{last}): "
+                + ", ".join(map(str, beyond))
+            )
         if self.first(PLAYLIST) is None:
             return out
         items = self.playlist_items()
@@ -1706,10 +1746,9 @@ class Flp:
         *,
         track: int | None = None,
         arrangement: int = 0,
-        missing: Collection[int] = (),
     ) -> dict[str, Any]:
         """Write event automation lanes, {REC id: [(tick, raw value), ...]}, to one pattern.
-        A mixer insert the project does not have is refused, except those in `missing`.
+        A mixer insert the project does not have is refused.
 
         The lanes live in a pattern named "Automation" that holds no notes. FL plays pattern
         event data from the playlist only, so the pattern gets a clip at tick 0 on a free
@@ -1720,8 +1759,7 @@ class Flp:
             if not 0 <= int(rid) <= 0xFFFFFFFF:
                 raise FlpError(f"automation id {rid} is out of range")
             if NEW_MIXER <= rid >> 16 < NEW_MIXER + 501 * 0x40:
-                if (insert := ((rid >> 16) - NEW_MIXER) // 0x40) not in missing:
-                    self.need_insert(insert)
+                self.need_insert(((rid >> 16) - NEW_MIXER) // 0x40)
                 rid -= (NEW_MIXER - self.mixer_ids()) << 16
             for tick, val in pts:
                 if int(tick) < 0 or not -(2**31) <= int(val) < 2**31:
@@ -2596,7 +2634,6 @@ def build_from_score(
     donor = Flp.open(donor_flp) if donor_flp else None
     has_local_sampler = any(c.kind == "sampler" for c in flp.channels())
     ch_iids: dict[str, int] = {}
-    last, beyond = flp.last_insert(), {}  # what goes to an insert the project does not have
 
     for idx, (key, spec) in enumerate(zip(keys, ch_specs, strict=True)):
         label = str(spec.get("name") or key)
@@ -2639,13 +2676,13 @@ def build_from_score(
                         struct.pack_into("<I", buf, 4, round(vol * 12800))
                         ev.data, ev.raw = bytes(buf), None
         ch_iids[key] = iid
-        if insert > last:
-            beyond.setdefault(insert, f"channel '{label}'")
         if spec.get("enabled") is False:
             flp.set_channel_enabled(iid, False)
         flp.rename_insert(insert, label)
 
     # Apply offline mixer inserts & optional send-bus Reeverb 2
+    hall = score["hall"].get("insert") if isinstance(score.get("hall"), dict) else None
+    flp.add_inserts(max(map(int, [*(score.get("inserts") or {}), hall or 0])))
     for ins_k, ins_cfg in (score.get("inserts") or {}).items():
         if isinstance(ins_cfg, dict):
             flp.set_insert(
@@ -2738,9 +2775,6 @@ def build_from_score(
         flp.set_tempo(tempo[0][1])
         lanes[REC_TEMPO] = [(t, round(v * 1000)) for t, v in tempo]
     audio_clips = _add_score_audio(flp, audio_specs, to_tick, tempo)
-    for spec in audio_specs:
-        if (insert := int(spec.get("insert") or 0)) > last:
-            beyond.setdefault(insert, f"audio '{spec.get('wav') or spec.get('sample')}'")
 
     ends = [c[0] + c[2] for c in clips] + [c["ticks"][1] for c in audio_clips]
     end_tk = max(ends, default=int(round(to_tick(max_end_unit))))
@@ -2750,7 +2784,7 @@ def build_from_score(
         rid: [(min(t, end_tk - 1), v) for t, v in p if t <= end_tk] for rid, p in lanes.items()
     }
     if any(lanes.values()):
-        auto_report = flp.set_automation(lanes, missing=beyond)
+        auto_report = flp.set_automation(lanes)
     flp.set_end_marker(end_tk, create=True)
     for s_start, s_name in sec_list:  # after it: a section called "End" is not the end marker
         flp.add_marker(int(round(to_tick(s_start))), s_name)
@@ -2773,12 +2807,4 @@ def build_from_score(
         "melody_audit": melody_audit,
         "automation": auto_report,
         **({"mended": mended} if mended else {}),
-        **(
-            {
-                "warning": f"the project has the mixer inserts 0 to {last}, and this goes to "
-                "others: " + ", ".join(f"{who} to {n}" for n, who in beyond.items())
-            }
-            if beyond
-            else {}
-        ),
     }
