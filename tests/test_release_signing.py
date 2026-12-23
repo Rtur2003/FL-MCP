@@ -308,7 +308,13 @@ def test_the_workflows_need_no_stored_key_and_put_no_outside_text_into_a_shell()
                     assert re.fullmatch(r"[0-9a-f]{40}", version), owner
 
 
-@pytest.mark.skipif(os.name == "nt" and "FL_MCP_BASH" not in os.environ, reason="needs bash")
+# "bash" on Windows can be the one of WSL, which GitHub's machines have without a Linux in it
+needs_bash = pytest.mark.skipif(
+    os.name == "nt" and "FL_MCP_BASH" not in os.environ, reason="needs bash"
+)
+
+
+@needs_bash
 @pytest.mark.parametrize(("bad", "code"), [("", 0), ("x.zip", 1), ("SHA256SUMS.txt", 1)])
 def test_one_bad_signature_stops_the_release(steps, tmp_path, bad, code):
     """Runs the step itself with a gh that refuses one file."""
@@ -352,6 +358,7 @@ def test_the_docs_workflow_checks_before_it_uploads_and_deploys_only_main():
     assert publishes["if"] == "steps.pages.outputs.on == 'true'"
 
 
+@needs_bash
 @pytest.mark.parametrize(
     ("answer", "code", "on"),
     [
