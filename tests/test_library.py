@@ -103,6 +103,28 @@ def packs(tmp_path, monkeypatch):
         ("Loops/Anything.wav", "loop"),
         ("x/Random Noise Thing.wav", "fx"),
         ("x/Mystery 12.wav", "other"),
+        ("Kits/Rock/snare2_oh 02.wav", "snare"),
+        ("Kits/Rock/tom1_oh 20.wav", "perc"),
+        ("Kits/Rock/hatpedal 06 soft.wav", "hat"),
+        ("Kits/Rock/hatopen2 09 medium.wav", "ohat"),
+        ("Hi Hats/FPC_OHH_Gi_03.wav", "ohat"),
+        ("Dirt-808bd/BD2500.WAV", "kick"),
+        ("Dirt-808cy/CY1000.WAV", "cymbal"),
+        ("Dirt-808oh/OH50.WAV", "ohat"),
+        ("TR-808-Oramics/05.HC.808.wav", "perc"),
+        ("TR-808-Oramics/01.CH.808.wav", "hat"),
+        ("TR-808-Oramics/09.CY.808.wav", "cymbal"),
+        ("TR-808-Oramics/14.SD5.808.wav", "snare"),
+        ("TR-808-Oramics/take 3.wav", "other"),
+        ("808s/Spinz.wav", "bass"),
+        ("x/Bass Drum 1.wav", "kick"),
+        ("x/Bass Pick C1.wav", "bass"),
+        ("Drums/Cymbals/707 Ride.wav", "cymbal"),
+        ("Kits/Groove Bias/ride 1 v1 rr1.wav", "cymbal"),
+        ("Legacy/FX/FLS_Glass Break_02.wav", "fx"),
+        ("Packs/Loops/DL_Ride Break.wav", "loop"),
+        ("Strings Solo/VRZ Full Strings.wav", "other"),
+        ("Packs/Vocals/Laurie Webb Baby.wav", "vocal"),
     ],
 )
 def test_samples_get_a_role_from_their_name_and_folders(path, role):
@@ -188,6 +210,20 @@ def test_scanning_indexes_audio_and_counts_roles(packs):
     assert out["by_role"]["kick"] == 3 and out["by_role"]["loop"] == 1
     assert out["truncated"] is False and out["hint"] == ""
     assert library.index_path().is_file()
+
+
+def test_an_older_index_is_read_with_the_roles_of_now(packs):
+    write(packs / "Drums" / "Kits" / "Rock" / "snare2 01.wav", noise(0.2, 14))
+    library.scan()
+    file = library.index_path()
+    index = json.loads(file.read_text(encoding="utf-8"))
+    sample = next(s for s in index["samples"] if s["p"].endswith("snare2 01.wav"))
+    assert (sample["r"], sample["k"]) == ("snare", "Rock"), "each kit is a pack of its own"
+    index["v"], sample["r"], sample["k"] = 1, "other", "Kits"
+    file.write_text(json.dumps(index), encoding="utf-8")
+    assert "Rock" in {g["k"] for g in library.find("snare")}
+    again = json.loads(file.read_text(encoding="utf-8"))
+    assert again["v"] == library.VERSION and again["samples"] == library.load()["samples"]
 
 
 def test_nothing_to_scan_is_explained(tmp_path, monkeypatch):

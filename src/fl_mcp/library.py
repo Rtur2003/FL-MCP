@@ -10,9 +10,11 @@ import contextlib
 import json
 import os
 import random
+import re
 import time
 import wave
 from array import array
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -20,12 +22,36 @@ from fl_mcp import paths, samplefile
 
 SAMPLE_EXT = {".wav", ".flac", ".ogg", ".mp3", ".aif", ".aiff"}
 MAX_FILES = 80_000
+VERSION = 2  # of the roles and packs in the index
 
 ROLE_TOKENS = {
     "kick": {"kick", "kicks", "bd", "bassdrum", "kik"},
     "snare": {"snare", "snares", "sd", "snr"},
     "clap": {"clap", "claps", "cp", "handclap"},
-    "hat": {"hat", "hats", "hihat", "hihats", "hh", "chh", "closedhat"},
+    "hat": {
+        "hat",
+        "hats",
+        "hihat",
+        "hihats",
+        "hh",
+        "chh",
+        "ohh",
+        "closedhat",
+        "openhat",
+        "hatpedal",
+        "hatclosed",
+        "hatopen",
+    },
+    "cymbal": {
+        "cymbal",
+        "cymbals",
+        "ride",
+        "rides",
+        "ridebell",
+        "splash",
+        "china",
+        "crashride",
+    },
     "perc": {
         "perc",
         "percs",
@@ -65,19 +91,29 @@ ROLE_TOKENS = {
     "vocal": {"vocal", "vocals", "vox", "voice", "acapella", "chant"},
 }
 DRUMS = ("kick", "snare", "clap", "hat", "ohat", "perc")
-LOOP_TOKENS = {"loop", "loops", "bpm", "full", "break", "breaks", "groove"}
-GENRE_WORDS = {
-    "house": ["house", "club", "disco", "funky"],
-    "techno": ["techno", "industrial", "warehouse"],
-    "trance": ["trance", "uplifting", "psy"],
+# a name says these before the others: a "Snare Reverse" is no fx, a "808 Clap" no bass
+HITS = ("kick", "snare", "clap", "perc", "cymbal")
+REST = ("bass", "fx", "chords", "pad", "lead", "vocal")
+# how drum machine samples are named: 05.HC.808.wav is the high conga of the TR-808
+DRUM_MACHINES = {"505", "606", "707", "727", "808", "909"}
+MACHINE_CODES = {
+    "oh": "ohat", "ch": "hat", "cy": "cymbal", "rs": "perc", "cb": "perc", "cl": "perc",
+    "ma": "perc", "hc": "perc", "mc": "perc", "lc": "perc", "ht": "perc", "mt": "perc",
+    "lt": "perc",
+}  # fmt: skip
+LOOP_TOKENS = {"loop", "loops", "bpm", "break", "breaks", "groove"}
+GENRE_WORDS = {  # and the drum machines a genre is known for
+    "house": ["house", "club", "disco", "funky", "909", "707"],
+    "techno": ["techno", "industrial", "warehouse", "909"],
+    "trance": ["trance", "uplifting", "psy", "909"],
     "dnb": ["dnb", "jungle", "drum and bass", "breakbeat", "amen"],
     "dubstep": ["dubstep", "riddim", "wobble", "bass music"],
     "trap": ["trap", "808", "dark", "drill", "hard"],
     "hicaz_trap": ["trap", "808", "oriental", "arabic", "dark"],
-    "boom_bap": ["boom", "bap", "hiphop", "hip hop", "dusty", "vinyl", "90s"],
-    "lofi": ["lofi", "lo-fi", "vinyl", "dusty", "chill", "mellow"],
+    "boom_bap": ["boom", "bap", "hiphop", "sp1200", "mpc", "dusty", "vinyl", "90s"],
+    "lofi": ["lofi", "sp1200", "vinyl", "dusty", "chill", "mellow"],
     "pop": ["pop", "clean", "bright", "modern"],
-    "synthwave": ["synthwave", "retro", "80s", "analog", "gated"],
+    "synthwave": ["synthwave", "retro", "80s", "analog", "gated", "linn", "707"],
     "reggaeton": ["reggaeton", "latin", "dembow", "perreo"],
 }
 # what a role sounds like: (min s, max s, low-end share, brightness Hz low, high), 0 = unbounded
@@ -88,6 +124,7 @@ SHAPE = {
     "hat": (0.01, 0.6, 0.0, 3500, 0),
     "ohat": (0.15, 2.0, 0.0, 3000, 0),
     "perc": (0.02, 2.0, 0.0, 0, 0),
+    "cymbal": (0.3, 8.0, 0.0, 2500, 0),
     "bass": (0.25, 5.0, 0.55, 0, 1500),
 }
 
@@ -119,6 +156,7 @@ GENERIC_FOLDERS = {
     "sounds",
     "hits",
     "sfx",
+    "kits",
 }
 
 
@@ -136,26 +174,45 @@ def pack_of(path: Path, root: Path) -> str:
     return root.name
 
 
-def classify_name(path: Path) -> str:
-    """kick, snare, clap, hat, ohat, perc, bass, fx, chords, pad, lead, vocal, loop or other."""
-    parts = [*path.parent.parts[-3:], path.stem]
-    low = [t for part in parts for t in tokens(part)]
-    stem = set(tokens(path.stem))
-    folder = set(t for part in path.parent.parts[-2:] for t in tokens(part))
-    if stem & LOOP_TOKENS or (
-        folder & LOOP_TOKENS and not stem & set().union(*ROLE_TOKENS.values())
-    ):
-        return "loop"
-    pool = stem or set(low)
-    if pool & ROLE_TOKENS["hat"] or "hihat" in "".join(low):
-        return "ohat" if pool & {"open", "opened", "ohat", "oh"} else "hat"
-    for role in ("kick", "snare", "clap", "perc", "bass", "fx", "chords", "pad", "lead", "vocal"):
-        if pool & ROLE_TOKENS[role]:
+def _words(text: str) -> set[str]:
+    """The words of a name, and their letters and numbers apart: "Snare2" is a snare, and
+    "BD2500" a bass drum."""
+    found = tokens(text)
+    out = {*found, *(["bassdrum"] if "bassdrum" in "".join(found) else [])}
+    for word in found:
+        out |= {part for part in re.findall(r"[^\W\d_]+|\d+", word) if len(part) > 1}
+    return out
+
+
+def _role(words: set[str], wanted: Iterable[str]) -> str | None:
+    if words & ROLE_TOKENS["hat"]:
+        return "ohat" if words & {"open", "opened", "openhat", "hatopen", "oh", "ohh"} else "hat"
+    for role in wanted:
+        if words & ROLE_TOKENS[role]:
             return role
-    for role in ("kick", "snare", "clap", "hat", "perc", "bass", "fx"):  # the folder says it
-        if folder & ROLE_TOKENS[role]:
-            return "ohat" if role == "hat" and folder & {"open", "opened"} else role
-    return "other"
+    return None
+
+
+def classify_name(path: Path) -> str:
+    """A role of ROLE_TOKENS, ohat, loop or other."""
+    stem = _words(path.stem)
+    folder = set().union(*(_words(part) for part in path.parent.parts[-2:]))
+    found = _role(stem, HITS)
+    if stem & LOOP_TOKENS or (folder & LOOP_TOKENS and not (found or _role(stem, REST))):
+        only_a_word = not stem & LOOP_TOKENS - {"break", "breaks"}
+        return "fx" if only_a_word and folder & ROLE_TOKENS["fx"] else "loop"
+    if found:
+        return found
+    machine = (stem | folder) & DRUM_MACHINES
+    if machine and (code := next((c for c in MACHINE_CODES if c in stem), None)):
+        return MACHINE_CODES[code]
+    if found := _role(stem, REST):
+        return found
+    if machine and (code := next((c for c in MACHINE_CODES if c in folder), None)):
+        return MACHINE_CODES[code]
+    if "tr" in folder:  # TR-808 is the machine, 808s are bass sounds
+        folder -= ROLE_TOKENS["bass"]
+    return _role(folder, (*HITS, *REST)) or "other"
 
 
 # ---------------------------------------------------------------- audio features
@@ -447,7 +504,7 @@ def scan(budget: float = 60.0) -> dict[str, Any]:
             break
     plugins, presets = _scan_plugins_and_presets()
     index = {
-        "v": 1,
+        "v": VERSION,
         "at": int(time.time()),
         "roots": [str(r) for r in roots],
         "samples": files,
@@ -464,9 +521,19 @@ def scan(budget: float = 60.0) -> dict[str, Any]:
 
 def load() -> dict[str, Any]:
     try:
-        return json.loads(index_path().read_text(encoding="utf-8"))
+        index = json.loads(index_path().read_text(encoding="utf-8"))
     except (OSError, ValueError):
         raise ValueError("no library index yet: run fl_library action=scan first") from None
+    if index.get("v") != VERSION:  # names were read in another way when it was written
+        roots = [Path(root) for root in index["roots"]]
+        for s in index["samples"]:
+            path = Path(s["p"])
+            root = next((r for r in roots if r in path.parents), path.parent)
+            s.update(r=classify_name(path), k=pack_of(path, root))
+        index["v"] = VERSION
+        with contextlib.suppress(OSError):
+            paths.write_whole(index_path(), json.dumps(index, separators=(",", ":")))
+    return index
 
 
 def summary(index: dict[str, Any]) -> dict[str, Any]:
