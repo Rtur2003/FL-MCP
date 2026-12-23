@@ -2,6 +2,8 @@
 
 import math
 import os
+import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -653,6 +655,35 @@ def test_hidden_popen_creates_isolated_desktop_and_cleans_handles(monkeypatch):
         render._CREATE_NO_WINDOW | render._BELOW_NORMAL_PRIORITY_CLASS
     )
     assert popen_args["startupinfo"].wShowWindow == render._SW_HIDE
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="needs Windows")
+def test_an_unseen_program_ends_with_the_one_that_started_it():
+    """FL stayed for hours, without a window, after the server that rendered was ended."""
+    import ctypes
+
+    code = (
+        "import subprocess, sys, time; from fl_mcp import render; "
+        "cmd = subprocess.list2cmdline([sys.executable, '-c', 'import time; time.sleep(60)']); "
+        "p = render.hidden_popen(cmd); "
+        "import ctypes; print(ctypes.windll.kernel32.GetProcessId(p.hproc), p.job, flush=True); "
+        "time.sleep(60)"
+    )
+    owner = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)
+    try:
+        pid, job = map(int, owner.stdout.readline().split())
+        if not job:
+            pytest.skip("this Windows allows no job")
+        k32 = ctypes.WinDLL("kernel32")
+        k32.OpenProcess.restype = ctypes.c_void_p
+        handle = ctypes.c_void_p(k32.OpenProcess(0x00100000, False, pid))  # SYNCHRONIZE
+        assert handle.value and k32.WaitForSingleObject(handle, 200) != 0, "it runs"
+        owner.kill()
+        assert k32.WaitForSingleObject(handle, 15000) == 0, "it ended with its owner"
+        k32.CloseHandle(handle)
+    finally:
+        owner.kill()
+        owner.communicate()
 
 
 def desktop_render(tmp_path, monkeypatch, looks, writes_at=None, timeout=60):

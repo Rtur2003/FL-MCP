@@ -39,6 +39,7 @@ All notable changes to FL-MCP are documented here. The format follows
 - **After `plan=restore`** the clips have the numbers they had when that backup was made, so an earlier list is right again.
 - **`points` with `replace` and `set` together** dropped the `set` part. Removing the point at beat 0, or a curve on it, now says what FL does there.
 - **A clip of another arrangement** is named as such instead of "no clip has the number". A mixer insert that the project does not have is refused instead of written.
+- **A render left FL Studio running, without a window,** when the AI client or the server was ended in the middle of it. That FL ends with them now.
 - **Audio with broken samples (NaN or infinite)** was reported as silent and fine. It is refused now, with the time of the first one, because a plugin in the project sends them.
 - **Clipping was counted across channels**: hot samples that alternate between left and right are no clipping.
 - **`compare` with a reference at a low sample rate** advised to lift the air and cut the bass. Only the range both files can hold is compared.

@@ -38,6 +38,8 @@ _CREATE_NO_WINDOW = 0x08000000
 _BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
 _DESKTOP_ALL = 0x000F01FF
 _WAIT_OBJECT_0 = 0x00000000
+_KILL_ON_JOB_CLOSE = 0x00002000
+_EXTENDED_LIMITS = 9  # JobObjectExtendedLimitInformation
 _WM_CLOSE = 0x0010
 _FL_MAIN = "TFruityLoopsMainForm"
 _DIALOGS = ("TMsgForm", "#32770")  # FL's own message box and the one Windows draws
@@ -81,11 +83,63 @@ class _PROCESS_INFORMATION(ctypes.Structure):
     ]
 
 
+class _JOB_LIMITS(ctypes.Structure):  # JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+    _fields_ = [
+        ("PerProcessUserTimeLimit", ctypes.c_int64),
+        ("PerJobUserTimeLimit", ctypes.c_int64),
+        ("LimitFlags", wintypes.DWORD),
+        ("MinimumWorkingSetSize", ctypes.c_size_t),
+        ("MaximumWorkingSetSize", ctypes.c_size_t),
+        ("ActiveProcessLimit", wintypes.DWORD),
+        ("Affinity", ctypes.c_size_t),
+        ("PriorityClass", wintypes.DWORD),
+        ("SchedulingClass", wintypes.DWORD),
+        ("IoInfo", ctypes.c_uint64 * 6),
+        ("ProcessMemoryLimit", ctypes.c_size_t),
+        ("JobMemoryLimit", ctypes.c_size_t),
+        ("PeakProcessMemoryUsed", ctypes.c_size_t),
+        ("PeakJobMemoryUsed", ctypes.c_size_t),
+    ]
+
+
+def _ends_with_us(hproc: int) -> int:
+    """Put a process into a job that ends it when this program ends, however that happens.
+
+    Returns the job's handle, 0 when Windows does not allow it."""
+    try:
+        k32 = ctypes.WinDLL("kernel32")
+        k32.CreateJobObjectW.restype = wintypes.HANDLE
+        k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+        k32.SetInformationJobObject.argtypes = [
+            wintypes.HANDLE,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+        ]
+        k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        job = k32.CreateJobObjectW(None, None)
+        if not job:
+            return 0
+        limits = _JOB_LIMITS(LimitFlags=_KILL_ON_JOB_CLOSE)
+        if k32.SetInformationJobObject(
+            job, _EXTENDED_LIMITS, ctypes.byref(limits), ctypes.sizeof(limits)
+        ) and k32.AssignProcessToJobObject(job, hproc):
+            return int(job)
+        k32.CloseHandle(job)
+    except Exception:
+        pass
+    return 0
+
+
 class _DesktopProcess:
     """Handle to a Windows process running inside a private hidden desktop."""
 
-    def __init__(self, hproc: int, hthread: int, hdesk: int, desktop_name: str) -> None:
+    def __init__(
+        self, hproc: int, hthread: int, hdesk: int, desktop_name: str, job: int = 0
+    ) -> None:
         self.hproc = hproc
+        self.job = job
         self.hthread = hthread
         self.hdesk = hdesk
         self.desktop_name = desktop_name
@@ -160,7 +214,7 @@ class _DesktopProcess:
                 k32.WaitForSingleObject(self.hproc, int(wait_ms))
             except Exception:
                 pass
-        for h in (self.hthread, self.hproc):
+        for h in (self.hthread, self.hproc, self.job):
             if h:
                 try:
                     k32.CloseHandle(h)
@@ -235,7 +289,9 @@ def hidden_popen(cmd: str, *, isolated_desktop: bool = True) -> Any:
                 ctypes.byref(pi),
             )
             if ok:
-                return _DesktopProcess(int(pi.hProcess), int(pi.hThread), int(hdesk), desk_name)
+                hproc = int(pi.hProcess)
+                job = _ends_with_us(hproc)
+                return _DesktopProcess(hproc, int(pi.hThread), int(hdesk), desk_name, job)
             try:
                 u32.CloseDesktop(hdesk)
             except Exception:
