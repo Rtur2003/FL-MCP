@@ -207,6 +207,46 @@ def test_channels_of_one_name_keep_their_own_notes(tmp_path):
     assert scores.channel_keys([{"name": "k"}, {"id": "k"}, {}]) == ["k 1", "k", "ch2"]
 
 
+def _heard(path):
+    """The notes of a MIDI file, by track name: start in beats, start in seconds and pitch."""
+    mid, found = mido.MidiFile(path, charset="utf-8"), {}
+    changes = [(0, 500_000)]
+    at = 0
+    for msg in mid.tracks[0]:
+        at += msg.time
+        if msg.type == "set_tempo":
+            changes.append((at, msg.tempo))
+    for track in mid.tracks:
+        at, notes = 0, []
+        for msg in track:
+            at += msg.time
+            if msg.type == "note_on":
+                steps = [*changes, (at, 0)]
+                spans = zip(steps, steps[1:], strict=False)
+                heard = sum(max(0, min(b, at) - a) * t for (a, t), (b, _) in spans) / 480e6
+                notes.append((at / 480, round(heard, 3), msg.note, msg.channel))
+        found[track.name] = notes
+    return found
+
+
+def test_a_score_in_seconds_is_delivered_on_the_beats_of_its_tempo(tmp_path):
+    """At 60 BPM second 3 is beat 4; from second 4 on, at 120 BPM, a second holds two beats."""
+    score = {
+        "tempo": 60,
+        "tempo_map": [[4, 120]],
+        "channels": [
+            {"id": "Davul ş", "events": [[0, 1, 60, 90], [3, 1, 60, 90], [6, 1, 60, 90]]},
+            {"id": "b", "events": [[0.5, 1, 60, 90]]},
+        ],
+    }
+    out = deliver.package(score, tmp_path)
+    alone, every = _heard(out["midi"]["Davul ş"]), _heard(out["midi"]["FULL_SUITE"])
+    assert alone[""] == [(0.0, 0.0, 60, 0), (3.0, 3.0, 60, 0), (8.0, 6.0, 60, 0)]
+    assert every == {"": [], "Davul ş": alone[""], "b": [(0.5, 0.5, 60, 1)]}
+    lengths = [m.time for m in mido.MidiFile(out["midi"]["b"]).tracks[0] if m.type == "note_off"]
+    assert lengths == [480], "the same note of another channel does not cut it"
+
+
 def test_a_score_in_beats_is_delivered_in_its_own_tempo(tmp_path):
     score = {
         "tempo": 60,
