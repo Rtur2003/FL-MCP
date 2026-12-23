@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from fl_mcp import cli, clients, dashboard, paths, server, service_daemon
+from fl_mcp import app, cli, clients, dashboard, paths, server, service_daemon
 from fl_mcp.assets import load_asset
 
 pytestmark = pytest.mark.anyio
@@ -272,14 +272,19 @@ def test_service_pid_cleanup_and_autostart_generators(tmp_path, monkeypatch, cap
     # Cross-platform autostart unit generation (sandboxed to tmp_path)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     monkeypatch.setattr(sys, "platform", "linux")
+    # Windows lets only some users make links
+    monkeypatch.setattr(os, "symlink", lambda to, at: Path(at).write_text(str(to)))
     res = service_daemon.enable_autostart(port=8899, poll=False)
     unit = Path(res["path"])
+    link = unit.parent / "default.target.wants" / "fl-mcp.service"
+    assert link.read_text() == str(unit)  # systemd starts at login only what is linked there
     assert res["enabled"] and unit.is_file()
     content = unit.read_text(encoding="utf-8")
     assert "ExecStart=" in content and "--port 8899" in content and "--no-poll" in content
     assert service_daemon.autostart_status()["enabled"] is True
+    assert service_daemon.enable_autostart(port=8899)["enabled"] is True  # a second time
     assert service_daemon.disable_autostart()["enabled"] is False
-    assert not unit.exists()
+    assert not unit.exists() and not link.exists()
 
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "mac"))
@@ -295,6 +300,29 @@ def test_service_pid_cleanup_and_autostart_generators(tmp_path, monkeypatch, cap
         cli.main(["service", "status", "--json"])
     assert ex.value.code == 0
     assert json.loads(capsys.readouterr().out)["running"] is False
+
+
+def test_launchers_quote_paths_the_way_their_system_reads_them():
+    import plistlib
+
+    argv = ["/home/r&d/50% $new/fl-mcp", 'say "hi"', "--port", "8765"]
+    plist = plistlib.loads(
+        service_daemon._render_launchd_plist(argv, Path("/tmp/a&b.log")).encode("utf-8")
+    )
+    assert plist["ProgramArguments"] == argv
+    assert Path(plist["StandardOutPath"]) == Path("/tmp/a&b.log")
+    unit = service_daemon._render_systemd_unit(argv)
+    line = next(row for row in unit.splitlines() if row.startswith("ExecStart="))
+    # the program's path is taken as it is, only in the words after it `$$` is a `$`
+    assert line == (
+        'ExecStart=@"/home/r&d/50%% $new/fl-mcp" "/home/r&d/50%% $$new/fl-mcp" '
+        '"say \\"hi\\"" --port 8765'
+    )
+    plain = service_daemon._render_systemd_unit(["/usr/bin/fl-mcp", "$x"])
+    assert "ExecStart=/usr/bin/fl-mcp $$x\n" in plain
+    assert app._desktop_word("/usr/bin/fl-mcp") == "/usr/bin/fl-mcp"
+    assert app._desktop_word("/home/me/50% off/x") == '"/home/me/50%% off/x"'
+    assert app._desktop_word("/opt/$x y") == '"/opt/\\\\$x y"'
 
 
 def test_mcpb_bundle_contains_icon_and_assets(tmp_path):
@@ -313,3 +341,12 @@ def test_mcpb_bundle_contains_icon_and_assets(tmp_path):
     assert "icon.png" in names
     assert "src/fl_mcp/assets/icon-256.png" in names
     assert "src/fl_mcp/assets/studio-backdrop.webp" in names
+
+
+def test_a_second_service_does_not_take_the_files_of_the_first(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("FL_MCP_DIR", str(tmp_path))
+    first = {"running": True, "pid": os.getpid() + 1, "url": "http://127.0.0.1:8765/"}
+    monkeypatch.setattr(service_daemon, "service_status", lambda: first)
+    monkeypatch.setattr(service_daemon, "_clear_runtime_files", lambda: pytest.fail("cleared"))
+    assert service_daemon.run_foreground(port=0) == 1
+    assert "already runs at http://127.0.0.1:8765/" in capsys.readouterr().err

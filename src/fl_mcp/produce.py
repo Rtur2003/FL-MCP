@@ -518,7 +518,6 @@ def arrange_flp(
     replace_playlist: bool = False,
 ) -> dict[str, Any]:
     """Expand an existing .flp/.zip loop into a multi-section arrangement, keeping patterns."""
-    import struct
     import time
 
     arrangements = {
@@ -596,6 +595,15 @@ def arrange_flp(
 
     mode_key = length if length in arrangements else "short"
     form = arrangements[mode_key]
+    # What the arrangement does not lay out anew stays where it is: audio, automation, and
+    # patterns without a note.
+    stays = [
+        c
+        for c in ([] if replace_playlist else project.playlist_items())
+        if c.get("pattern") not in non_empty
+    ]
+    taken = {c["track"] for c in stays} | project.muted_tracks()
+    lanes = [t for t in range(1, 501) if t not in taken][:12]
     clips: list[tuple[int, int, int, int]] = []
     markers: list[tuple[int, str]] = []
     bar_cursor = 0
@@ -609,7 +617,7 @@ def arrange_flp(
             use = list(dict.fromkeys([*melodic_pids, *bass_pids]))
         else:
             use = full_pids
-        for lane, pid in enumerate(use[:12], start=1):
+        for lane, pid in zip(lanes, use, strict=False):
             step_bars = max(1, (pat_lengths[pid] + bar_ticks - 1) // bar_ticks)
             off = 0
             while off < sec_bars:
@@ -618,30 +626,21 @@ def arrange_flp(
                 off += step_bars
         bar_cursor += sec_bars
 
-    playlist_mode = "replace" if replace_playlist else "replace"
-    written = project.set_playlist(clips, playlist_mode, synthesize=True)
-    _, arr_hi = project._arrangement_bounds(0)
-    insert_at = next(
-        (i + 1 for i in range(arr_hi) if project.events[i].id == flp.PLAYLIST),
-        arr_hi,
+    placed = {pid for _, pid, _, _ in clips}
+    written = project.set_playlist(
+        clips,
+        "replace" if replace_playlist else "merge",
+        synthesize=True,
+        instead_of=full_pids,
     )
-    existing_marks = project.markers(0)
-    if existing_marks:
-        insert_at = max(m["idx_name"] or m["idx_pos"] for m in existing_marks) + 1
-    for tick, title in markers:
-        if tick == 0 and any(m["position"] == 0 for m in existing_marks):
-            continue
-        block = [
-            flp.Event(flp.TIME_MARKER_POS, struct.pack("<I", tick)),
-            flp.Event(33, b"\x04"),
-            flp.Event(34, b"\x04"),
-            flp.Event(flp.TIME_MARKER_NAME, flp._utf16(title)),
-        ]
-        project.events[insert_at:insert_at] = block
-        insert_at += len(block)
-    project.set_end_marker(bar_cursor * bar_ticks, create=True)
+    starts_named = any(m["position"] == 0 for m in project.markers(0))
+    ends = [c["position"] + c["length"] for c in stays]
+    project.set_end_marker(max([bar_cursor * bar_ticks, *ends]), create=True)
+    for tick, title in markers:  # after the end marker: a section may be called "End" too
+        if tick or not starts_named:
+            project.add_marker(tick, title)
     slug = re.sub(r"[^a-z0-9_-]+", "-", src.stem.lower()).strip("-") or "project"
-    out_path = paths.data_dir() / "out" / f"arranged-{slug}-{int(time.time())}.flp"
+    out_path = paths.unused(paths.data_dir() / "out" / f"arranged-{slug}-{int(time.time())}.flp")
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_bytes(project.dumps())
     ver = flp.Flp.parse(out_path.read_bytes()).verify()
@@ -652,5 +651,7 @@ def arrange_flp(
         "sections": [[name, bars] for name, bars in form],
         "preserved_patterns": full_pids,
         "clips": written,
+        **({"kept_clips": len(stays)} if stays else {}),
+        **({"not_placed": left} if (left := [p for p in full_pids if p not in placed]) else {}),
         "verify": ver,
     }

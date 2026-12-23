@@ -11,7 +11,7 @@ import math
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from fl_mcp import audio
+from fl_mcp import audio, samplefile
 
 LISTENING_DB = 83.0  # the mix is judged at this sound level, whatever the level of the files
 SILENT_DB = 60.0  # a stem this far below the mix is silent
@@ -152,20 +152,20 @@ class _Scene:
     """The stems of one mix as the inner ear gets them."""
 
     def __init__(self, files: list[Path]) -> None:
-        self.np, signal, sf = audio._libs()
+        self.np, signal, _ = audio._libs()
         np = self.np
         rates, seconds = [], []
         for file in files:
             if not file.is_file():
                 raise ValueError(f"audio file not found: {file}")
             try:
-                info = sf.info(str(file))
+                frames, rate = samplefile.length(file)
             except Exception as exc:
                 raise ValueError(f"cannot read {file.name} as audio ({exc})") from None
-            if info.frames < info.samplerate // 10:
+            if frames < rate // 10:
                 raise ValueError(f"{file.name} is shorter than a tenth of a second")
-            rates.append(info.samplerate)
-            seconds.append(info.frames / info.samplerate)
+            rates.append(rate)
+            seconds.append(frames / rate)
         fs = max(rates)
         size = 2 ** round(math.log2(0.085 * fs))
         starts = np.arange(0, max(1, max(seconds) * fs - size // 2), size // 2, dtype="int64")

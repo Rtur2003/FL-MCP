@@ -5,11 +5,12 @@ import json
 import struct
 import sys
 import zlib
+from dataclasses import replace
 
 import pytest
 
 from fl_mcp import desk, imaging
-from fl_mcp.desk import Combo, Desk, DeskError
+from fl_mcp.desk import Combo, Desk, DeskError, Win
 from tests.fakedesk import BROWSER, DIALOG, FL, FakeDesk
 
 
@@ -191,6 +192,31 @@ def test_clicking_before_any_shot_or_off_the_picture_is_refused():
     assert fake.log == []
 
 
+def test_a_click_is_refused_when_fl_is_not_where_the_shot_showed_it():
+    d, fake, _ = make(front=FL)
+    d.shot()
+    moved = replace(FL, rect=(700, 400, 1600, 900))
+    fake.wins, fake.front = [BROWSER, moved], moved
+    with pytest.raises(DeskError, match="moved or changed size"):
+        d.point("click", 10, 10)
+    d.shot()
+    d.point("click", 10, 10)
+    assert fake.log == [("mouse", "click", 710, 410, None, None, 0)]
+
+
+def test_a_click_beside_fl_on_the_whole_screen_is_refused():
+    d, fake, _ = make(front=FL)
+    d.shot(full=True)
+    with pytest.raises(DeskError, match="not on FL Studio"):
+        d.point("click", 5, 5)
+    with pytest.raises(DeskError, match="not on FL Studio"):
+        d.point("drag", 800, 400, 5, 5)
+    assert fake.log == []
+    fake.menus = lambda fl: [Win(103, "", (0, 0, 200, 300), fl.process)]
+    d.point("click", 5, 5)  # a menu of FL's own that reaches out of its window
+    assert len(fake.log) == 1
+
+
 def test_the_whole_screen_can_be_captured_too():
     d, fake, _ = make(front=FL)
     _, meta = d.shot(full=True)
@@ -281,8 +307,14 @@ def test_open_and_save(tmp_path):
     with pytest.raises(DeskError, match="not an existing .flp"):
         d.open_project(tmp_path / "nope.flp")
     fake.log.clear()
-    d.save()
-    assert fake.log == [("key", "ctrl+s")]
+    assert d.save() == {"saved": True} and fake.log == [("key", "ctrl+s")]
+    plugin, focus = Win(104, "Serum (Lead)", (0, 0, 300, 300), FL.process), fake.focus
+    fake.focus = lambda win: fake.wins.append(plugin) or focus(win)
+    assert d.save() == {"saved": True}  # a plugin window that comes up with FL is no dialog
+    fake.focus = focus
+    fake.on_key = lambda combo: fake.wins.append(DIALOG)  # a new project has no name yet
+    out = d.save()
+    assert out["saved"] is False and out["dialog"] == "Save as"
 
 
 def test_the_foreground_is_checked_before_every_macro_step(tmp_path):
@@ -505,3 +537,11 @@ def test_desk_script_arms_first_run_fallback_when_shortcut_inactive(tmp_path):
     res = d.script(folder=notes, timeout=0.6)
     assert res["applied"] is True and res.get("armed") is True
     assert fake.armed_with == [("FL MCP", FL.handle)]
+
+
+def test_off_in_the_switch_file_means_off(tmp_path, monkeypatch):
+    monkeypatch.setenv("FL_MCP_DIR", str(tmp_path))
+    monkeypatch.delenv("FL_MCP_DESKTOP", raising=False)
+    for text, mode in (("off", "off"), ("False\n", "off"), ("", "polite"), ("on", "polite")):
+        (tmp_path / "desktop.on").write_text(text, encoding="utf-8")
+        assert desk.mode() == mode

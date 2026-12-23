@@ -304,6 +304,9 @@ class MacBackend(Backend):
         """FL Studio's open menus, the newest first."""
         return [w for layer, w in self._look()[0] if layer >= 20 and w.process == APP]
 
+    def menus(self, fl: Win) -> list[Win]:
+        return self.popups()
+
     def foreground(self) -> Win | None:
         return self._look()[1]
 

@@ -178,39 +178,104 @@ def _misfit(info: dict[str, Any]) -> str:
     )
 
 
+def _process_of(hwnd: int) -> tuple[int, str]:
+    """Number and file name, in lower case, of the program a window belongs to ("" unknown)."""
+    import ctypes
+    from ctypes import wintypes
+
+    u32, k32 = ctypes.WinDLL("user32"), ctypes.WinDLL("kernel32")
+    u32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.LPWSTR,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    pid = wintypes.DWORD()
+    u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    handle = k32.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return pid.value, ""
+    name, size = ctypes.create_unicode_buffer(1024), wintypes.DWORD(1024)
+    k32.QueryFullProcessImageNameW(handle, 0, name, ctypes.byref(size))
+    k32.CloseHandle(handle)
+    return pid.value, name.value.replace("/", "\\").rsplit("\\", 1)[-1].lower()
+
+
+def _titled_windows() -> list[tuple[int, str]]:
+    """Every visible window with a title."""
+    import ctypes
+
+    u32 = ctypes.windll.user32
+    found: list[tuple[int, str]] = []
+
+    @ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
+    def _cb(hwnd, _lp):
+        n = u32.GetWindowTextLengthW(hwnd) if u32.IsWindowVisible(hwnd) else 0
+        if 0 < n < 256:
+            buf = ctypes.create_unicode_buffer(n + 1)
+            u32.GetWindowTextW(hwnd, buf, n + 1)
+            found.append((hwnd, buf.value.strip()))
+        return 1
+
+    u32.EnumWindows(_cb, 0)
+    return found
+
+
+def _window_state(hwnd: int) -> str:
+    """ "busy" while the program does not react, "blocked" while a dialog of it is open."""
+    import ctypes
+
+    u32 = ctypes.WinDLL("user32")
+    u32.IsWindowEnabled.argtypes = [ctypes.c_void_p]
+    u32.SendMessageTimeoutW.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint,
+        ctypes.c_size_t,
+        ctypes.c_ssize_t,
+        ctypes.c_uint,
+        ctypes.c_uint,
+        ctypes.POINTER(ctypes.c_size_t),
+    ]
+    out = ctypes.c_size_t(0)
+    # WM_NULL asks for nothing; SMTO_ABORTIFHUNG gives up at once on a window that hangs
+    if not u32.SendMessageTimeoutW(hwnd, 0, 0, 0, 0x0002, 300, ctypes.byref(out)):
+        return "busy"
+    return "" if u32.IsWindowEnabled(hwnd) else "blocked"
+
+
 def _fl_window_hint() -> str:
-    """Non-intrusive check for FL Studio blockers (Welcome dialog or not running)."""
+    """What FL Studio's windows say about a missing answer: not running, busy or asking."""
     if sys.platform != "win32":
         return ""
     try:
-        import ctypes
-
-        u32 = ctypes.windll.user32
-        titles: list[str] = []
-
-        @ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
-        def _cb(hwnd, _lp):
-            if not u32.IsWindowVisible(hwnd):
-                return 1
-            n = u32.GetWindowTextLengthW(hwnd)
-            if 0 < n < 256:
-                buf = ctypes.create_unicode_buffer(n + 1)
-                u32.GetWindowTextW(hwnd, buf, n + 1)
-                t = buf.value.strip()
-                low = t.lower()
-                if "fl studio" in low or "welcome to fl" in low:
-                    titles.append(t)
-            return 1
-
-        u32.EnumWindows(_cb, 0)
-        if not titles:
-            return " (No visible FL Studio window found — launch FL Studio first.)"
-        for t in titles:
-            if "welcome" in t.lower():
-                return f" (Detected blocking dialog '{t}' — dismiss it to enter the project.)"
-        return f" (Visible FL window: '{titles[0]}'.)"
+        # a chat, a browser tab or a folder can have FL Studio in its title as well
+        found = [(hwnd, title, *_process_of(hwnd)) for hwnd, title in _titled_windows()]
+        own = [(hwnd, title, pid) for hwnd, title, pid, exe in found if exe in wine.EXES]
+        main = [w for w in own if re.search("fl studio|welcome to fl", w[1], re.IGNORECASE)]
+        # a dialog can be called "FL Studio" too; it is the one window that is not disabled then
+        states = [(_window_state(hwnd), title, pid) for hwnd, title, pid in main]
+        state, title, at = next((s for s in states if s[0]), (states or [("", "", 0)])[0])
+        mine = [(h, t) for h, t, pid in own if pid == at] if state == "blocked" else []
+        asking = [t for h, t in mine if not _window_state(h)]
     except Exception:
         return ""
+    if not main:
+        return " (No visible FL Studio window found — launch FL Studio first.)"
+    for _, name, _ in main:
+        if "welcome" in name.lower():
+            return f" (Detected blocking dialog '{name}' — dismiss it to enter the project.)"
+    if state == "busy":
+        return (
+            f" ('{title}' does not react: FL Studio is busy, as while it loads a project or a "
+            "large SoundFont. Wait and ask again; do not end it.)"
+        )
+    if state == "blocked":
+        name = f" '{asking[0]}'" if asking else ""
+        return f" (The dialog{name} is open in FL Studio and waits for the user.)"
+    return f" (Visible FL window: '{title}'.)"
 
 
 def _close_weak(ref: "weakref.ReferenceType[Bridge]") -> None:

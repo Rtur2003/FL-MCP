@@ -7,6 +7,7 @@ is a whole tool call (name and arguments): applying it runs the tool again, for 
 import contextlib
 import json
 import os
+import secrets
 import threading
 import time
 from collections.abc import Iterator
@@ -121,8 +122,9 @@ def set_on(flag: bool) -> dict[str, Any]:
     return brief()
 
 
-def add(tool: str, args: dict[str, Any], why: str) -> dict[str, Any]:
-    """Queue one tool call; returns the entry with its number."""
+def add(tool: str, args: dict[str, Any], why: str, project: str | None = None) -> dict[str, Any]:
+    """Queue one tool call for `project`: "" is one that was never saved, None one that is not
+    known. Returns the entry with its number."""
     with _locked():
         state = dict(_load())
         if state.get("damaged"):
@@ -135,6 +137,8 @@ def add(tool: str, args: dict[str, Any], why: str) -> dict[str, Any]:
             )
         state["serial"] = int(state["serial"]) + 1
         entry = {"n": state["serial"], "tool": tool, "args": args, "why": why, "t": time.time()}
+        if project is not None:
+            entry["project"] = project
         json.dumps(entry)  # an argument that cannot be stored must fail here, not at apply
         state["queue"] = [*queue, entry]
         _save(state)
@@ -158,9 +162,9 @@ def drop(numbers: list[int] | None = None) -> int:
     return len(queue) - len(keep)
 
 
-def claim() -> list[dict[str, Any]]:
-    """Take the queue for applying. A second client that asks meanwhile gets Busy, so no staged
-    call runs twice."""
+def claim() -> tuple[str, list[dict[str, Any]]]:
+    """Take the queue for applying: the id of this claim and the entries. A second client that
+    asks meanwhile gets Busy, so no staged call runs twice."""
     with _locked():
         state = dict(_load())
         held = state.get("applying")
@@ -170,18 +174,22 @@ def claim() -> list[dict[str, Any]]:
                 f"another client started applying the staged edits {age:.0f} s ago; wait for "
                 "it, or fl_transport action=discard drops the queue and frees it"
             )
-        state["applying"] = {"pid": os.getpid(), "t": time.time()}
+        mine = secrets.token_hex(8)
+        state["applying"] = {"pid": os.getpid(), "t": time.time(), "id": mine}
         _save(state)
-        return list(state["queue"])
+        return mine, list(state["queue"])
 
 
-def release(done: list[int]) -> None:
-    """End an apply: the calls that ran leave the queue, the others stay."""
+def release(mine: str, done: list[int]) -> None:
+    """End the apply with this claim: the calls that ran leave the queue, the others stay. A claim
+    that somebody else took after a discard is theirs to end."""
     with _locked(wait=120):  # they would run a second time if they stayed
         state = dict(_load())
         gone = set(done)
         state["queue"] = [e for e in state["queue"] if e.get("n") not in gone]
-        state["applying"] = None
+        held = state.get("applying")
+        if isinstance(held, dict) and held.get("id") == mine:
+            state["applying"] = None
         _save(state, wait=120)
 
 

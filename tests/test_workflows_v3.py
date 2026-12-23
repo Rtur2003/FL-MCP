@@ -15,7 +15,8 @@ from typing import Any
 import mido
 import pytest
 
-from fl_mcp import capture, cli, deliver, flp, render
+from fl_mcp import capture, cli, deliver, flp, paths, render
+from fl_mcp.bridge import FLError
 from fl_mcp.music import articulation as art
 from fl_mcp.music import harm, theory
 from tests.test_workflows_v2 import _call_tool, _make_sf_template
@@ -49,12 +50,21 @@ def test_mute_reports_failure_when_coreaudio_throws(monkeypatch):
     done = capture.set_fl_app_mute(True)
     assert done == {"ok": True, "muted": True, "detail": "sessions=3 hits=1"}
 
+    def slow(cmd, **_kw):
+        raise capture.subprocess.TimeoutExpired("powershell", 30)
+
+    monkeypatch.setattr(capture.subprocess, "run", slow)
+    late = capture.set_fl_app_mute(True)
+    assert late["ok"] is False and "timed out" in late["detail"]
+
 
 @pytest.mark.skipif(
     sys.platform != "win32" or not shutil.which("powershell"), reason="Windows PowerShell only"
 )
-def test_mute_script_parses_and_runs_for_real():
-    res = capture.set_fl_app_mute(False)
+def test_mute_script_parses_and_runs_for_real(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)  # PowerShell may write its module cache into the folder it is in
+    # a program that does not run: an open FL Studio keeps its sound as it is
+    res = capture.set_fl_app_mute(False, proc_name="fl-mcp-no-such-program")
     assert "ParserError" not in res["detail"], res
     if not res["ok"]:
         pytest.skip(f"no usable audio endpoint here: {res['detail'][:120]}")
@@ -114,6 +124,38 @@ def test_capture_remutes_after_playback_starts_and_restores(monkeypatch, tmp_pat
     assert calls[-1] == ("mute", False)  # session restored in finally
     assert calls.count(("space", 77)) == 2  # start + stop
     assert ("fg", 5, 77) in calls  # owner's window brought back
+
+
+def test_a_song_that_plays_is_captured_and_left_playing(monkeypatch, tmp_path):
+    calls = _wire_capture(monkeypatch)
+    capture.capture_fl_video(tmp_path / "a.mp4", 5.0, is_playing=lambda: True)
+    assert not [c for c in calls if c[0] == "space"]
+
+    def silent():
+        raise FLError("no answer")
+
+    for ask in (lambda: False, silent):
+        calls.clear()
+        capture.capture_fl_video(tmp_path / "b.mp4", 5.0, is_playing=ask)
+        assert calls.count(("space", 77)) == 2
+
+
+def test_fl_is_asked_before_the_recording_begins(monkeypatch, tmp_path):
+    calls = _wire_capture(monkeypatch)
+    now, record = [0.0], capture.subprocess.Popen
+    monkeypatch.setattr(capture.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(
+        capture.subprocess, "Popen", lambda *a, **k: calls.append("record") or record(*a, **k)
+    )
+
+    def slow():
+        calls.append("ask")
+        now[0] += 4.0
+        return False
+
+    res = capture.capture_fl_video(tmp_path / "a.mp4", 5.0, is_playing=slow)
+    assert calls.index("ask") < calls.index("record") < calls.index(("space", 77))
+    assert res["play_offset_s"] == 0
 
 
 def test_capture_aborts_when_ffmpeg_dies_during_startup(monkeypatch, tmp_path):
@@ -361,6 +403,32 @@ def test_mp3_command_encode_and_package(monkeypatch, tmp_path):
     cover.write_bytes(b"png")
     got = deliver.encode_mp3(wav, tmp_path / "o.mp3", cover=cover, title="X")
     assert got["cover"] is True and Path(got["mp3"]).is_file()
+    made = Path(got["mp3"]).read_bytes()
+
+    def broken_run(argv, **_k):
+        Path(argv[-1]).write_bytes(b"ID")
+        return type("R", (), {"returncode": 1, "stderr": "no space left"})()
+
+    with monkeypatch.context() as m:
+        m.setattr(deliver.subprocess, "run", broken_run)
+        with pytest.raises(ValueError, match="no space left"):
+            deliver.encode_mp3(wav, tmp_path / "o.mp3")
+    assert Path(got["mp3"]).read_bytes() == made and not list(tmp_path.glob("*.part*"))
+
+    def in_use(*_a, **_k):
+        raise PermissionError(13, "used by another process")
+
+    count = len(ran)
+    with monkeypatch.context() as m:  # a player has the old one open
+        m.setattr(paths.os, "replace", in_use)
+        Path(got["mp3"]).write_bytes(b"old")
+        deliver.encode_mp3(wav, tmp_path / "o.mp3")
+        assert Path(got["mp3"]).read_bytes() == made
+        m.setattr(paths.shutil, "copyfile", in_use)
+        with pytest.raises(ValueError, match=r"o\.mp3 is open in another program"):
+            deliver.encode_mp3(wav, tmp_path / "o.mp3")
+    assert Path(got["mp3"]).read_bytes() == made and not list(tmp_path.glob("*.part*"))
+    del ran[count:]
     with pytest.raises(ValueError, match="wav not found"):
         deliver.encode_mp3(tmp_path / "nope.wav", tmp_path / "n.mp3")
     with pytest.raises(ValueError, match="cover image not found"):
@@ -426,12 +494,12 @@ async def test_fl_produce_score_action(fl, monkeypatch, tmp_path):
                 ],
             }
         ),
-        encoding="utf-8",
+        encoding="utf-8-sig",  # as Windows PowerShell writes it
     )
-    out = await _call_tool(
-        "fl_produce", {"action": "score", "template": str(tpl), "plan": str(score_path)}
-    )
+    args = {"action": "score", "template": str(tpl), "plan": str(score_path)}
+    out = await _call_tool("fl_produce", args)
     assert Path(out["file"]).is_file() and out["clips"] == 1
+    assert (await _call_tool("fl_produce", args))["file"] != out["file"]
     assert out["articulation"] == {"Flute": "mono_wind"}
 
     err = await _call_tool("fl_produce", {"action": "score"}, expect_error=True)
@@ -441,4 +509,4 @@ async def test_fl_produce_score_action(fl, monkeypatch, tmp_path):
         {"action": "score", "template": str(tpl), "plan": str(tmp_path / "none.json")},
         expect_error=True,
     )
-    assert "cannot read score json" in err
+    assert "no such file" in err and "none.json" in err

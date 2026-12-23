@@ -2,6 +2,8 @@
 
 import math
 import os
+import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -12,6 +14,8 @@ pytest.importorskip("scipy")
 sf = pytest.importorskip("soundfile")
 
 from fl_mcp import audio, render  # noqa: E402
+from fl_mcp import flp as flpfile  # noqa: E402
+from tests.flpgen import template  # noqa: E402
 
 FS = 48000
 
@@ -129,6 +133,60 @@ def test_clipping_dc_and_silence_are_counted():
     assert p["lead"] == pytest.approx(FS * 2, abs=50) and p["trail"] == pytest.approx(
         FS * 4, abs=50
     )
+
+
+def test_clipping_is_counted_in_each_channel_alone():
+    x = np.zeros((FS, 2), "float32")
+    x[[10, 12, 14], 0] = x[[11, 13], 1] = 1.0
+    assert audio.peaks(x)["clipped"] == 0
+    x[100:105, 0] = 1.0
+    assert audio.peaks(x)["clipped"] == 3
+
+
+def test_surround_channels_count_more_and_the_lfe_not_at_all():
+    def level(channels, at):
+        x = np.zeros((FS * 4, channels), "float32")
+        x[:, at] = sine(-20, 4)
+        return audio.loudness(x, FS)["lufs_i"]
+
+    front = level(6, 0)
+    assert front == level(5, 0) == level(2, 0) == pytest.approx(-23.0, abs=0.1)
+    assert level(6, 4) == level(5, 3) == pytest.approx(front + 1.5, abs=0.1)
+    assert level(6, 3) is None
+    # 7.1: the pair in the back is outside the 60 to 120 degrees that count more
+    assert level(8, 4) == level(8, 5) == front
+    assert level(8, 6) == level(8, 7) == pytest.approx(front + 1.5, abs=0.1)
+
+
+def test_the_true_peak_of_a_long_file_is_that_of_its_parts():
+    x = stereo_of(sine(-20, 45, hz=100))
+    spot = 1 << 20  # where one piece ends and the next begins
+    x[spot - 40 : spot + 40] = stereo_of(sine(-1, 1, hz=FS / 4, phase=math.pi / 4))[:80]
+    assert audio.true_peak(x) == audio.true_peak(x[spot - 1000 : spot + 1000]) > -1.5
+
+
+def test_broken_samples_are_named_with_their_place(tmp_path):
+    x = stereo_of(sine(-12, 2))
+    x[FS] = np.nan, 0.1
+    x[FS + 5, 1] = np.inf
+    with pytest.raises(ValueError, match=r"2 samples of x.wav are not numbers .* first at 1.00 s"):
+        audio.report(wav(tmp_path, x))
+
+
+def test_a_file_too_short_for_a_loudness_is_not_called_silent(tmp_path):
+    assert (
+        "shorter than the 0.4 s"
+        in audio.report(wav(tmp_path, stereo_of(sine(-12, 0.2))))["advice"][0]
+    )
+
+
+def test_a_reference_at_a_lower_rate_is_compared_over_what_it_can_hold(tmp_path):
+    from scipy import signal
+
+    noise = np.random.default_rng(5).uniform(-0.3, 0.3, (FS * 8, 2)).astype("float32")
+    low = signal.resample_poly(noise, 147, 320, axis=0).astype("float32")
+    mix, ref = wav(tmp_path, noise), wav(tmp_path, low, "ref.wav", 22050)
+    assert audio.compare(mix, ref)["tonal"] == audio.compare(ref, mix)["tonal"] == []
 
 
 def test_the_report_gives_measurements_and_plain_advice(tmp_path):
@@ -427,25 +485,92 @@ def test_a_crash_at_the_start_is_tried_again(tmp_path):
         run_render(tmp_path, flp, proc=crash)
 
 
-def test_stems_of_a_start_that_crashed_are_not_taken_for_the_render(tmp_path):
-    flp = tmp_path / "song.flp"
-    flp.write_bytes(b"FLhd")
+def song_with_stems(tmp_path):
+    """Three parts on the inserts 1 to 3, two of them with one name."""
+    tone = tmp_path / "tone.wav"
+    sf.write(str(tone), sine(-12, 0.1), FS)
+    part = {"kind": "wav", "wav": str(tone), "events": [[0, 1, 60, 90]]}
+    names = ("Kick: 808", "Bass", "bass")
+    score = {"time_unit": "beats", "channels": [{**part, "name": n} for n in names]}
+    base = tmp_path / "base.flp"
+    base.write_bytes(template(sampler=True, version="25.2.5.5319", inserts=5))
+    folder = tmp_path / "Beat [v2]"
+    folder.mkdir()
+    flpfile.build_from_score(base, score, folder / "song.flp")
+    return folder / "song.flp"
 
-    def fl_writes(cmd, clock):  # the second start takes 40 s to its first file
-        out = Path(cmd.split('/O"')[1].rstrip('"'))
-        names = ("Kick", "Master") if clock.t < 2 else ("Master",) if clock.t > 40 else ()
-        for name in names:
-            (out / f"song_{name}.wav").write_bytes(b"x" * (76 if clock.t < 2 else 3000))
-            os.utime(out / f"song_{name}.wav", (1001, 1001))
 
-    running = FakeProc(None)
-    crash = FakeProc(render._FL_CRASHED)
-    out, _ = run_render(
-        tmp_path, flp, writes=fl_writes, proc=[crash, running], timeout=200, split_mixer=True
+def fl_renders_the_folder(cmd, done, size=3000):
+    """What FL does with /F: the projects one after the other, each to a file of its name."""
+    source, out = (Path(cmd.split(f'/{k}"')[1].split('"')[0]) for k in "FO")
+    for project in sorted(source.glob("*.flp"))[:done]:
+        wav = out / f"{project.stem}.wav"
+        wav.write_bytes(b"x" * size)
+        os.utime(wav, (1001, 1001))
+
+
+def test_stems_are_copies_of_the_project_with_one_insert_each(tmp_path):
+    """FL 25.2.5 does not read "Split mixer tracks" when it renders from the command line."""
+    song, before = song_with_stems(tmp_path), None
+    before = song.read_bytes()
+    out, calls = run_render(
+        tmp_path,
+        song,
+        writes=lambda cmd, clock: fl_renders_the_folder(cmd, int(clock.t // 20)),
+        split_mixer=True,
     )
-    assert out["starts"] == 2 and Path(out["audio"]).name == "song_Master.wav"
-    assert Path(out["audio"]).stat().st_size == 3000
-    assert [Path(s).name for s in out["stems"]] == ["song_Master.wav"]
+    assert out["seconds"] > 60, "each file has the time of a render of its own"
+    assert Path(out["audio"]).name == "song.wav" and len(calls) == 1
+    stems = [Path(p).name for p in out["stems"]]
+    assert stems == ["song_Kick  808.wav", "song_Bass.wav", "song_bass 3.wav"]
+    assert song.read_bytes() == before and [p.name for p in song.parent.iterdir()] == ["song.flp"]
+
+    work = Path(calls[0].split('/F"')[1].split('"')[0])
+    for n, name in enumerate(stems, 1):
+        solo = flpfile.Flp.open(work / name.replace(".wav", ".flp"))
+        assert solo.sounding_inserts() == [n]
+        flags = [e.data[4] for e in solo.events if e.id == flpfile.INSERT_FLAGS]
+        assert flags[0] == 0x08 and set(flags[1:-1]) == {0x4C}, "only the master's effects are off"
+    whole = flpfile.Flp.open(work / "song.flp")
+    assert whole.sounding_inserts() == [1, 2, 3]
+
+
+def test_stems_that_are_missing_are_counted(tmp_path):
+    song, proc = song_with_stems(tmp_path), FakeProc()
+
+    def fl_writes(cmd, clock):
+        fl_renders_the_folder(cmd, 2)
+        proc.code = 0 if clock.t > 5 else None
+
+    out, _ = run_render(tmp_path, song, writes=fl_writes, proc=proc, split_mixer=True)
+    assert len(out["stems"]) == 1 and "wrote 1 of 3 stems" in " ".join(out["warnings"])
+    with pytest.raises(ValueError, match="wrote 2 of 4 files in 240 s and did not finish"):
+        run_render(
+            tmp_path, song, writes=lambda c, _: fl_renders_the_folder(c, 2), split_mixer=True
+        )
+
+
+def test_stems_of_a_start_that_crashed_are_not_taken_for_the_render(tmp_path):
+    def fl_writes(cmd, clock):  # the second start takes 40 s to its first file
+        if clock.t < 2 or clock.t > 40:
+            fl_renders_the_folder(cmd, 4, 76 if clock.t < 2 else 3000)
+
+    procs = [FakeProc(render._FL_CRASHED), FakeProc()]
+    song = song_with_stems(tmp_path)
+    out, _ = run_render(tmp_path, song, writes=fl_writes, proc=procs, timeout=200, split_mixer=True)
+    assert out["starts"] == 2 and out["seconds"] > 40
+    assert {Path(p).stat().st_size for p in (out["audio"], *out["stems"])} == {3000}
+
+
+def test_a_render_without_stems_to_make_says_why(tmp_path):
+    empty = tmp_path / "empty.flp"
+    project = flpfile.Flp.parse(template(version="25.2.5.5319", inserts=5, clips=0))
+    project.set_song_mode()  # the notes of its pattern are in no clip
+    empty.write_bytes(project.dumps())
+    with pytest.raises(ValueError, match="no channel of empty.flp is on and has notes or clips"):
+        run_render(tmp_path, empty, split_mixer=True)
+    with pytest.raises(ValueError, match="stems are audio"):
+        run_render(tmp_path, empty, fmt="mid", split_mixer=True)
 
 
 def test_a_file_is_whole_when_fl_has_exited_not_when_it_pauses(tmp_path):
@@ -601,6 +726,35 @@ def test_hidden_popen_creates_isolated_desktop_and_cleans_handles(monkeypatch):
     assert popen_args["startupinfo"].wShowWindow == render._SW_HIDE
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="needs Windows")
+def test_an_unseen_program_ends_with_the_one_that_started_it():
+    """FL stayed for hours, without a window, after the server that rendered was ended."""
+    import ctypes
+
+    code = (
+        "import subprocess, sys, time; from fl_mcp import render; "
+        "cmd = subprocess.list2cmdline([sys.executable, '-c', 'import time; time.sleep(60)']); "
+        "p = render.hidden_popen(cmd); "
+        "import ctypes; print(ctypes.windll.kernel32.GetProcessId(p.hproc), p.job, flush=True); "
+        "time.sleep(60)"
+    )
+    owner = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)
+    try:
+        pid, job = map(int, owner.stdout.readline().split())
+        if not job:
+            pytest.skip("this Windows allows no job")
+        k32 = ctypes.WinDLL("kernel32")
+        k32.OpenProcess.restype = ctypes.c_void_p
+        handle = ctypes.c_void_p(k32.OpenProcess(0x00100000, False, pid))  # SYNCHRONIZE
+        assert handle.value and k32.WaitForSingleObject(handle, 200) != 0, "it runs"
+        owner.kill()
+        assert k32.WaitForSingleObject(handle, 15000) == 0, "it ended with its owner"
+        k32.CloseHandle(handle)
+    finally:
+        owner.kill()
+        owner.communicate()
+
+
 def desktop_render(tmp_path, monkeypatch, looks, writes_at=None, timeout=60):
     """Render on a fake private desktop; `looks` gives the windows FL shows at each second."""
     flp = tmp_path / "song.flp"
@@ -652,6 +806,30 @@ def test_a_dialog_nobody_can_see_is_closed_and_reported(tmp_path, monkeypatch):
     assert sent.pop() == "terminated"  # this copy never exits by itself
     assert {hwnd for hwnd, _ in sent} == {20, 21}  # the plugin's window was left alone
     assert {message for _, message in sent} == {0x0010}
+
+
+def test_the_list_of_missing_files_is_closed_and_the_progress_window_is_not(tmp_path, monkeypatch):
+    """Seen in FL 25.2.5: a missing sample held an unseen render until its time was up."""
+
+    def looks(t):
+        if t < 3:
+            return [(20, "TMissingPluginsForm", render._MISSING, True), MAIN_BLOCKED]
+        return [(21, "TWAVRenderForm", "Rendering to song.wav", True), MAIN_BLOCKED]
+
+    run, sent = desktop_render(tmp_path, monkeypatch, looks, writes_at=6)
+    out = run()
+    assert out["dialogs"] == [render._MISSING]
+    assert "action=audit names the samples" in " ".join(out["warnings"])
+    assert {hwnd for hwnd, _ in sent[:-1]} == {20}
+
+
+def test_one_window_that_opens_for_each_project_is_no_stuck_dialog(tmp_path, monkeypatch):
+    def looks(t):  # FL uses the same window again for the next project of the folder
+        shown = t <= 40 and t % 2
+        return [(20, "TMissingPluginsForm", render._MISSING, True), MAIN_BLOCKED] if shown else []
+
+    run, _ = desktop_render(tmp_path, monkeypatch, looks, writes_at=42, timeout=120)
+    assert run()["dialogs"] == [render._MISSING] * 20
 
 
 def test_a_dialog_that_stays_ends_the_wait_with_its_name(tmp_path, monkeypatch):

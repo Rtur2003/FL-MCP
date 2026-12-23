@@ -15,6 +15,7 @@ For every step:
 | 0.6.0 | v9 | 1.9.0 | 7 new values, nothing removed |
 | 0.6.1 | v10 | 1.10.0 | nothing added or removed |
 | 0.7.0 | v11 | 1.11.0 | 4 new values, 2 new parameters, nothing removed |
+| 0.7.1 | v11 | 1.11.0 | nothing added or removed |
 
 The last column comes from the tool lists of the tagged releases, compared by the rules in [CONTRACT.md](CONTRACT.md). No tool, parameter or value was removed or narrowed since 0.2.0, so a call that was right for an older release is still accepted. The differences are in what some calls do and answer.
 
@@ -83,7 +84,18 @@ The last column comes from the tool lists of the tagged releases, compared by th
 
 `fl_produce(action="edit")` changes playlist clips and automation of the open project: FL saves the project, the file is changed and loaded again; a copy goes to `~/.fl-mcp/backups` first. `fl_param(view="learn")` reads the tables of a whole plugin.
 
-## 0.7.0 to 1.0.0
+## 0.7.0 to 0.7.1
+
+**Do:** run `fl-mcp install`. The controller script is the same; the piano roll script now exports pan, release and filter values of a note as well.
+
+**Behaves differently**
+
+- **A score in seconds keeps its notes.** The harmony solver was always on. Add `"resolve_harmony": true` to a score that was tuned by ear with it.
+- **A score in seconds with a `tempo_map`** is laid out along that map. A score whose times were corrected by hand for the old error has to go back to real seconds.
+- **`fl_produce(action="arrange")` keeps audio and automation clips.** `replace_playlist=true` drops them, as before.
+- **`fl_audio(action="render", split_mixer=true)` writes the stems.** It wrote one mix. FL renders the project once more for each mixer track that plays, so a song with six tracks takes about seven times as long as its mix.
+
+## 0.7.1 to 1.0.0
 
 Not released, so this section says what is decided and no more.
 

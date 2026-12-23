@@ -17,6 +17,7 @@ import importlib.util
 import json
 import math
 import os
+import secrets
 import sys
 import threading
 import time
@@ -345,14 +346,15 @@ def _act_install_client(body: dict[str, Any], http_port: int) -> dict[str, Any]:
             url=endpoint,
             only_installed=bool(body.get("only_installed", False)),
         )
-        ok = all(r.get("ok", True) for r in res)
+        error = clients.failures(res)
     else:
         res = clients.install_client(
             target, source=source, project=proj, transport=transport, url=endpoint
         )
-        ok = True
+        error = ""
     return {
-        "ok": ok,
+        "ok": not error,
+        **({"error": error} if error else {}),
         "action": "install_client",
         "result": res,
         "clients": clients.client_statuses(project=proj),
@@ -424,8 +426,10 @@ def _act_vault_download(body: dict[str, Any], _http_port: int) -> dict[str, Any]
 def _act_vault_rules(body: dict[str, Any], _http_port: int) -> dict[str, Any]:
     from fl_mcp import vault
 
-    ws = body.get("workspace") or None
-    res = vault.install_rules(workspace=ws)
+    folder = str(body.get("workspace") or "").strip().strip('"')
+    if not folder:  # the service runs in a folder of its own, which is nobody's project
+        raise ValueError("name the folder of the project that gets the rules")
+    res = vault.install_rules(workspace=folder)
     return {"ok": res["ok"], "action": "vault_rules", "result": res}
 
 
@@ -470,10 +474,9 @@ def _act_notes(body: dict[str, Any], get_bridge: Any) -> dict[str, Any]:
     from fl_mcp import server
     from fl_mcp.music import theory
 
-    inbox_file = paths.notes_dir() / "inbox.json"
     clear_mode = body.get("clear")
     if clear_mode == "queue":
-        inbox_file.unlink(missing_ok=True)
+        server._drop_notes(paths.notes_dir())
         telemetry.update_snapshot(piano_inbox={"notes": [], "clear": False})
         return {"ok": True, "action": "notes", "cleared_queue": True}
 
@@ -507,9 +510,14 @@ def _act_notes(body: dict[str, Any], get_bridge: Any) -> dict[str, Any]:
     clear_roll = clear_mode in (True, "roll", "all")
     if not clean and not clear_roll:
         return {"ok": False, "action": "notes", "error": "enter chords or notes to queue"}
-    payload = {"notes": clean, "clear": bool(clear_roll), "ts": round(time.time(), 3)}
-    server._write_json(inbox_file, payload)
-    telemetry.update_snapshot(piano_inbox=payload)
+    payload = {
+        "serial": secrets.randbelow(2**31),
+        "replace": clear_roll,
+        "notes": clean,
+        "ts": round(time.time(), 3),
+    }
+    server._queue_notes(paths.notes_dir(), payload)
+    telemetry.update_snapshot(piano_inbox={**payload, "clear": clear_roll})
     return {"ok": True, "action": "notes", "queued": len(clean), "cleared": bool(clear_roll)}
 
 
@@ -572,7 +580,10 @@ def _act_session(
         try:
             prev, server.bridge = server.bridge, b
             try:
-                res = anyio.run(server._apply_staged)
+                res = anyio.run(server._apply_staged, body.get("anyway") is True)
+            except server.OtherProject as exc:
+                error = f"{exc.what}. Press again to run them here"
+                return {"ok": False, "action": action, "error": error, "other_project": True}
             finally:
                 server.bridge = prev
         finally:

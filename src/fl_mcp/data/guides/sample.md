@@ -11,8 +11,8 @@ one call. It writes a new WAV under `~/.fl-mcp/exports/chops` and never changes 
    `fl_audio(action="render", split_mixer=true)`, one stem of a finished song from
    `action="separate"`, or a file the user names.
 2. Read it before cutting: `ops="slice transient"` returns the slice table and the tempo.
-   `bpm_source` says where the tempo came from: `given`, `loop length` (the file is a whole
-   number of bars) or `estimated`. Pass `bpm` when you know it; every position depends on it.
+   `bpm_source` says where the tempo came from: `given`, `file name` ("Break_92bpm.wav"),
+   `loop length` (the file is a whole number of bars) or `estimated`. Pass `bpm` when you know it; every position depends on it.
 3. Write the recipe. Operations run in the order written, separated by `;` or new lines.
 4. Put the result in the project (see "Into FL Studio").
 5. Render and measure: `fl_audio(action="render")`, then `analyze`. A chop that sounded right

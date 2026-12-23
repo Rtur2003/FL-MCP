@@ -142,6 +142,10 @@ class Run:
             self.ctx[kind] = out
         return ", ".join(counts)
 
+    def _exact(self, read: list[Any]) -> float:
+        """A value as FL holds it, to be written back after a check."""
+        return self.call({"o": "call", "x": 1, "c": [read]})[0]
+
     def mixer_write(self) -> str:
         rows = self.ctx["mixer"]["rows"]
         row = next((r for r in rows if r[0] >= 1), None)
@@ -153,6 +157,7 @@ class Run:
         if row is None:
             raise Skip("no used mixer track besides the master")
         index, before = row[0], row[2]
+        exact = self._exact(["mixer.getTrackVolume", index])  # a list has four places
         probe = 0.5 if abs(before - 0.5) > 0.05 else 0.6
         self.ctx["wrote"] = index
         try:
@@ -173,7 +178,7 @@ class Run:
                     f"wrote {probe}, FL reports {now['vol']} (track may be bound to automation)"
                 )
         finally:
-            self.call({"o": "set", "k": "mixer", "i": index, "p": {"volume": before}})
+            self.call({"o": "set", "k": "mixer", "i": index, "p": {"volume": exact}})
         return f"track {index} volume {before} -> {probe} -> {before}"
 
     def tempo_write(self) -> str:
@@ -194,6 +199,7 @@ class Run:
         index = next((r[0] for r in self.ctx.get("mixer", {}).get("rows", []) if r[0] >= 1), 1)
         read = {
             "o": "call",
+            "x": 1,
             "c": [
                 ["mixer.getTrackName", index],
                 ["mixer.getTrackVolume", index],
@@ -209,22 +215,27 @@ class Run:
         name, vol, eq = self.call(read)
         probe = 0.5 if abs(vol - 0.5) > 0.05 else 0.6
         change = {"volume": probe, "name": "FL MCP test"}
-        self.call({"o": "set", "k": "mixer", "i": index, "p": change})
-        self.call({"o": "eq", "i": index, "b": 1, "g": -3.0 if eq > -2.0 else 0.0})
-        back = self.call({"o": "undo", "a": "to"})
-        now = self.call(read)
-        for _ in range(6):  # FL commits a mixer edit on its next tick
-            if now[0] == name and _near(now[1], vol, 0.02) and _near(now[2], eq, 0.1):
-                break
-            time.sleep(0.05)
-            now = self.call(read)
-        else:
-            self.call({"o": "set", "k": "mixer", "i": index, "p": {"volume": vol, "name": name}})
-            self.call({"o": "eq", "i": index, "b": 1, "g": eq})
-            raise RuntimeError(
-                f"rollback left track {index} at {now[1]:.2f} '{now[0]}' with its EQ at "
-                f"{now[2]:.1f} dB (was {vol:.2f} '{name}', {eq:.1f} dB); set back by hand"
-            )
+        returned = False
+        try:
+            self.call({"o": "set", "k": "mixer", "i": index, "p": change})
+            self.call({"o": "eq", "i": index, "b": 1, "g": -3.0 if eq > -2.0 else 0.0})
+            back = self.call({"o": "undo", "a": "to"})
+            for _ in range(7):  # FL commits a mixer edit on its next tick
+                now = self.call(read)
+                if now[0] == name and _near(now[1], vol, 0.02) and _near(now[2], eq, 0.1):
+                    returned = True
+                    break
+                time.sleep(0.05)
+            else:
+                raise RuntimeError(
+                    f"rollback left track {index} at {now[1]:.2f} '{now[0]}' with its EQ at "
+                    f"{now[2]:.1f} dB (was {vol:.2f} '{name}', {eq:.1f} dB); set back by hand"
+                )
+        finally:
+            if not returned:  # also when FL stopped answering halfway
+                was = {"volume": vol, "name": name}
+                self.call({"o": "set", "k": "mixer", "i": index, "p": was})
+                self.call({"o": "eq", "i": index, "b": 1, "g": eq})
         return (
             f"track {index} level, name and EQ changed, then {back['moved']} undo steps and "
             f"{back['restored']} restored values brought all three back"
@@ -536,15 +547,17 @@ class Run:
         where, index, slot = self.ctx.get("plugin", (None, None, None))
         if where is None or "params" not in self.ctx:
             raise Skip("needs a plugin")
-        for i, name, val, text, *_ in self.ctx["params"]["rows"]:
+        for i, name, _, text, *_ in self.ctx["params"]["rows"]:
             parsed = units.parse_value(text)
             if parsed is None or not parsed[1]:
                 continue
             req = {"o": "param", "t": where, "i": index, "s": slot, "a": "set", "p": i}
+            at = [index, -1, 1] if where == "channel" else [index, slot, 0]
+            exact = self._exact(["plugins.getParamValue", i, *at])
             try:
                 got = self.call({**req, "r": text})["param"]  # [i, name, val, text, ok]
             finally:
-                self.call({**req, "v": val})
+                self.call({**req, "v": exact})
             if not got[4]:
                 raise RuntimeError(f"could not solve '{name}' to its own text '{text}'")
             return f"'{name}' solved to {text} (FL shows {got[3]}) and restored"

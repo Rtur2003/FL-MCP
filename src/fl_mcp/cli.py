@@ -333,7 +333,7 @@ def _config(args: argparse.Namespace) -> int:
             print(exc, file=sys.stderr)
             return 1
         title = clients.CLIENTS[args.client][0]
-        if res["method"] == "cli":
+        if res["method"] == "cli" and res["written"]:
             print(f"Registered {title} via: {' '.join(res['command'])}")
         elif res["written"]:
             bak = f" (backup: {res['backup']})" if res["backup"] else ""
@@ -476,6 +476,11 @@ def _setup(args: argparse.Namespace) -> int:
         print(f"Register with {clients.CLIENTS[args.client][0]} ({where}):\n{text}\n")
     try:
         Bridge().call({"o": "ping"})
+        # an answer came through the port, whatever its name is
+        failed = [name for name, ok, _ in steps if not ok and name != "midi port"]
+        if failed:
+            print(f"FL Studio answers, but this step failed: {', '.join(failed)}. See [!!] above.")
+            return 1
         print("FL Studio answers. Run `fl-mcp selftest` to check every feature.")
         print(SUPPORT)
         return 0
@@ -716,6 +721,10 @@ def main(argv: list[str] | None = None) -> None:
         choices=["stealth", "polite", "foreground"],
         help="also enable desktop control (default mode: polite)",
     )
+    gone = sub.add_parser(
+        "uninstall", help="list what setup, onboard and service put here; --yes removes it"
+    )
+    gone.add_argument("--yes", action="store_true", help="remove what the list shows")
     onb = sub.add_parser(
         "onboard", help="autonomous one-shot setup: scripts, virtual MIDI, FL F10, daemon, clients"
     )
@@ -844,7 +853,9 @@ def main(argv: list[str] | None = None) -> None:
         "--keep-audio", action="store_true", help="keep FL64.exe audio unmuted during capture"
     )
     cap.add_argument(
-        "--no-play", action="store_true", help="do not auto-toggle Spacebar playback during capture"
+        "--no-play",
+        action="store_true",
+        help="do not start and stop playback during the capture",
     )
     cap.add_argument("--json", action="store_true", help="output JSON")
     cap.add_argument("--project", help="open this .flp in FL first and wait for it to load")
@@ -885,7 +896,9 @@ def main(argv: list[str] | None = None) -> None:
     scr.add_argument("out", help="output .flp path")
     scr.add_argument("--donor", help="optional donor .flp providing a Sampler channel seed")
     scr.add_argument(
-        "--no-harmony", action="store_true", help="skip automatic 10-pass ensemble harmony solver"
+        "--no-harmony",
+        action="store_true",
+        help="leave the notes alone, also when the score has resolve_harmony",
     )
     scr.add_argument("--json", action="store_true", help="output JSON")
     args = parser.parse_args(argv)
@@ -911,6 +924,10 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit(_config(args))
     elif args.cmd == "setup":
         raise SystemExit(_setup(args))
+    elif args.cmd == "uninstall":
+        from fl_mcp import uninstall
+
+        raise SystemExit(uninstall.run(args.yes))
     elif args.cmd == "onboard":
         raise SystemExit(_onboard(args))
     elif args.cmd == "dashboard":
@@ -974,7 +991,11 @@ def main(argv: list[str] | None = None) -> None:
                     print(f"  [error] {line}", file=sys.stderr)
             raise SystemExit(0 if res["ok"] else 1)
         if args.action == "rules":
-            res = vault.install_rules(workspace=args.workspace)
+            try:
+                res = vault.install_rules(workspace=args.workspace)
+            except (OSError, ValueError) as exc:
+                print(exc, file=sys.stderr)
+                raise SystemExit(1) from None
             if args.json:
                 print(json.dumps(res, indent=2, ensure_ascii=False))
             else:
@@ -1017,6 +1038,7 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit(0)
     elif args.cmd == "capture":
         from fl_mcp import capture
+        from fl_mcp.bridge import Bridge
 
         try:
             res = capture.capture_fl_video(
@@ -1028,6 +1050,7 @@ def main(argv: list[str] | None = None) -> None:
                 mute_fl_only=not args.keep_audio,
                 drive_playback=not args.no_play,
                 project=args.project,
+                is_playing=lambda: bool(Bridge().call({"o": "status"}, timeout=2.0)["play"]),
             )
         except ValueError as exc:
             print(exc, file=sys.stderr)
@@ -1093,16 +1116,16 @@ def main(argv: list[str] | None = None) -> None:
                 )
         raise SystemExit(0)
     elif args.cmd == "score":
-        from fl_mcp import flp
+        from fl_mcp import flp, paths
 
         try:
-            data = json.loads(Path(args.score_json).read_text(encoding="utf-8"))
+            data = paths.read_json(args.score_json)
             res = flp.build_from_score(
                 args.template,
                 data,
                 args.out,
                 donor_flp=args.donor,
-                resolve_harmony=not args.no_harmony,
+                resolve_harmony=False if args.no_harmony else None,
             )
         except (OSError, ValueError) as exc:
             print(exc, file=sys.stderr)
@@ -1116,10 +1139,10 @@ def main(argv: list[str] | None = None) -> None:
             )
         raise SystemExit(0)
     elif args.cmd == "deliver":
-        from fl_mcp import deliver
+        from fl_mcp import deliver, paths
 
         try:
-            data = json.loads(Path(args.score_json).read_text(encoding="utf-8"))
+            data = paths.read_json(args.score_json)
             res = deliver.package(
                 data,
                 args.out,

@@ -1,5 +1,6 @@
 """How to register this server with each MCP client: inspect or write config files safely."""
 
+import contextlib
 import importlib
 import json
 import os
@@ -11,6 +12,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from fl_mcp import paths
+
 NAME = "fl-studio"
 REPO = "https://github.com/Rtur2003/FL-MCP"
 # GitHub packs this itself, so nobody needs Git. The name fl-mcp on PyPI is not ours: a command
@@ -21,6 +24,12 @@ PYTHON = "3.12"
 SOURCES = ("auto", "git", "local")
 TRANSPORTS = ("stdio", "http")
 DEFAULT_HTTP_URL = "http://127.0.0.1:8765/mcp"
+# what says how a server is reached, and settings that only one of the two ways has
+_LAUNCH = frozenset({"type", "command", "args", "url", "httpUrl", "serverUrl"})
+_LOCAL = frozenset({"env", "environment", "env_vars", "envFile", "cwd"})
+_REMOTE = re.compile(r"(env_)?(http_)?headers|bearer|oauth|auth|scopes", re.I)
+# Codex gives up after seconds: the first start may download the package, an export may take 900 s
+_CODEX_TIMES = {"startup_timeout_sec": 120, "tool_timeout_sec": 960}
 
 
 def resolve_uvx() -> str:
@@ -179,6 +188,23 @@ def _server_entry(
     )
 
 
+def _renewed(old: Any, entry: dict[str, Any]) -> dict[str, Any]:
+    """The new entry with what the user had set on the old one: variables, timeouts, tools."""
+    if not isinstance(old, dict):
+        return entry
+    local = "command" in entry
+    kept = {
+        k: v
+        for k, v in old.items()
+        if k not in _LAUNCH and not (_REMOTE.match(k) if local else k in _LOCAL)
+    }
+    return {**entry, **kept}
+
+
+def _claude_json() -> Path:
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home()) / ".claude.json"
+
+
 def config_path(client: str, project: Path | None = None) -> Path | None:
     """Default configuration file path for client (None for CLI-managed clients)."""
     if client not in CLIENTS:
@@ -243,7 +269,7 @@ def config_path(client: str, project: Path | None = None) -> Path | None:
 def is_client_installed(client: str, project: Path | None = None) -> bool:
     """Return True if the AI client appears to be installed or initialized on this machine."""
     if client == "claude-code":
-        return bool(shutil.which("claude") or (Path.home() / ".claude.json").is_file())
+        return bool(shutil.which("claude") or _claude_json().is_file())
     if client == "vscode":
         if project is not None:
             return True
@@ -300,7 +326,7 @@ def snippet(
         if client == "claude-code":
             return where, f"claude mcp add --scope user --transport http {NAME} {endpoint}"
         if client == "codex":
-            return where, f"[mcp_servers.{NAME}]\nurl = {json.dumps(endpoint)}\n"
+            return where, _codex_block(NAME, _codex_entry("", None, "http", endpoint))
         key = _root_key(client)
         entry = _server_entry(client, transport="http", url=endpoint)
         return where, json.dumps({key: {NAME: entry}}, indent=2)
@@ -311,22 +337,9 @@ def snippet(
         )
         return where, "claude mcp add --scope user " + NAME + " -- " + cmdline
     if client == "codex":
-        text = f"[mcp_servers.{NAME}]\ncommand = {json.dumps(cmd)}\nargs = {json.dumps(args)}\n"
-        return where, text
+        return where, _codex_block(NAME, _codex_entry(cmd, args))
     key = _root_key(client)
     return where, json.dumps({key: {NAME: _server_entry(client, cmd, args)}}, indent=2)
-
-
-def _back_up(target: Path) -> Path:
-    """Copy a config beside itself without replacing an earlier copy: .bak, .bak2, .bak3."""
-    for n in range(1, 1000):
-        bak = Path(f"{target}.bak{n if n > 1 else ''}")
-        if not bak.exists():
-            shutil.copy2(target, bak)
-            return bak
-        if bak.read_bytes() == target.read_bytes():
-            return bak
-    raise ValueError(f"too many backups beside {target}")
 
 
 def _merge_json(existing: str, key: str, name: str, entry: dict[str, Any]) -> str:
@@ -339,21 +352,70 @@ def _merge_json(existing: str, key: str, name: str, entry: dict[str, Any]) -> st
         data[key] = section
     elif not isinstance(section, dict):
         raise ValueError(f"expected '{key}' object in config")
-    section[name] = entry
+    section[name] = _renewed(section.get(name), entry)
     return json.dumps(data, indent=2) + "\n"
 
 
 _CODEX_SECTION = re.compile(
     rf'^\s*\[mcp_servers\.(?:{re.escape(NAME)}|"{re.escape(NAME)}")(?:\.[^\]]+)?\]\s*(?:#.*)?$'
 )
-_ANY_TABLE = re.compile(r"^\s*\[")
+_KEY = r"""(?:[\w-]+|"[^"]*"|'[^']*')"""
+_ANY_TABLE = re.compile(rf"^\s*\[\[?\s*{_KEY}(?:\s*\.\s*{_KEY})*\s*\]\]?\s*(?:#.*)?$")
 
 
 def _tomllib():
-    try:
-        return importlib.import_module("tomllib")
-    except ModuleNotFoundError:
-        return None
+    for name in ("tomllib", "tomli"):  # Python 3.10 has no parser of its own
+        with contextlib.suppress(ModuleNotFoundError):
+            return importlib.import_module(name)
+    return None
+
+
+def _others(toml: dict[str, Any], name: str) -> dict[str, Any]:
+    """Everything in a Codex config but the server `name`."""
+    servers = {k: v for k, v in (toml.get("mcp_servers") or {}).items() if k != name}
+    return {**toml, "mcp_servers": servers}
+
+
+def _toml(value: Any) -> str:
+    if isinstance(value, dict):
+        rows = (f"{_toml(str(k))} = {_toml(v)}" for k, v in value.items())
+        return "{ " + ", ".join(rows) + " }"
+    if isinstance(value, list):
+        return "[" + ", ".join(map(_toml, value)) + "]"
+    if isinstance(value, str | int | float):
+        return json.dumps(value, ensure_ascii=False)
+    raise ValueError(f"config.toml holds {value!r}, which cannot be written back")
+
+
+def _codex_entry(
+    cmd: str, args: list[str] | None, transport: str = "stdio", url: str | None = None
+) -> dict[str, Any]:
+    if transport == "http":
+        return {"url": url or DEFAULT_HTTP_URL, **_CODEX_TIMES}
+    return {"command": cmd, "args": args or [], **_CODEX_TIMES}
+
+
+def _codex_block(name: str, entry: dict[str, Any]) -> str:
+    rows = (
+        f"{k if re.fullmatch('[A-Za-z0-9_-]+', k) else _toml(k)} = {_toml(v)}\n"
+        for k, v in entry.items()
+    )
+    return f"[mcp_servers.{name}]\n" + "".join(rows)
+
+
+def _codex_rest(existing: str) -> str:
+    """A Codex config without the lines of this server."""
+    kept: list[str] = []
+    skip = False
+    for line in existing.splitlines(keepends=True):
+        if _CODEX_SECTION.match(line):
+            skip = True
+            continue
+        if skip and _ANY_TABLE.match(line):
+            skip = False
+        if not skip:
+            kept.append(line)
+    return "".join(kept).rstrip()
 
 
 def _merge_codex_toml(
@@ -366,37 +428,58 @@ def _merge_codex_toml(
     url: str | None = None,
 ) -> str:
     tl = _tomllib()
-    if tl and existing.strip():
-        tl.loads(existing)  # fail early rather than patching corrupt TOML
-    kept: list[str] = []
-    skip = False
-    for line in existing.splitlines(keepends=True):
-        if _CODEX_SECTION.match(line):
-            skip = True
-            continue
-        if skip and _ANY_TABLE.match(line):
-            skip = False
-        if not skip:
-            kept.append(line)
-    body = "".join(kept).rstrip()
-    if transport == "http":
-        endpoint = url or DEFAULT_HTTP_URL
-        block = f"[mcp_servers.{name}]\nurl = {json.dumps(endpoint)}\n"
-    else:
-        arg_list = args or []
-        block = (
-            f"[mcp_servers.{name}]\ncommand = {json.dumps(cmd)}\nargs = {json.dumps(arg_list)}\n"
-        )
+    before = tl.loads(existing)  # fail early rather than patching corrupt TOML
+    old = (before.get("mcp_servers") or {}).get(name)
+    wanted = _renewed(old, _codex_entry(cmd, args, transport, url))
+    if old == wanted:
+        return existing
+    body = _codex_rest(existing)
+    block = _codex_block(name, wanted)
     merged = (body + "\n\n" + block) if body else block
-    if tl:
-        parsed = tl.loads(merged)
-        entry = (parsed.get("mcp_servers") or {}).get(name) or {}
-        if transport == "http":
-            if entry.get("url") != (url or DEFAULT_HTTP_URL):
-                raise ValueError("unable to update [mcp_servers.fl-studio] cleanly in config.toml")
-        elif entry.get("command") != cmd or entry.get("args") != (args or []):
-            raise ValueError("unable to update [mcp_servers.fl-studio] cleanly in config.toml")
+    parsed = tl.loads(merged)
+    if _others(parsed, name) != _others(before, name):
+        raise ValueError(
+            "config.toml is written in a way that cannot be updated without a change to its "
+            "other settings; it was left as it is"
+        )
+    if (parsed.get("mcp_servers") or {}).get(name) != wanted:
+        raise ValueError(f"unable to update [mcp_servers.{name}] cleanly in config.toml")
     return merged
+
+
+def _in_claude_code() -> dict[str, Any] | None:
+    """The entry Claude Code has for every project, or None."""
+    try:
+        entry = json.loads(_claude_json().read_text(encoding="utf-8-sig"))["mcpServers"][NAME]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return entry if isinstance(entry, dict) else None
+
+
+def _claude(exe: str, *args: str) -> None:
+    res = subprocess.run(
+        [exe, "mcp", *args], capture_output=True, text=True, encoding="utf-8", errors="replace"
+    )
+    if res.returncode != 0:
+        msg = (res.stderr or res.stdout or "").strip() or f"exit {res.returncode}"
+        raise RuntimeError(f"claude mcp {args[0]} failed: {msg}")
+
+
+def _json_word(data: dict[str, Any]) -> str:
+    """JSON without the characters that cmd.exe acts on: npm installs `claude` as a .cmd file."""
+    text = re.sub(r"\\(.)", lambda m: "\\u0022" if m[1] == '"' else m[0], json.dumps(data))
+    return re.sub(r"[&|<>^%!]", lambda m: f"\\u{ord(m[0]):04x}", text)
+
+
+def _replace_in_claude_code(exe: str, old: dict[str, Any], new: dict[str, Any]) -> None:
+    """`claude mcp add` refuses a name it has, so the old entry goes first."""
+    _claude(exe, "remove", "--scope", "user", NAME)
+    try:
+        _claude(exe, "add-json", "--scope", "user", NAME, _json_word(new))
+    except RuntimeError as exc:
+        with contextlib.suppress(RuntimeError):
+            _claude(exe, "add-json", "--scope", "user", NAME, _json_word(old))
+        raise RuntimeError(f"{exc}. The entry was {json.dumps(old)}") from None
 
 
 def install_client(
@@ -439,22 +522,30 @@ def install_client(
                 f"claude CLI not found on PATH; run: "
                 f"{snippet(client, source, audio, transport=transport, url=endpoint)[1]}"
             )
-        res = subprocess.run([exe, *argv[1:]], capture_output=True, text=True, check=False)
-        if res.returncode != 0:
-            msg = (res.stderr or res.stdout or "").strip() or f"exit {res.returncode}"
-            raise RuntimeError(f"claude mcp add failed: {msg}")
+        had = _in_claude_code()
+        new = (
+            {"type": "http", "url": endpoint}
+            if transport == "http"
+            else {"type": "stdio", "command": cmd, "args": args}
+        )
+        wanted = _renewed(had, new)
+        if had is None:
+            _claude(exe, *argv[2:])
+        elif had != wanted:
+            _replace_in_claude_code(exe, had, wanted)
         return {
             "client": client,
             "label": label,
             "method": "cli",
             "transport": transport,
-            "path": None,
+            "path": str(_claude_json()) if had else None,
             "command": [exe, *argv[1:]],
-            "written": True,
+            "written": had != wanted,
         }
     target = Path(path) if path is not None else config_path(client, project)
     assert target is not None
-    existing = target.read_text(encoding="utf-8") if target.exists() else ""
+    # Windows PowerShell and some editors put a byte order mark in front
+    existing = target.read_text(encoding="utf-8-sig") if target.exists() else ""
     if client == "codex":
         updated = _merge_codex_toml(existing, NAME, cmd, args, transport=transport, url=endpoint)
     else:
@@ -471,10 +562,9 @@ def install_client(
     changed = updated != existing
     backup: str | None = None
     if not dry_run and changed:
-        target.parent.mkdir(parents=True, exist_ok=True)
         if target.exists():
-            backup = str(_back_up(target))
-        target.write_text(updated, encoding="utf-8")
+            backup = str(paths.back_up(target))
+        paths.write_whole(target, updated)
     return {
         "client": client,
         "label": CLIENTS[client][0],
@@ -486,6 +576,57 @@ def install_client(
         "written": not dry_run and changed,
         "config": updated,
     }
+
+
+def _is_this_server(entry: Any) -> bool:
+    """Another MCP server for FL Studio may be registered under the same name."""
+    return bool(re.search(r"fl[-_]mcp|:\d+/mcp", json.dumps(entry), re.I))
+
+
+def remove_client(client: str, dry_run: bool = False) -> str | None:
+    """Take this server out of a client's config, with a backup. Returns the config, or None when
+    there is no entry of this server in it."""
+    if client == "claude-code":
+        if not _is_this_server(_in_claude_code()):
+            return None
+        if not dry_run:
+            exe = shutil.which("claude")
+            if not exe:
+                raise RuntimeError(f"run this yourself: claude mcp remove --scope user {NAME}")
+            _claude(exe, "remove", "--scope", "user", NAME)
+        return str(_claude_json())
+    if client == "vscode" and not is_client_installed(client):
+        return None
+    target = config_path(client)
+    if target is None or not target.is_file():
+        return None
+    existing = target.read_text(encoding="utf-8-sig")
+    if NAME not in existing:
+        return None
+    by_hand = f"take {NAME} out of {target} by hand"
+    if client == "codex":
+        tl = _tomllib()
+        before = tl.loads(existing)
+        if not _is_this_server((before.get("mcp_servers") or {}).get(NAME)):
+            return None
+        updated = _codex_rest(existing) + "\n"
+        after = tl.loads(updated)
+        if _others(after, NAME) != _others(before, NAME) or NAME in after.get("mcp_servers", {}):
+            raise ValueError(f"{by_hand}: its lines cannot be told from the others")
+    else:
+        try:
+            data = json.loads(existing)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"{by_hand}: it is not plain JSON (line {exc.lineno})") from None
+        section = data.get(_root_key(client)) if isinstance(data, dict) else None
+        if not isinstance(section, dict) or not _is_this_server(section.get(NAME)):
+            return None
+        del section[NAME]
+        updated = json.dumps(data, indent=2) + "\n"
+    if not dry_run:
+        paths.back_up(target)
+        paths.write_whole(target, updated)
+    return str(target)
 
 
 def install_all(
@@ -575,18 +716,25 @@ def install_all(
     return results
 
 
+def failures(results: list[dict[str, Any]]) -> str:
+    """What went wrong in the answer of install_all, "" when nothing did."""
+    return "; ".join(
+        f"{r['label']}: {r.get('error') or 'failed'}" for r in results if not r.get("ok", True)
+    )
+
+
 def client_statuses(project: Path | None = None) -> list[dict[str, Any]]:
     """Inspect whether FL-MCP is registered in each supported AI client config."""
     out: list[dict[str, Any]] = []
     for key, (label, where) in CLIENTS.items():
         cfg = config_path(key, project)
-        inspect_file = (Path.home() / ".claude.json") if key == "claude-code" else cfg
+        inspect_file = _claude_json() if key == "claude-code" else cfg
         configured = False
         transport = ""
         error = ""
         if inspect_file is not None and inspect_file.is_file():
             try:
-                raw = inspect_file.read_text(encoding="utf-8")
+                raw = inspect_file.read_text(encoding="utf-8-sig")
                 if key == "codex":
                     tl = _tomllib()
                     if tl:

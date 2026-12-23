@@ -118,6 +118,19 @@ def test_a_proxy_that_rewrites_the_host_and_a_server_bound_to_a_name(monkeypatch
     assert refusal("/", {}, "")[0] == 421
 
 
+def test_another_page_may_link_to_the_studio_but_not_load_it():
+    here = {"host": "127.0.0.1:8765", "sec-fetch-site": "cross-site"}
+    linked = {**here, "sec-fetch-dest": "document"}
+    assert localonly.refusal("/", linked, "127.0.0.1") is None
+    assert localonly.refusal("/api/state", linked, "127.0.0.1")[0] == 403
+    for part in ("/", "/mcp", "/sse"):
+        for dest in ("iframe", "script", "empty"):
+            asked = {**here, "sec-fetch-dest": dest}
+            assert localonly.refusal(part, asked, "127.0.0.1")[0] == 403, (part, dest)
+    own = {**here, "sec-fetch-site": "same-origin", "sec-fetch-dest": "script"}
+    assert localonly.refusal("/assets/x.js", own, "127.0.0.1") is None
+
+
 def test_mcp_is_guarded_by_the_same_rule(studio, monkeypatch):
     hello = {
         "jsonrpc": "2.0",
@@ -178,6 +191,9 @@ def test_stopping_the_service_spares_a_program_that_got_its_number(tmp_path, mon
         left_behind(created - 3600)
         assert service_daemon.stop_daemon() == {"stopped": True, "was_running": False, "pid": None}
         assert other.poll() is None and not service_daemon.pid_path().exists()
+        left_behind(None)  # nothing tells whose number it is
+        assert service_daemon.stop_daemon()["was_running"] is False
+        assert other.poll() is None
     finally:
         other.kill()
         other.wait()

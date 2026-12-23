@@ -38,7 +38,7 @@ Live monitoring & Studio tools:
 2. **Prefix**: `fl-mcp install` puts the scripts into the Wine prefix that holds FL Studio. It looks at `WINEPREFIX`, `~/.wine`, Lutris, Bottles and `~/Games`; with several, the one FL runs in now. `FL_MCP_WINEPREFIX=<folder with drive_c>` allows no other. Bottles and Lutris bring their own Wine; if it is not found, set `FL_MCP_WINE` to that version's `wine` program.
 3. **FL Studio**: Options > MIDI Settings. Input: `Midi Through Port-0`, enabled, controller type `FL MCP`. Output: the same port with the same port number. This step stays by hand; the doctor reads the result from the prefix.
 4. **Files** go by their Windows names inside FL (`Z:\home\me\kick.wav`); the server translates both ways. A bottle without the `Z:` drive sees only what lies under its `drive_c`.
-5. **Render**: close FL first. With `xvfb-run` installed it runs on a screen nobody sees. `split_mixer`, `tail` and `trim_pdc` are chosen once in FL's own export window.
+5. **Render**: close FL first. With `xvfb-run` installed it runs on a screen nobody sees.
 6. **`fl_desk`** needs an X11 session (Wayland lets no program see or steer another's window) with `xdotool` and `xprop`. ImageMagick adds pictures, `tesseract` starts the piano roll script from its menu, `xprintidle` tells polite mode whether you are at the keyboard. Keys reach FL only while it is in front, so `stealth` can look but not type.
 
 ## When something does not work

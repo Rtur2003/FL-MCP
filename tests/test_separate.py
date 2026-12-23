@@ -125,9 +125,11 @@ def test_a_long_song_answers_with_its_progress_and_is_done_once(tiny):
 def test_another_song_of_the_same_name_is_not_taken_for_the_first(tiny):
     (tiny / "b").mkdir()
     long, short = song(tiny, 1.0), song(tiny / "b", 0.5)
-    for path, seconds in ((long, 1.0), (short, 0.5), (long, 1.0)):
+    for path, folder, seconds in ((long, "song", 1.0), (short, "song-2", 0.5), (long, "song", 1.0)):
         out = separate.run(path, tiny / "out")
+        assert out["folder"] == str(tiny / "out" / folder)
         assert sf.info(out["stems"]["drums"]["file"]).frames == int(seconds * 44100)
+        separate._JOBS.clear()  # as after a restart
 
 
 def test_without_the_model_nothing_is_made_up(tiny):

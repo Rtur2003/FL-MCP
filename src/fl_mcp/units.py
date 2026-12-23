@@ -6,11 +6,17 @@ NUMBER = re.compile(r"[-+]?(\d+\.?\d*|\.\d+)")
 MAX_ITEMS = 40
 
 
+def point(text: str) -> str:
+    """Numbers with a decimal point: '-18,5 dB' -> '-18.5 dB', '2,500 Hz' -> '2500 Hz'."""
+    text = re.sub(r"(?<![\d.])([1-9]\d{0,2}),(\d{3})(?!\d)", r"\1\2", text)
+    return re.sub(r"(?<=\d),(?=\d)", ".", text)
+
+
 def parse_settings(text: str) -> list[dict]:
     """Name=value pairs. A bare number is a 0-1 position; a value with a unit (or `~` before a
     number) is a real value that the plugin's own text is solved against."""
     items = []
-    for part in text.split(","):
+    for part in re.split(r"(?<!\d),|,(?!\d[^,=]*(?:,|$))", text):  # not at the comma of 1,5 dB
         part = part.strip()
         if not part:
             continue
@@ -20,8 +26,8 @@ def parse_settings(text: str) -> list[dict]:
             raise ValueError(f"'{part}' should look like Name=value")
         if value.startswith("~"):
             items.append({"p": name, "r": value[1:].strip()})
-        elif NUMBER.fullmatch(value):
-            num = float(value)
+        elif NUMBER.fullmatch(point(value)):
+            num = float(point(value))
             if 0.0 <= num <= 1.0:
                 items.append({"p": name, "v": num})
             else:

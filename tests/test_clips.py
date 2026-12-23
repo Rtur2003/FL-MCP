@@ -151,8 +151,8 @@ def test_projects_of_fl_20_and_older_are_refused():
 @pytest.mark.parametrize("version", ["25.2.5.5319", "24.1.0.4212"])
 @pytest.mark.parametrize(
     "target",
-    ["insert:3:vol", "master:pan", "insert:7:stereo", "tempo", "channel:2:cutoff",
-     "insert:4:slot:9:param:130", "insert:0:slot:2:mix", "channel:1:param:7"],
+    ["insert:3:vol", "master:pan", "insert:2:stereo", "tempo", "channel:2:cutoff",
+     "insert:1:slot:9:param:130", "insert:0:slot:2:mix", "channel:1:param:7"],
 )  # fmt: skip
 def test_target_names_and_ids_go_both_ways(target, version):
     p = Flp.parse(project(version=version))
@@ -166,9 +166,22 @@ def test_a_mixer_target_uses_the_ids_of_the_version_that_saved_the_project():
     assert clips.target_id(new, "channel:808 Bass:vol") == 1 << 16
 
 
+def test_an_insert_the_project_does_not_have_gets_no_automation():
+    """The old numbers of inserts 64 to 125 are above 0x2FFF, which was once taken for another
+    range; insert 200 would have been a number that belongs to something else."""
+    old = Flp.parse(template(version="24.1.0.4212"))
+    assert clips.target_id(old, "insert:100:vol") == (0x2000 + 100 * 0x40) << 16 | 0x1FC0
+    assert clips.target_id(old, "insert:100:slot:2:mix") >> 16 == 0x2000 + 100 * 0x40 + 2
+    for target in ("insert:200:vol", "insert:200:slot:0:mix"):
+        with pytest.raises(FlpError, match=r"mixer insert 200 is not in the project \(0..125\)"):
+            clips.target_id(old, target)
+    with pytest.raises(FlpError, match=r"insert 9 is not in the project \(0..3\)"):
+        clips.target_id(Flp.parse(project()), "insert:9:pan")
+
+
 @pytest.mark.parametrize(
     "bad", ["", "insert:1", "insert:900:vol", "insert:1:slot:25:mix", "insert:1:slot:0:param:-1",
-            "channel:Nobody:vol", "channel:1:param:x", "insert:1:slot:0:mix:3"],
+            "channel:Nobody:vol", "channel:1:param:x", "insert:1:slot:0:mix:3", "channel"],
 )  # fmt: skip
 def test_unknown_targets_are_refused(bad):
     with pytest.raises(FlpError, match="unknown automation target"):
@@ -447,6 +460,10 @@ def test_two_automations_of_one_thing_are_pointed_out():
         ({"op": "mute", "clip": 1}, "a list of edits"),
         (["mute"], "edit 1: op must be one of move, trim"),
         ([{"op": "explode"}], "op must be one of"),
+        ([{"op": ["mute"], "clip": 1}], "op must be one of"),
+        ([{"op": "automate", "target": "tempo", "points": 120}], "points must be a list, not 120"),
+        ([{"op": "points", "channel": 4, "remove": 8}], "remove must be a list, not 8"),
+        ([{"op": "points", "channel": 4, "set": {"0": -6}}], "set must be a list"),
         ([{"op": "mute", "clip": 1, "speed": 2}], r"edit 1 \(mute\) does not take speed"),
         ([{"op": "mute", "clip": 1}, {"op": "move", "clip": 99, "at": 1}], r"edit 2 \(move\): no"),
         ([{"op": "mute", "clip": True}], "no playlist clip has the number True"),
@@ -481,3 +498,45 @@ def test_a_change_outside_clips_and_automation_is_caught():
         spoil(p)
         with pytest.raises(FlpError, match="the edit changed"):
             clips.untouched(raw, p.dumps())
+
+
+def test_two_channels_of_one_name_have_to_be_told_apart():
+    p = Flp.parse(project())
+    names = [e for e in p.events if e.id == flp.CHAN_NAME]
+    names[0].data = names[1].data = txt("Sampler")
+    names[0].raw = names[1].raw = None
+    raw = p.dumps()  # its Sampler channel, 3, is the third
+    for target, instead in (
+        ("channel:Sampler:param:12", "channel:0:param:12"),
+        ("channel:sampler:vol", "channel:0:vol"),
+    ):
+        with pytest.raises(FlpError, match=rf"3 channels .* as in {instead} \(they are 0, 1, 3\)"):
+            clips.target_id(Flp.parse(raw), target)
+    assert clips.target_id(Flp.parse(raw), "channel:1:param:12") == 0x1800C
+
+
+def test_points_are_replaced_then_removed_then_set():
+    p, report = run(
+        project(),
+        {"op": "points", "channel": 4, "replace": [[0, -6], [4, 0]], "set": [[2, -3]]},
+    )
+    assert [round(b) for b, *_ in curve(p)["points"]] == [0, 2, 4] and "notes" not in report
+
+
+def test_what_fl_does_at_beat_0_is_said():
+    p, report = run(project(), {"op": "points", "channel": 4, "remove": [0]})
+    first, second, _ = curve(p)["points"]
+    assert first[0] == 0 and first[1] == second[1]
+    assert "holds the value of its first point, at beat 8, from there" in str(report["notes"])
+    _, report = run(project(), {"op": "points", "channel": 4, "set": [[0, -6, 0, "hold"]]})
+    assert "the one at beat 0 does nothing" in str(report["notes"])
+
+
+def test_a_clip_of_another_arrangement_is_named_as_such():
+    p = Flp.parse(project())
+    p.events += [
+        Event(flp.NEW_ARR, b"\x01\x00"),
+        Event(flp.PLAYLIST, record(9, 0, PL_BASE + 1, 4, 1)),
+    ]
+    with pytest.raises(FlpError, match="clip 9 is in arrangement 3, and FL shows arrangement 1"):
+        clips.edit(p, [{"op": "mute", "clip": 9}])

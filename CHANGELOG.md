@@ -5,10 +5,107 @@ All notable changes to FL-MCP are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-23
+
+The controller script is still version 11. Run `fl-mcp install` once for the new piano roll script. `docs/MIGRATION.md` says which calls behave differently.
+
+### Added
+- **`fl-mcp uninstall`** lists what the setup put on this computer: client entries, the service and its start at login, the Studio shortcut and the scripts in FL Studio's folder. `--yes` removes it, with a backup of every client config. Another server that is registered as `fl-studio`, your data folder and loopMIDI stay.
+
 ### Changed
+- **A score's notes stay as written**: the harmony solver ran on every score in seconds, moved and lengthened notes, and said nothing about it. It runs only with `"resolve_harmony": true` in the score, and the answer lists its changes under `harmony_audit.changed`. `fl-mcp score --no-harmony` keeps it off in any case.
+- **A score names its limits**: sends above 1, a pan beyond -1 and 1, and a tempo beyond 10 to 522 BPM are refused instead of written as FL's nearest value. The mixer inserts of a score go up to 500, as in FL 25; an automation or a send to one that nothing sets up is refused.
 - **The support link is where people meet the project**: the top of the README, `fl-mcp --help`, the end of `fl-mcp install` and of a `fl-mcp setup` that reaches FL Studio, the Studio's status bar and the release notes. FL-MCP stays free and MIT licensed.
 
 ### Fixed
+- **Most samples of FL Studio's own packs could not be read**: their `.wav` files hold Ogg Vorbis. `fl_audio` (`analyze`, `chop`, `compare` and the others) and `audio` in a score refused them, and `fl_library` ranked them by name alone and left them out of `similar`. They are read like any other file now.
+- **`fl_library(action="find", query="guitar")`** without a role left out every file whose name says no drum or synth role, and answered with other sounds. A query finds the files with its words in their name or folder, whatever they are, and says so when there are none. `lofi`, `lo-fi` and `LoFi` are the same word.
+- **About one in five samples of FL Studio's packs and the vault had the wrong role**: `snare2 02.wav`, `tom1_oh 20.wav` and `BD2500.WAV` had none, and the congas, hats and cymbals of a TR-808 (`05.HC.808.wav`) were bass sounds. Rides and splashes have the role `cymbal` now, and each folder in `Kits` counts as one pack, so `kit` can pick a whole kit: a 909 for house and techno, a 707 for synthwave, an SP-1200 for boom bap and lo-fi where there is one. An index from before is read the new way; no scan is needed.
+- **`chop` took a syncopated loop for a slower one**: a 4 second loop at 120 BPM was cut at 80. The length of the file decides now where the hits are not on the 1/16 notes of the tempo that was heard, and before it a tempo in the file name (`Break_92bpm.wav`). A stretched file gets its new tempo into its name.
+- **A score with more than 17 parts lost names, effects and sends in FL 25.** Its projects hold the mixer inserts they use, often 16, and the last mixer block of the file is FL's "Current" track. Part 17 was written into that track, and the parts after it went to inserts the file did not have: they had no name, and an effect or a send for them was refused. Projects built with `score`, `flp` and `make` get the inserts their channels, audio clips, `inserts` and `hall` need, an existing project with this fault is named by `inspect` and `audit`, and a copy that is built from it is repaired.
+- **`inspect` called good projects faulty for their end marker**: it compared the marker with the end of the last clip, which goes on to the end of a bar, and with a fixed 16 beats after it. It compares with the last note or audio clip now, and allows half a minute for the last notes to ring.
+- **New sounds of `make` and `flp` could land on a bus**: they took the insert after the last one a channel plays into, also when that was a reverb return. They take the next one without a channel, a name, an effect or a send to it, and it gets the name of the part.
+- **`fl-mcp deliver` wrote the notes of a score in seconds on a 120 BPM grid**, whatever tempo the score had, and put all channels of `FULL_SUITE.mid` into one track, where equal notes cut each other. The files have the tempo of the score now, and `FULL_SUITE.mid` has a named track for each channel.
+- **`find` and `kit` of `fl_library` could answer differently on two computers with the same samples**: files that fit equally well came in the order in which the disk lists them, which is by name only on Windows. They are indexed by name everywhere now; scan once more on macOS and Linux.
+- **`fl_library(action="similar")`** compared with the first 80 files of the role only. It goes through all of them, and the answer says when some are left for the next call.
+- **"No answer from FL Studio" named a window that is not FL's**: any window with FL Studio in its title counted, such as a chat or a browser tab. Only windows of FL's own program count now, so the message says when FL is not running, when it is busy with loading, and which dialog waits for an answer.
+- **`chop` with a value such as `nan`, `inf` or `gain 500`** ended in a raw Python error or asked for all of the memory. The answer names the option and its range.
+- **A mistake in a score** gave a raw Python error such as `list index out of range`. It is named by its place now: `channels[2] (Lead).events[14] note must be 0 to 131, got 200`. Fields that nothing reads, such as `volume` or `bpm`, are listed under `ignored` in the answer of `score` and `inspect`, also those of an insert, an automation or the hall.
+- **Two channels of a score with the same name and no `id`** both got the notes of the second one, and automation could not tell `Pad` from `pad`.
+- **A channel's `color` as `"#ff8800"`** was dropped without a word.
+- **`fl-mcp deliver` with a score in beats** read the beats as seconds, so the chapters and the tempo of the MIDI files were wrong.
+- **`fl-mcp selftest` left a fader or a knob a hair off**: the mixer, rollback and plugin checks wrote back a reading rounded to four places. They write back the value as FL held it.
+- **`fl_param settings=` with one wrong name set the ones before it**: every name is looked up first now, and a wrong one changes nothing. When a value cannot be reached later in the list, the message names what is already set.
+- **`-18,5 dB` in `settings`** was cut at its comma. A comma between digits is a decimal point there as well.
+- **A plugin that shows `dBFS` or `dBTP`** refused a value in dB.
+- **Two AI clients that learned parameters of one plugin at the same time** dropped each other's scales, which were then learned again.
+- **Mixer levels, pan, sends and automation written into a project of FL 21 to 24.1** had the numbers that FL uses since 24.2.99. A project of that age counts them differently, so they now follow the version of the project, also when two projects are compared.
+- **Automation for `channel:<name>`** went to the last channel of that name when several share it. It is refused, with the numbers of the channels.
+- **`edit` with `song.flp` while `song - remix.flp` was open** let FL save the wrong project before it gave up. The whole name in FL's title has to fit.
+- **After `plan=restore`** the clips have the numbers they had when that backup was made, so an earlier list is right again.
+- **`points` with `replace` and `set` together** dropped the `set` part. Removing the point at beat 0, or a curve on it, now says what FL does there.
+- **A clip of another arrangement** is named as such instead of "no clip has the number". A mixer insert that the project does not have is refused instead of written.
+- **A render of a project with a missing sample or plugin waited until its time was up**: FL lists what is missing in a window, which nobody can see in an unseen FL. It is closed now, the render goes on, and the answer says so.
+- **`split_mixer=true` of a render wrote one mix**: it changed FL's export settings, which FL does not read when it renders from the command line. The stems are renders of the project now, each with one mixer insert that plays, all in one start of FL. They hold the effects and sends of their insert, not the effects on the master, and work through Wine too. A stem has no ducking that another track causes. `tail` and `trim_pdc` of `render.render()` had no effect either and are gone. Version 0.7.0 left an empty registry key, `HKEY_CURRENT_USER\FL Studio 25`, that can be deleted.
+- **A render left FL Studio running, without a window,** when the AI client or the server was ended in the middle of it. That FL ends with them now.
+- **Audio with broken samples (NaN or infinite)** was reported as silent and fine. It is refused now, with the time of the first one, because a plugin in the project sends them.
+- **Clipping was counted across channels**: hot samples that alternate between left and right are no clipping.
+- **`compare` with a reference at a low sample rate** advised to lift the air and cut the bass. Only the range both files can hold is compared.
+- **Loudness of 5.1 and 7.1 files** follows BS.1770: surround channels count 1.5 dB more (in 7.1 the pair at the sides, not the one in the back), the LFE not at all.
+- **Section names such as `Intro (kısa)`** were not recognised, because every `I` in a name with Turkish letters became `ı`.
+- **`fl-mcp service stop` could end another program** when the service's own files were damaged: its process number alone is no proof any more. `service restart` says when the old service could not be stopped instead of starting a second one.
+- **`off` written into `desktop.on` by hand** left desktop control on.
+- **`fl-mcp desktop off` did not stop a server that was running**: `fl_desk` worked until the AI client was started again. It now refuses at once.
+- **`fl_desk` clicked beside FL Studio** when its window had moved or changed size since the last screenshot. That click is refused, and so is one on another program in a picture of the whole screen. `macro=save` says when FL asks for a name instead of `saved`.
+- **Loading a plugin could answer the menu of another program** that is made with Delphi, as FL is. Only a menu of FL's own process is answered.
+- **Patching a SoundFont in place a second time** replaced the `.bak` of the original with the patched font. Later copies get `.bak2`, `.bak3`.
+- **`transcribe ops=hum` heard a note and a key in silence**, and was sure of the tempo of a single note.
+- **`separate` with two songs of the same name**, such as `mix.wav` from two folders, wrote the second song's stems over the first's. The second gets a folder `mix-2`.
+- **`fl-mcp capture` stopped a song that was playing** and started it again at the end. It is filmed as it plays now.
+- **`fl-mcp setup` and Auto-Setup reported success** when the service, the scripts or the registration with an AI client had failed. They name the step now, and `setup` ends with exit code 1.
+- **A crash while an AI client's config or your `CLAUDE.md` was written** could leave half a file. Both are replaced in one step now, and keep their line ends.
+- **"Install Agent Rules" in the Studio** wrote `AGENTS.md` and `CLAUDE.md` into the folder the service happened to run in. It asks for the project's folder.
+- **The lower cards of the Studio's "System & Clients" tab** and the end of a long plan under "Piano Roll" were cut off and could not be scrolled to in a window that was not tall enough.
+- **A project or score file that is missing, is a folder, or is no whole zip or JSON file** gave a raw system error in `diff`, `audit`, `inspect` and `score`. The message says which file it is and what is wrong with it.
+- **A playlist edit with a number where a list belongs**, such as `"points": 120`, gave a raw Python error. So did `transcribe` with blank `ops`.
+- **`fl_library plugins` for "autotune"** put Tuner first, which only shows the pitch. The answer is the plugins that correct it.
+- **Registering a client again erased what the user had set on the `fl-studio` entry**, such as `env` with `FL_MCP_PORT` or a timeout. `setup`, `onboard`, `config --write` and the Studio keep it now.
+- **Claude Code refused a second registration** ("already exists"), so a change from stdio to HTTP never got there. The old entry is replaced, and put back if that fails.
+- **Codex gave up on FL-MCP too early**: its entry had no time limits of its own, and a first start that downloads the package, or an export of a long song, takes more time than Codex waits. The entry now sets both limits.
+- **`fl-mcp service autostart enable` on Linux** wrote the systemd unit but did not enable it, so the service never started at login.
+- **A long tempo ramp in a score** made the build take minutes: every note walked through the whole ramp.
+- **An MP3 or a SoundFont that another program had open** could not be replaced: the answer was a raw system error, and a `.part` file stayed behind. The new version is written into the open file where Windows allows it; otherwise the message names the file to close.
+- **`chop` with a huge pitch, repeat or echo** in an order step asked for all of the memory. Results are limited to 600 seconds before anything is made.
+- **Notes sent from the Studio's piano roll page** did not reach an FL that cannot read files in its scripts: the copy inside the script was missing.
+- **`fl_notes(transform=..., delete=...)`** without notes did only one of the two. It says what to send.
+- **"The change itself was made, so do not send it again"** stood under calls that only read, when their answer was too long.
+- **A damaged MIDI file** gave an empty error message. The answer says which file it is and what is wrong. Track names in UTF-8, such as `Şarkı`, are read as they were written.
+- **Four buttons of the Studio** (poller, stop, clear log, rescan templates) said "done" when the request had failed.
+- **Autostart on macOS and Linux, and the Linux launcher**, did not start when the path held `&`, `%`, `$` or a quote.
+- **`fl-mcp renders --clean`** counted folders that Windows had kept because a file in them was open.
+- **Another web page could load the Studio into a frame.** Only a link opens it now.
+- **`fl_desk` in `polite` mode** waited for 1.2 s without input instead of the documented 1.5 s.
+- **The guides promised that a rollback brings a solo back.** It does not, because FL unmutes every mixer track when a solo is taken off; they say so now. They also name the EQ moves that `fl_mix action=fix` really makes, and the level of a vocal.
+- **An MP3 that could not be encoded** left a broken file in place of the one made before. Notes of a MIDI file that never end are kept, up to the end of their track. A section time such as `nan` is refused.
+- **A model or soundfont that came only in part** counted as installed for good. `fl-mcp vault download` checks the files it finds against the catalog's SHA-256 and fetches a damaged one again.
+- **Client configs with a byte order mark**, as Windows PowerShell writes them, were refused. On Python 3.10 Codex's `config.toml` was changed without a parser to check the result; it has one now (`tomli`), and an edit that would change another setting is refused.
+- **Stems of a project with brackets in its name**, such as `Beat [v2]`, were not found, and those of `Beat 2` in the same folder were taken for them.
+- **`chop` wrote over an earlier export** of the same recipe at another tempo, or of a file with the same name in another folder.
+- **A score in seconds with a tempo change** put notes, sections, time signatures and automation where they would be without it. With 120 BPM and 60 from second 10 on, a note at second 15 was on beat 30 instead of 25.
+- **A score in seconds lost its fast repeats**: a pitch struck again within 0.38 s was joined with the note before. An instrument `mode` now joins only starts closer than 0.03 s, and all but `perc` end each note before the next one of its pitch.
+- **A score with `tempo_map` and automation of the tempo** lost the map. The automation takes its place only between its own first and last point. Automation after the end of the song no longer overwrites the value at its last tick, and markers are written in the order of their time, as FL does.
+- **A score's notes before its first section** were left out without a word. They get a section `Main`. A section called `End` stays where it starts instead of being moved to the end of the song.
+- **`arrange` dropped audio and automation clips** also without `replace_playlist`. They stay where they are, and `not_placed` names the patterns beyond the 12 that play at once.
+- **`key="Am"` with a `mood`** took the mood's scale instead of minor. `IVm7` and `Vm9` are minor chords.
+- **`fl_notes(transform=...)` on the notes in the roll** wrote back only the first 1000 and dropped slides, colours and pan. It keeps them, refuses a longer roll, and refuses an export that is known to be of another channel or pattern. A transpose out of 0 to 127 is an error instead of a pile of notes on the edge.
+- **`fl_notes(clear="queue")`** left the notes in the copy inside the piano roll script, so the next run wrote them.
+- **Two notes with the same pitch, start and colour in one call** become one in FL; the answer says how many in `joined`.
+- **Two scores or arrangements built within one second** had the same file name, and the second replaced the first. A score file saved with a byte order mark is read.
+- **Staged edits ran in whatever project was open** when they were applied. Those of another project stay staged now, and the answer says so; `fl_transport(action="apply", value=1)` runs them all the same. The Studio asks before it does that.
+- **Discarding staged edits while they were being applied** dropped them from the list, but they still ran, and a third client could apply another client's edits a second time.
+- **`fl-mcp service run` beside a running service** took over its files, so `service stop` could not find the first one. It says where the service runs instead.
+- **Edits made by hand in FL** were never reported when FL did not answer at that moment. The next `fl_status` asks again.
+- A clip shorter than 0.4 s is called too short for a loudness instead of silent. Long files need less memory, and their tempo is found faster.
 - **Listening on a computer with no sound server**: on Linux without a running PulseAudio or PipeWire (headless, WSL, over SSH), `fl_mix(action="listen")`, the Studio's live analyzer and `fl-mcp selftest` stopped on a bare `AssertionError` from inside the `soundcard` package, and `default_output` could raise one too. They now say that no sound server answered, and the self-test skips the check instead of failing it.
 
 ## [0.7.0] - 2026-12-22

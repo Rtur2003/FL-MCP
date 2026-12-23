@@ -337,6 +337,70 @@ def test_a_loop_pins_its_own_tempo():
     assert chop.loop_tempo(0.3, None) == (120.0, "default")
 
 
+def test_a_syncopated_loop_is_no_slower_than_it_is_long():
+    """Four FL loops of 4 and 8 seconds: beat tracking follows every sixth 1/16."""
+    for seconds, heard in ((4.0, 80.0), (4.0, 79.7), (8.0, 82.2), (8.0, 80.7), (4.0, 160.0)):
+        assert chop.loop_tempo(seconds, heard) == (120.0, "loop length")
+    assert chop.loop_tempo(11.0, 80.0) == (80.0, "estimated")
+
+
+@pytest.mark.parametrize(("bpm", "beats"), [(100, 32 / 3), (128, 64 / 3)])
+def test_a_take_that_is_no_whole_number_of_bars_keeps_its_tempo(bpm, beats, tmp_path):
+    """Its length is 4 bars at 150 or 96 BPM as well, but its hits are not on their 1/16 notes."""
+    x = np.zeros(round(beats * 60 / bpm * FS), dtype="float32")
+    hit = np.random.default_rng(5).normal(0, 0.4, 2000) * np.exp(-np.arange(2000) / 300)
+    for k in range(int(beats * 4)):
+        at = round(k * 15 / bpm * FS)
+        part = hit[: len(x) - at] * (1.0 if k % 4 == 0 else 0.3)
+        x[at : at + len(part)] += part.astype("float32")
+    res = chop.run(write(tmp_path / "take.wav", x), "slice grid=1/4", out_dir=tmp_path)
+    assert res["bpm"] == pytest.approx(bpm, abs=0.5) and res["bpm_source"] == "estimated"
+
+
+def test_a_stretched_file_does_not_keep_the_tempo_in_its_name(clicks, tmp_path):
+    named = tmp_path / "Break 12_120bpm.wav"
+    named.write_bytes(clicks.read_bytes())
+    made = chop.run(named, "stretch to=140", out_dir=tmp_path)
+    assert "Break 12_140bpm-" in made["audio"]
+    again = chop.run(made["audio"], "stretch to=140", out_dir=tmp_path)
+    assert again["bpm"] == 140.0 and again["seconds"] == made["seconds"]
+
+
+@pytest.mark.parametrize(
+    ("name", "bpm"),
+    [
+        ("Amen_174bpm", 174.0),
+        ("Drum_Loop_45_BPM120", 120.0),
+        ("SO_100_bpm90", 90.0),
+        ("Loop 98 BPM 120", 98.0),
+        ("Loop 98 BPM-92abcdef", 98.0),
+        ("Break_140_bpm-44k", 140.0),
+        ("Loop 98 BPM 02", 98.0),
+        ("Loop 92.5 BPM", 92.5),
+        ("BPM128 Top", 128.0),
+        ("Funk-100-bpm-Am", 100.0),
+        ("Break 12", None),
+        ("Kick 909 bpm", None),
+        ("1120bpm", None),
+    ],
+)
+def test_the_tempo_in_a_file_name_counts(name, bpm):
+    assert chop.named_tempo(name) == bpm
+
+
+def test_a_named_tempo_beats_a_guess(clicks, tmp_path):
+    named = tmp_path / "Clicks 60 bpm.wav"
+    named.write_bytes(clicks.read_bytes())
+    res = chop.run(named, "reverse", out_dir=tmp_path / "o")
+    assert (res["bpm"], res["bpm_source"]) == (60.0, "file name")
+
+
+def test_the_audio_chooses_between_two_tempos_in_a_name(clicks, tmp_path):
+    named = tmp_path / "Loop 98 BPM 120.wav"
+    named.write_bytes(clicks.read_bytes())
+    assert chop.run(named, "reverse", out_dir=tmp_path / "o")["bpm"] == 120.0
+
+
 def test_the_tempo_is_found_when_it_is_not_given(clicks, tmp_path):
     res = chop.run(clicks, "slice grid=1/8", out_dir=tmp_path / "out")
     assert res["bpm"] == 120.0 and res["bpm_source"] == "loop length"
@@ -367,6 +431,19 @@ def test_export_gives_a_score_that_rebuilds_the_audio(steps, tmp_path):
         run(steps, "export", tmp_path)
 
 
+def test_an_export_at_another_tempo_or_of_another_file_is_a_file_of_its_own(steps, tmp_path):
+    other = tmp_path / "other pack" / steps.name
+    other.parent.mkdir()
+    other.write_bytes(steps.read_bytes())
+    made = [
+        chop.run(path, "slice n=4; export", bpm=bpm, out_dir=tmp_path / "out")
+        for path, bpm in ((steps, 100), (steps, 140), (other, 140), (steps, 100))
+    ]
+    assert len({m["audio"] for m in made}) == 3 and made[0]["audio"] == made[3]["audio"]
+    tempos = [json.loads(open(m["score"], encoding="utf-8").read())["tempo"] for m in made]
+    assert tempos == [100, 140, 140, 100]
+
+
 def test_errors_say_what_to_write_instead(steps, tmp_path):
     for recipe, message in [
         ("order 0 1", "slice the audio first"),
@@ -379,6 +456,25 @@ def test_errors_say_what_to_write_instead(steps, tmp_path):
     ]:
         with pytest.raises(ValueError, match=message):
             run(steps, recipe, tmp_path)
+    for recipe, message in (
+        ("gain db=nan", "gain: db must be a number"),
+        ("gain loud", "gain: db must be a number"),
+        ("gain 500", "between -120 and 120"),
+        ("repeat n=inf", "repeat: n must be a number"),
+        ("throw n=1000", "n 1 to 64"),
+        ("throw time=1e9", "bad grid"),
+        ("fade out=1e9", "fade: out must be a number"),
+        ("stutter pitch=-900", "between -36 and 36"),
+        ("stutter decay=900", "decay must be 0.01 to 4"),
+        ("swell at=0.5 decay=900", "decay must be 0.05 to 30"),
+        ("slice n=4; order 0@999", "@ is in dB, between -120 and 120"),
+        ("slice n=4; order 0^999", r"\^ is in semitones, between -48 and 48"),
+        ("slice n=4; order 0 1 repeat=99999", "over the limit of 20000"),
+        ("slice n=4; order 0 1 step=1/1 repeat=9999", "chop makes up to 600 s"),
+        ("throw time=8/1 n=64", "throw with its echoes would be"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            chop.run(steps, recipe, 120, tmp_path)
     with pytest.raises(ValueError, match="bpm must be"):
         chop.run(steps, "reverse", bpm=900, out_dir=tmp_path)
     with pytest.raises(ValueError, match="not found"):

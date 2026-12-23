@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from fl_mcp import flp
+from fl_mcp import flp, flpdiff
 from fl_mcp.flp import Event, Flp, FlpError, build, note_record
 from fl_mcp.music import compose
 from fl_mcp.music import theory as th
@@ -479,6 +479,44 @@ def test_build_with_sounds_makes_a_channel_per_role_on_its_own_insert(tmp_path):
     assert made["kick"]["iid"] in owners and made["clap"]["iid"] in owners
 
 
+def test_new_sounds_leave_the_buses_of_a_project_alone(tmp_path):
+    """16 inserts as in FL 25: 1 to 13 play, 14 is a send target, 15 has a name, 16 an effect."""
+    p = Flp.parse(template(version="25.2.5.5319", sampler=True, inserts=17))
+    p.add_sampler("Pad", "/s/pad.wav", 13)
+    p.set_insert(13, sends={14: 0.5})
+    p.set_insert(15, name="Hall")
+    p.set_insert_eq(16, [{"hz": 100, "db": 1}])
+    src = tmp_path / "t.flp"
+    src.write_bytes(p.dumps())
+    plan = compose("house", seed=3, length="sketch")
+    sounds = {"kick": "/s/kick.wav", "clap": "/s/clap.wav"}
+    made = build(src, plan, tmp_path / "x.flp", sounds=sounds)["created"]
+    assert [made[role]["insert"] for role in ("kick", "clap")] == [17, 18]
+    names = {n: flp._text(e.data) for n, e in Flp.open(tmp_path / "x.flp").insert_names().items()}
+    assert names == {15: "Hall", 17: "Kick", 18: "Clap"}
+
+
+def test_an_end_marker_is_reported_when_it_cuts_music_or_stands_far_behind():
+    """The clip of a pattern goes to the end of a bar, its last note to beat 3."""
+
+    def said(p):
+        return [w for w in p.verify()["warnings"] if "'end' marker" in w]
+
+    p = Flp.parse(template(version="25.2.5.5319", clips=0))
+    p.put_pattern(2, [flp.note_record(at, 96, 60, 0, 100) for at in (0, 192)], "A")
+    p.set_playlist([(384, 2, 384, 1)], mode="replace", synthesize=True)
+    for tick, fault in ((384 + 276, False), (384 + 275, True), (768 + 30 * 192, False)):
+        p.set_end_marker(tick)
+        assert bool(said(p)) is fault, tick
+    p.set_end_marker(768 + 30 * 192 + 1)
+    assert "extends past" in said(p)[0]
+    data = p._playlist_event(0)
+    cut = bytearray(data.data)
+    struct.pack_into("<i", cut, 24, 192)  # the clip starts at the second note
+    data.data, data.raw = bytes(cut), None
+    assert p._last_sound() == 384 + 96
+
+
 def test_sounds_can_share_the_master_and_a_missing_sampler_is_reported(tmp_path):
     src = tmp_path / "t.flp"
     src.write_bytes(template(sampler=True))
@@ -577,6 +615,17 @@ def test_read_fst_add_plugin_and_soundfont_patching(tmp_path):
     assert by_iid[sf_iid]["sf2"] == "/libs/cello.sf2" and by_iid[sf_iid]["name"] == "Cello"
 
 
+def test_a_section_called_end_is_not_the_end_of_the_song():
+    proj = Flp.parse(template(clips=4))
+    proj.set_end_marker(3 * 384, create=True)
+    proj.add_marker(0, "Intro")
+    proj.add_marker(384, "End")
+    proj.set_end_marker(4 * 384, create=True)
+    marks = [(m["name"], m["position"]) for m in proj.markers()]
+    assert marks == [("Intro", 0), ("End", 384), ("end", 4 * 384)]
+    assert not any("cuts off" in w for w in proj.verify()["warnings"])
+
+
 def test_markers_verify_and_build_with_fst_and_sf2(tmp_path, monkeypatch):
     from fl_mcp import produce
 
@@ -587,11 +636,11 @@ def test_markers_verify_and_build_with_fst_and_sf2(tmp_path, monkeypatch):
     monkeypatch.setattr(flp, "_find_soundfont_fst", lambda: fst_sf2)
 
     proj = Flp.parse(template(clips=1, sampler=True))
-    proj.set_end_marker(96, create=True)
+    proj.set_end_marker(11, create=True)
     # Truncated 'end' marker + unrouted channel triggers verify warnings
     bad_ver = proj.verify()
     assert bad_ver["ok"] is False
-    assert any("'end' marker at tick 96 cuts off" in w for w in bad_ver["warnings"])
+    assert any("'end' marker at tick 11 cuts off" in w for w in bad_ver["warnings"])
     assert any("route to Master" in w for w in bad_ver["warnings"])
 
     src = tmp_path / "template.flp"
@@ -700,6 +749,34 @@ def test_a_project_without_those_faults_is_not_touched():
     assert not any("arrangement" in line for line in named.mend())
 
 
+@pytest.mark.parametrize("version", ["24.2.99.4720", "25.2.5.5319"])
+def test_a_channel_on_an_insert_the_mixer_lacks_is_named_and_mended(version):
+    p = Flp.parse(template(version=version, sampler=True, inserts=17))
+    p.add_sampler("Cymbals", "C:/c.wav", 16)
+    route = next(e for e in reversed(p.events) if e.id in (flp.CHAN_ROUTE, flp.CHAN_ROUTE_16))
+    route.data, route.raw = (b"\x11" if route.id == flp.CHAN_ROUTE else b"\x11\0"), None
+    at = [k for k, e in enumerate(p.events) if e.id == flp.INSERT_FLAGS][17]
+    p.events.insert(at, Event(flp.INSERT_NAME, flp._utf16("Cymbals")))
+    shape = {n: [e.id for e in _insert_events(p, n)] for n in (16, 17)}
+    said = "channels play into mixer inserts the project does not have (0..16): 17"
+    assert said in p.verify()["warnings"]
+    assert p.mend() == ["the mixer got its inserts after 16, which channels play into"]
+    p = Flp.parse(p.dumps())
+    assert p.last_insert() == 17 and p.mend() == [] and said not in p.verify()["warnings"]
+    names = {n: flp._text(e.data) for n, e in p.insert_names().items()}
+    assert names == {17: "Cymbals"}, "what the file says of the insert stays with it"
+    for n, flags, plays in ((17, 0x4C, 1), (18, 0x0C, 0)):
+        own = {e.id: e.data for e in _insert_events(p, n)}
+        assert [e.id for e in _insert_events(p, n)] == shape[n - 1], "as FL writes these two"
+        assert own[flp.INSERT_FLAGS][4] == flags and own.get(flp.INSERT_ROUTES, b"\0")[0] == plays
+    old = Flp.parse(template(inserts=126))
+    assert old.last_insert() == 125 and old.add_inserts(200) is False
+    only = Flp.parse(template(version=version, inserts=1))
+    first, *_, end = [k for k, e in enumerate(only.events) if e.id == flp.INSERT_OUTPUT]
+    del only.events[first + 1 : end + 1]
+    assert only.last_insert() == 0 and only.add_inserts(5) is False, "nothing but the master"
+
+
 def test_names_and_colours_of_a_hand_written_project_reach_fl():
     """Measured on FL 25.2.5: a channel without the generator bit is called after its sample, and a
     project without insert blocks has no mixer names."""
@@ -752,11 +829,32 @@ def test_stereo_separation_is_written_the_way_fl_counts_it():
     """Rendered by FL Studio 25.2.5: 64 is mono, -64 doubles the side, -512 makes it 9 times."""
     raws = [flp.stereo_raw(v) for v in (-1, -0.5, 0, 0.08, 0.5, 1, 3, -3)]
     assert raws == [64, 32, 0, -5, -32, -64, -64, 64]
-    p = Flp.parse(template())
+    p = Flp.parse(template(version="25.2.5.5319"))
     p.set_mixer_stereo(1, 0.5)
     p.set_insert(3, stereo=-1.0)
     records = {k: v for _, k, v in struct.iter_unpack("<IIi", p.first(flp.INIT_EVENTS).data)}
     assert records == {0x70401FC2: -32, 0x70C01FC2: 64}
+
+
+def test_an_older_project_gets_the_mixer_ids_of_its_version():
+    """FL moved them from 0x2000 to 0x7000 in 24.2.99; under the other ones it finds no level."""
+    lane = {0x7040 << 16 | 0x1FC0: [(0, 12800)], flp.REC_TEMPO: [(0, 120000)]}
+    for version, first in (("21.0.3.3517", 0x2040), ("24.2.99.1", 0x7040), ("26.0.0.1", 0x7040)):
+        p = Flp.parse(template(version=version, wide=True, sampler=True, inserts=3))
+        p.set_insert(1, gain_db=-6.0, pan=0.5)
+        p = Flp.parse(p.dumps())
+        ids = {k >> 16 for _, k, _ in struct.iter_unpack("<IIi", p.first(flp.INIT_EVENTS).data)}
+        assert ids == {first}
+        assert flpdiff._mixer(p)[1]["pan"] == 0.5
+        p.set_automation(lane)
+        assert {row["id"] >> 16 for row in p.automation()} == {first, flp.REC_TEMPO >> 16}
+        assert {row["target"] for row in p.automation()} == {"insert:1:vol", "tempo"}
+
+
+def test_an_insert_the_mixer_does_not_have_is_refused():
+    p = Flp.parse(template(version="25.2.5.5319", inserts=3))
+    with pytest.raises(FlpError, match=r"insert 9 is not in the project \(0\.\.\d+\)"):
+        p.set_insert(9, gain_db=-3.0)
     assert flp.automation_target("insert:1:stereo")[1](1.0) == -64
 
 
@@ -934,6 +1032,13 @@ def test_every_clip_has_its_own_number():
     p.set_playlist([(0, 1, 384, 4)], mode="merge")
     numbers = [struct.unpack_from("<I", r, 32)[0] for r in _clips(p)]
     assert len(numbers) == 5 and len(set(numbers)) == 5
+
+
+def test_an_audio_clip_can_be_silent():
+    p = Flp.parse(template(version="25.2.5.5319", wide=True, sampler=True))
+    p.add_audio_clip("a.wav", 0, 96, 3, gain_db=float("-inf"))
+    assert struct.unpack_from("<f", _clips(p)[-1], flp.CLIP_GAIN_AT) == (0.0,)
+    assert p.silence_causes() == ["1 audio clips have a gain of 0 and play silence"]
 
 
 @pytest.mark.parametrize(

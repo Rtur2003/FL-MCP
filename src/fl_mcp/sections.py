@@ -29,9 +29,9 @@ _KINDS = (
     ("build", r"\bpre\b|pre-?chorus|build|riser|ramp|transition|ön nakarat"),
     ("break", r"break|bridge|interlude|mid(dle)? ?8|köprü"),
     ("chorus", r"chorus|hook|drop|refrain|nakarat|\bpeak|groove|^b$"),
-    ("verse", r"verse|\bkıta|strophe|couplet|\brap\b|^v ?\d*$|^a$"),
+    ("verse", r"verse|\bkita|strophe|couplet|\brap\b|^v ?\d*$|^a$"),
     ("intro", r"intro|opening|^start$|giriş"),
-    ("outro", r"outro|ending|\bcoda\b|çıkış|bitiş"),
+    ("outro", r"outro|ending|\bcoda\b|çikiş|bitiş"),
 )
 
 Marks = list[tuple[float, str]]
@@ -55,9 +55,9 @@ def _base(name: str) -> str:
 
 def kind_of(name: str) -> str:
     """What a section is for: 'Drop 2' and 'Final chorus' are both a chorus."""
-    forms = _lower(name), _base(name)
+    forms = [form.replace("ı", "i") for form in (_lower(name), _base(name))]  # 'Intro (kısa)'
     return next(
-        (kind for kind, words in _KINDS if any(re.search(words, t) for t in forms)), forms[1]
+        (kind for kind, words in _KINDS if any(re.search(words, t) for t in forms)), _base(name)
     )
 
 

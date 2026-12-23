@@ -171,6 +171,29 @@ def test_menu_keys_go_to_the_menu_window_and_only_home_return_or_escape(monkeypa
     assert {h for h, _, _ in posted} == {77}  # no arrow key, ever: it could leave Item 1
 
 
+def test_a_menu_of_another_delphi_program_is_left_alone():
+    from fl_mcp import popupkeys
+
+    programs = {11: 500, 77: 900, 88: 500}  # window: process; 11 is FL's main window
+
+    class User32:
+        menus = [77, 88]
+
+        def FindWindowExW(self, parent, after, cls, title):  # noqa: N802
+            assert cls == popupkeys.CLASS
+            at = self.menus.index(after.value) + 1 if after.value else 0
+            return self.menus[at] if at < len(self.menus) else None
+
+        def GetWindowThreadProcessId(self, hwnd, out):  # noqa: N802
+            out._obj.value = programs[hwnd.value]
+            return 1
+
+    u32 = User32()
+    assert popupkeys._menu_of(u32, [11]) == 88
+    u32.menus = [77]
+    assert popupkeys._menu_of(u32, [11]) == 0 and popupkeys._menu_of(u32, []) == 0
+
+
 def test_without_a_menu_window_nothing_is_sent(monkeypatch):
     from fl_mcp import popupkeys
 

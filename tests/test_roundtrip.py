@@ -629,5 +629,42 @@ def test_the_title_names_the_file():
     here = roundtrip.Path("x/Night drive.flp")
     for title in ("Night drive.flp - FL Studio 2025", "night drive.FLP", "Night drive - FL Studio"):
         assert roundtrip._shows(title, here)
-    for title in ("Night drive 2.flp - FL Studio", "FL Studio 2025", "", "My Night drive.flp"):
+    others = ["Night drive 2.flp - FL Studio", "FL Studio 2025", "", "My Night drive.flp"]
+    for title in [*others, "Night drive - remix.flp - FL Studio 2025", "Night drive - remix.flp"]:
         assert not roundtrip._shows(title, here)
+    assert roundtrip._shows(
+        "A - FL Studio tune.flp - FL Studio 2025", Path("A - FL Studio tune.flp")
+    )
+
+
+def test_a_song_whose_name_begins_like_the_open_one_is_not_saved(song):
+    song.fake.title = "Night drive - remix.flp - FL Studio 2025"
+    with pytest.raises(ValueError, match="FL Studio shows 'Night drive - remix.flp"):
+        song.edit(MOVE)
+    assert song.fake.log == []
+
+
+def test_after_a_restore_the_clips_have_the_numbers_of_that_time(song):
+    before = listed(song)
+    song.edit(MOVE, {"op": "remove", "clip": 3})
+    assert listed(song) != before
+    song.edit(plan="restore")
+    assert listed(song) == before
+    song.edit({"op": "mute", "clip": 3})
+    after = {r[0]: r[7] for r in roundtrip.show(song.call, str(song.path))["clips"]["rows"]}
+    assert after == {1: 0, 2: 0, 3: 1, 6: 1, 7: 0}
+
+
+def test_a_change_made_while_fl_saved_is_saved_as_well(song):
+    once = iter([True])
+
+    def save():
+        song.fake.write()
+        if next(once, False):  # the user moves a fader at that moment
+            p = Flp.parse(song.fake.memory)
+            p.set_tempo(77)
+            song.fake.memory, song.fake.changed = p.dumps(), 1
+
+    song.fake.on_save = save
+    assert song.edit(MOVE)["verified"]
+    assert Flp.parse(song.path.read_bytes()).tempo == 77

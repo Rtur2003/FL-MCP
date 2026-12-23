@@ -57,7 +57,7 @@ FL's scripting API reaches neither, so `fl_produce action=edit` has FL save the 
 Needs `fl-mcp desktop stealth|polite|foreground|on` and a restart. Modes:
 
 - `stealth`: strictly non-intrusive (`PrintWindow` capture and `PostMessage` shortcuts only; never steals focus or moves the user's cursor).
-- `polite` (default for `on`): prefers background capture and keystrokes; waits until the user is idle (1.2 s) before focusing FL when required, and restores the previous foreground window afterwards.
+- `polite` (default for `on`): prefers background capture and keystrokes; waits until the user is idle (1.5 s) before focusing FL when required, and restores the previous foreground window afterwards.
 - `foreground`: immediate bring-to-front focus and cursor fallback allowed.
 
 Rules:

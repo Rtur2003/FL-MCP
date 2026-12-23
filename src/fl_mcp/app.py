@@ -19,6 +19,7 @@ import importlib.util
 import json
 import os
 import platform
+import re
 import shutil
 import socket
 import subprocess
@@ -629,6 +630,27 @@ def _shortcut_exec_parts() -> tuple[str, list[str]]:
     return _pythonw_executable(), ["-m", "fl_mcp.app"]
 
 
+def shortcut_files() -> list[Path]:
+    """What `install_app_shortcut` writes outside the data folder."""
+    os_name = normalize_os()
+    if os_name == "windows":
+        return [_start_menu() / "FL-MCP Studio.lnk"]
+    if os_name == "macos":
+        return [Path.home() / "Applications" / "FL-MCP Studio.app"]
+    share = _data_home()
+    icon = share / "icons" / "hicolor" / "256x256" / "apps" / "fl-mcp-studio.png"
+    return [share / "applications" / "fl-mcp-studio.desktop", icon]
+
+
+def _start_menu() -> Path:
+    roaming = Path(os.environ.get("APPDATA") or (Path.home() / "AppData" / "Roaming"))
+    return roaming / "Microsoft" / "Windows" / "Start Menu" / "Programs"
+
+
+def _data_home() -> Path:
+    return Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share"))
+
+
 def install_app_shortcut(*, base_dir: Path | None = None) -> dict[str, Any]:
     """Install OS-native application launcher (Windows .lnk / macOS .app / Linux .desktop)."""
     os_name = normalize_os()
@@ -641,26 +663,23 @@ def install_app_shortcut(*, base_dir: Path | None = None) -> dict[str, Any]:
         icon_file = icon_dir / "fl-mcp-studio.ico"
         if ico_data:
             icon_file.write_bytes(ico_data[0])
-        programs = (
-            base_dir
-            if base_dir is not None
-            else Path(os.environ.get("APPDATA") or (Path.home() / "AppData" / "Roaming"))
-            / "Microsoft"
-            / "Windows"
-            / "Start Menu"
-            / "Programs"
-        )
+        programs = base_dir if base_dir is not None else _start_menu()
         programs.mkdir(parents=True, exist_ok=True)
         lnk = programs / "FL-MCP Studio.lnk"
         if base_dir is None:
             arg_str = subprocess.list2cmdline(args) if args else ""
+
+            def quoted(text: str) -> str:
+                # PowerShell reads nothing inside single quotes, and takes curly ones for them too
+                return "'" + re.sub("(['\u2018-\u201b])", r"\1\1", text) + "'"
+
             ps = (
                 "$s=(New-Object -COM WScript.Shell).CreateShortcut("
-                + json.dumps(str(lnk))
+                + quoted(str(lnk))
                 + ");"
-                + f"$s.TargetPath={json.dumps(exe)};"
-                + f"$s.Arguments={json.dumps(arg_str)};"
-                + f"$s.IconLocation={json.dumps(str(icon_file) + ',0')};"
+                + f"$s.TargetPath={quoted(exe)};"
+                + f"$s.Arguments={quoted(arg_str)};"
+                + f"$s.IconLocation={quoted(str(icon_file) + ',0')};"
                 + "$s.Description='FL-MCP Studio';$s.Save()"
             )
             subprocess.run(
@@ -710,11 +729,7 @@ def install_app_shortcut(*, base_dir: Path | None = None) -> dict[str, Any]:
         launcher.chmod(0o755)
         return {"os": os_name, "arch": normalize_arch(), "path": str(bundle)}
 
-    data_home = (
-        base_dir
-        if base_dir is not None
-        else Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share"))
-    )
+    data_home = base_dir if base_dir is not None else _data_home()
     apps_dir = data_home / "applications"
     icons_dir = data_home / "icons" / "hicolor" / "256x256" / "apps"
     apps_dir.mkdir(parents=True, exist_ok=True)
@@ -722,9 +737,7 @@ def install_app_shortcut(*, base_dir: Path | None = None) -> dict[str, Any]:
     png_data = load_asset("icon-256.png")
     if png_data:
         (icons_dir / "fl-mcp-studio.png").write_bytes(png_data[0])
-    import shlex
-
-    cmdline = " ".join(shlex.quote(x) for x in [exe, *args])
+    cmdline = " ".join(map(_desktop_word, [exe, *args]))
     desktop = apps_dir / "fl-mcp-studio.desktop"
     desktop.write_text(
         "[Desktop Entry]\n"
@@ -739,6 +752,16 @@ def install_app_shortcut(*, base_dir: Path | None = None) -> dict[str, Any]:
         encoding="utf-8",
     )
     return {"os": os_name, "arch": normalize_arch(), "path": str(desktop)}
+
+
+def _desktop_word(arg: str) -> str:
+    """One word of the `Exec` line of a `.desktop` file: quoted for the line, then as a string
+    of the file, where a backslash is written twice."""
+    arg = arg.replace("%", "%%")
+    if re.fullmatch(r"[\w@%+=:,./-]+", arg):
+        return arg
+    quoted = '"' + re.sub(r'(["`$\\])', r"\\\1", arg) + '"'
+    return quoted.replace("\\", "\\\\")
 
 
 def launch_app(

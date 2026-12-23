@@ -10,10 +10,11 @@ external dependencies while keeping all RIFF chunk sizes valid.
 from __future__ import annotations
 
 import math
-import shutil
 import struct
 from pathlib import Path
 from typing import Any
+
+from fl_mcp import paths
 
 GEN_VOL_ENV_RELEASE = 38
 GEN_SAMPLE_ID = 53
@@ -255,11 +256,11 @@ def patch_sf2_release(
 
     bak_path: str | None = None
     if dst == src and backup and src.is_file():
-        bak = Path(str(src) + ".bak")
-        shutil.copy2(src, bak)
-        bak_path = str(bak)
+        bak_path = str(paths.back_up(src))
     dst.parent.mkdir(parents=True, exist_ok=True)
-    dst.write_bytes(bytes(out_buf))
+    part = dst.with_name(dst.name + ".part")
+    part.write_bytes(out_buf)
+    paths.replace_whole(part, dst)  # a stop halfway leaves the font as it was
 
     return {
         "file": str(dst),

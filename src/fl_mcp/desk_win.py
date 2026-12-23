@@ -276,13 +276,19 @@ class WindowsBackend(Backend):
         return Win(int(hwnd), buf.value, self._rect(hwnd), self._process(hwnd))
 
     def windows(self) -> list[Win]:
+        return [win for win in self._visible() if win.title]
+
+    def menus(self, fl: Win) -> list[Win]:
+        return [win for win in self._visible() if not win.title and win.process == fl.process]
+
+    def _visible(self) -> list[Win]:
         self._attach_desktop()
         found: list[Win] = []
 
         def visit(hwnd: int, _: int) -> int:
             if self.IsWindowVisible(hwnd):
                 win = self._win(hwnd)
-                if win.title and win.rect[2] > 1 and win.rect[3] > 1:
+                if win.rect[2] > 1 and win.rect[3] > 1:
                     found.append(win)
             return 1
 

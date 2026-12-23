@@ -221,3 +221,13 @@ def test_note_properties_arrive_as_numbers(roll):
     note = roll.score.notes[0]
     assert note.pan == 0.25 and note.release == 1.0
     assert note.pitchofs == 10 and isinstance(note.pitchofs, int)
+
+
+def test_the_export_has_every_property_and_the_roll_it_is_of(roll):
+    queue = {"serial": 1, "at": [4, 2], "notes": [[60, 0, 1, 90, {"pan": 0.25, "fcut": 0.5}]]}
+    (roll.dir / "inbox.json").write_text(json.dumps(queue), encoding="utf-8")
+    module = roll.load()
+    module.apply()
+    assert roll.state()["at"] == [4, 2] and roll.state()["extras"] == {"0": {"pan": 0.25}}
+    module.apply()  # run again, maybe in another roll: nothing says which one
+    assert "at" not in roll.state()

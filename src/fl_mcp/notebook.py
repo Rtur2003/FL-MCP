@@ -59,6 +59,16 @@ def find_title(status: dict[str, Any]) -> str | None:
     return str(status.get("name") or "").strip() or given
 
 
+def open_project(status: dict[str, Any]) -> str | None:
+    """The open project's name, "" while it was never saved, None when nothing tells which one
+    is open."""
+    from fl_mcp import capture
+
+    if name := project(find_title(status)):
+        return name
+    return "" if len(capture.fl_windows()) == 1 else None
+
+
 def _slug(name: str) -> str:
     """The name of a project's file: the project's own, with a hash where that loses something."""
     name = name.lower()
@@ -128,15 +138,34 @@ def _save(books: list[tuple[Path, list[str]]]) -> None:
                     beside(path, kind).unlink(missing_ok=True)
 
 
+def _version(name: str) -> tuple[str, str, int] | None:
+    """('Song', '_', 3) for 'Song_3'."""
+    match = _VERSION.search(name)
+    if match is None:
+        return None
+    return name[: match.start()], name[match.start() : match.start(1)], int(match[1])
+
+
+def continues(name: str, before: str) -> bool:
+    """Whether the project `name` is `before`, or a version that was saved from it."""
+    now, then = _version(name), _version(before)
+    if name == before or now is None:
+        return name == before
+    if then is None:
+        return bool(before) and now[0] == before
+    # FL does not count from 1: 'Track_1' and 'Track_2' are two songs
+    return now[:2] == then[:2] and then[2] < now[2] and (now[1] != "_" or then[2] > 1)
+
+
 def _earlier(name: str) -> str:
     """The version a project was saved from: 'Save new version' in FL turns 'Song' into 'Song_2'
     and that into 'Song_3'."""
-    match = _VERSION.search(name)
-    if match is None:
+    version = _version(name)
+    if version is None:
         return ""
-    stem, mark = name[: match.start()], name[match.start() : match.start(1)]
+    stem, mark, number = version
     have = {path.name for path in paths.context_dir().glob("project-*.md")}
-    older = [f"{stem}{mark}{n}" for n in range(int(match[1]) - 1, 0, -1)]
+    older = [f"{stem}{mark}{n}" for n in range(number - 1, 0, -1)]
     if mark == "_" and older and f"project-{_slug(older[-1])}.md" in have:
         return ""  # FL does not count from 1: somebody numbers songs
     return next((n for n in [*older, stem] if n and f"project-{_slug(n)}.md" in have), "")

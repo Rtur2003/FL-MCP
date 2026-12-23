@@ -178,6 +178,24 @@ def test_desk_win_restore_window_skips_iconic_and_post_key_waits(monkeypatch):
     assert last_post < sleep_idx < restore_kb < detach_idx
 
 
+def test_menus_without_a_title_are_kept_apart_from_the_windows(monkeypatch):
+    box = (0, 0, 100, 100)
+    seen = {
+        1: desk.Win(1, "Song - FL Studio 2025", box, "FL64.exe"),
+        2: desk.Win(2, "", box, "FL64.exe"),
+        3: desk.Win(3, "", box, "other.exe"),
+        4: desk.Win(4, "", (0, 0, 0, 0), "FL64.exe"),
+    }
+    backend = object.__new__(desk_win.WindowsBackend)
+    backend._attach_desktop = lambda: None
+    backend._enum_proc = lambda visit: visit
+    backend.EnumWindows = lambda visit, _: [visit(hwnd, 0) for hwnd in seen]
+    backend.IsWindowVisible = lambda hwnd: 1
+    backend._win = seen.get
+    assert [w.handle for w in backend.windows()] == [1]
+    assert [w.handle for w in backend.menus(seen[1])] == [2]
+
+
 def test_export_restores_focus_before_poll_completes(tmp_path):
     target = tmp_path / "out.wav"
     clock = _Clock()
@@ -289,8 +307,9 @@ def test_cli_desktop_status_and_setup_mode(tmp_path, monkeypatch, capsys):
     )
     with pytest.raises(SystemExit) as e2:
         cli.main(["setup", "--fl-dir", str(fl_home), "--desktop", "stealth"])
-    assert e2.value.code == 0
-    assert "stealth:" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert e2.value.code == 0 and out.rstrip().endswith(cli.SUPPORT)
+    assert "stealth:" in out
     assert desk.mode() == "stealth"
 
 
@@ -533,7 +552,7 @@ def test_clients_install_json_toml_backup_and_cli(monkeypatch, tmp_path):
     )
     c_res = clients.install_client("codex", source="local")
     assert c_res["written"] and c_res["backup"] == str(codex_cfg) + ".bak"
-    tl = importlib.import_module("tomllib") if sys.version_info >= (3, 11) else None
+    tl = clients._tomllib()
     if tl:
         parsed_toml = tl.loads(codex_cfg.read_text(encoding="utf-8"))
         assert parsed_toml["model"] == "gpt-5"
@@ -541,6 +560,8 @@ def test_clients_install_json_toml_backup_and_cli(monkeypatch, tmp_path):
         assert parsed_toml["mcp_servers"]["fl-studio"] == {
             "command": sys.executable,
             "args": ["-m", "fl_mcp"],
+            "startup_timeout_sec": 120,
+            "tool_timeout_sec": 960,
         }
 
     # Malformed config refuses cleanly without overwriting
@@ -763,3 +784,153 @@ def test_ocr_reads_words_the_console_code_page_cannot_decode(monkeypatch):
     assert desk_win.ocr_png(b"png") == words
     assert not seen.get("text")  # bytes, decoded as UTF-8 here
     assert "OutputEncoding" in desk_win._WINRT_OCR_PS
+
+
+def test_a_config_with_a_byte_order_mark_is_read_and_kept(monkeypatch, tmp_path):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    codex = tmp_path / "config.toml"
+    codex.write_text('model = "gpt-5"\n', encoding="utf-8-sig")
+    assert clients.install_client("codex", source="local")["written"]
+    assert clients._tomllib().loads(codex.read_text(encoding="utf-8"))["model"] == "gpt-5"
+
+    cursor = tmp_path / ".cursor" / "mcp.json"
+    cursor.parent.mkdir()
+    cursor.write_text('{"mcpServers": {"other": {"command": "echo"}}}', encoding="utf-8-sig")
+    assert clients.install_client("cursor", source="local", project=tmp_path)["written"]
+    assert set(json.loads(cursor.read_text(encoding="utf-8"))["mcpServers"]) == {
+        "other",
+        "fl-studio",
+    }
+
+
+def test_only_a_table_header_ends_the_old_codex_entry():
+    old = """[mcp_servers.fl-studio]
+command = "uvx"
+args = [
+    "a",
+  ["b"],
+]
+
+[[profiles]] # kept
+name = "x"
+"""
+    new = clients._merge_codex_toml(old, "fl-studio", "uvx", ["fl-mcp"])
+    assert clients._tomllib().loads(new) == {
+        "profiles": [{"name": "x"}],
+        "mcp_servers": {
+            "fl-studio": {"command": "uvx", "args": ["fl-mcp"], **clients._CODEX_TIMES}
+        },
+    }
+
+
+def test_registering_again_keeps_what_the_user_set(tmp_path):
+    old = """model = "x"
+
+[mcp_servers.fl-studio]
+command = "old"
+args = []
+tool_timeout_sec = 30.5
+enabled_tools = ["fl_status"]
+
+[mcp_servers.fl-studio.env]
+FL_MCP_PORT = "Müzik 😀"
+"""
+    new = clients._merge_codex_toml(old, "fl-studio", "uvx", ["fl-mcp"])
+    entry = clients._tomllib().loads(new)["mcp_servers"]["fl-studio"]
+    assert entry == {
+        "command": "uvx",
+        "args": ["fl-mcp"],
+        "startup_timeout_sec": 120,
+        "tool_timeout_sec": 30.5,
+        "enabled_tools": ["fl_status"],
+        "env": {"FL_MCP_PORT": "Müzik 😀"},
+    }
+    assert clients._merge_codex_toml(new, "fl-studio", "uvx", ["fl-mcp"]) == new
+    # a server that is reached by address has no variables
+    http = clients._merge_codex_toml(new, "fl-studio", transport="http", url="http://x/mcp")
+    entry = clients._tomllib().loads(http)["mcp_servers"]["fl-studio"]
+    assert entry["url"] == "http://x/mcp" and entry["enabled_tools"] == ["fl_status"]
+    assert "env" not in entry and "command" not in entry
+
+    cfg = tmp_path / ".cursor" / "mcp.json"
+    cfg.parent.mkdir()
+    mine = {"command": "old", "args": [], "env": {"FL_MCP_PORT": "A"}, "disabled": True}
+    cfg.write_text(json.dumps({"mcpServers": {"fl-studio": mine}}), encoding="utf-8")
+    clients.install_client("cursor", source="local", project=tmp_path)
+    entry = json.loads(cfg.read_text(encoding="utf-8"))["mcpServers"]["fl-studio"]
+    assert entry["command"] == sys.executable
+    assert entry["env"] == {"FL_MCP_PORT": "A"} and entry["disabled"] is True
+
+
+def test_claude_code_is_registered_again_with_the_same_settings(monkeypatch, tmp_path):
+    cfg = tmp_path / ".claude.json"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr(shutil, "which", lambda name: "claude" if name == "claude" else None)
+    seen, words, refuse = [], [], []
+
+    def run(argv, **kw):
+        """`claude mcp` as version 2.1 does it: a name that is there is refused."""
+        seen.append(argv[2])
+        words.append(argv[-1])
+        servers = json.loads(cfg.read_text(encoding="utf-8"))["mcpServers"]
+        if argv[2] == "remove":
+            del servers["fl-studio"]
+        elif "fl-studio" in servers or argv[-1] in refuse:
+            return SimpleNamespace(returncode=1, stdout="", stderr="already exists")
+        else:
+            servers["fl-studio"] = json.loads(argv[-1])
+        cfg.write_text(json.dumps({"mcpServers": servers}), encoding="utf-8")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    def entry():
+        return json.loads(cfg.read_text(encoding="utf-8"))["mcpServers"]["fl-studio"]
+
+    monkeypatch.setattr(subprocess, "run", run)
+    same = {"type": "stdio", "command": sys.executable, "args": ["-m", "fl_mcp"], "env": {}}
+    cfg.write_text(json.dumps({"mcpServers": {"fl-studio": same}}), encoding="utf-8")
+    assert clients.install_client("claude-code", source="local")["written"] is False
+    assert seen == []
+
+    odd = 'a "b" & 100% ^ | C:\\x\\'
+    old = {**same, "command": "old", "env": {"FL_MCP_PORT": odd}, "timeout": 5}
+    cfg.write_text(json.dumps({"mcpServers": {"fl-studio": old}}), encoding="utf-8")
+    assert clients.install_client("claude-code", source="local")["written"] is True
+    assert entry() == {**same, "env": {"FL_MCP_PORT": odd}, "timeout": 5}
+    assert not set("&%^|") & set(words[-1])  # cmd.exe would act on them
+    clients.install_client("claude-code", transport="http", url="http://x/mcp")
+    assert entry() == {"type": "http", "url": "http://x/mcp", "timeout": 5}
+
+    before = entry()
+    refuse.append(json.dumps({"type": "http", "url": "http://y/mcp", "timeout": 5}))
+    with pytest.raises(RuntimeError, match="The entry was"):
+        clients.install_client("claude-code", transport="http", url="http://y/mcp")
+    assert entry() == before  # put back
+
+
+def test_a_codex_config_that_would_lose_a_setting_is_left_alone():
+    text = """[mcp_servers.fl-studio]
+command = '''
+[tools]
+'''
+
+[tui]
+notes = '''
+[mcp_servers.fl-studio]
+'''
+theme = "dark"
+"""
+    with pytest.raises(ValueError):
+        clients._merge_codex_toml(text, "fl-studio", "uvx", ["fl-mcp"])
+
+
+def test_tomli_reads_codex_configs_where_python_has_no_parser(monkeypatch):
+    real, asked = importlib.import_module, []
+
+    def without(name):
+        asked.append(name)
+        if name == "tomllib":
+            raise ModuleNotFoundError(name)
+        return real("json")
+
+    monkeypatch.setattr(clients.importlib, "import_module", without)
+    assert clients._tomllib() is real("json") and asked == ["tomllib", "tomli"]

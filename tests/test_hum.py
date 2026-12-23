@@ -132,14 +132,25 @@ def test_notes_that_are_no_voice_are_left_out_only_where_the_voice_is_heard():
     assert hum._is_voice(found, heard * 0.3) == [True] * 5
 
 
+def test_silence_is_no_note_and_one_note_is_no_tempo(tmp_path, no_models):
+    with pytest.raises(ValueError, match="silent"):
+        hum.run(wav(tmp_path, np.zeros(FS * 2)), "hum")
+    assert hum._tempo(np, np.array([0.5]))[1] == 0
+    even = np.arange(12) * 0.5
+    assert hum._tempo(np, even[:4])[1] < 0.5 < hum._tempo(np, even)[1]
+
+
 def test_nothing_sung_and_wrong_options_are_errors(tmp_path, no_models):
     quiet = wav(tmp_path, np.random.default_rng(0).standard_normal(FS * 2) * 0.05)
     with pytest.raises(ValueError, match="no hummed or sung pitch"):
         hum.run(quiet, "hum")
     for ops, bpm, says in (
         ("whistle", None, "ops='hum'"),
+        (" ", None, "ops='hum'"),
         ("hum key=C", None, "ops='hum'"),
         ("hum grid=1/7x", None, "grid"),
+        ("hum grid=1/0", None, "grid"),
+        ("hum grid=-1", None, "grid"),
         ("hum", 900, "bpm"),
     ):
         with pytest.raises(ValueError, match=says):

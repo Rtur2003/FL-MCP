@@ -17,7 +17,7 @@ A finished track is a set of files that were each measured after they were writt
 | The master as WAV | `fl_audio action=render fmt=wav` |
 | A preview to send | `fl_audio action=render fmt=mp3` |
 | Lossless for a store | `fl_audio action=render fmt=flac` |
-| Stems, one file per mixer track | `fl_audio action=render split_mixer=true out_dir=<folder>` |
+| Stems, one file per mixer track that plays, without the effects on the master | `fl_audio action=render split_mixer=true out_dir=<folder>` |
 | The notes for a collaborator | `fl_audio action=render fmt=mid` |
 | The project with its samples | `fl_audio action=render fmt=zip` |
 | A project that is not open | add `project=<file.flp>` |

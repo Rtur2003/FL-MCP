@@ -286,6 +286,26 @@ def test_a_new_version_takes_the_notebook_with_it():
     assert notebook.read("Demo v2")["from_version"] == "Demo v1"
 
 
+@pytest.mark.parametrize(
+    "name, before, same",
+    [
+        ("Song", "Song", True),
+        ("Song_2", "Song", True),
+        ("Song_4", "Song_2", True),
+        ("Demo v2", "Demo v1", True),
+        ("Song", "Song_2", False),
+        ("Song_2", "Song_4", False),
+        ("Track_2", "Track_1", False),
+        ("Other_2", "Song", False),
+        ("Beat_140", "Beat", False),
+        ("", "Song", False),
+        ("_2", "", False),
+    ],
+)
+def test_a_later_version_is_the_same_project(name, before, same):
+    assert notebook.continues(name, before) is same
+
+
 def test_notes_for_every_project_need_no_name():
     with pytest.raises(ValueError, match="save the project in FL first"):
         notebook.write("FL Studio 2025", "[all] mono below 120 Hz\n[ ] mix")

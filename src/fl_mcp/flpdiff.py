@@ -5,7 +5,6 @@ relative sample paths, because FL resolves those against its own sample folders.
 """
 
 import struct
-import zipfile
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -145,7 +144,7 @@ def audit(path: str | Path) -> dict[str, Any]:
 def _open(path: str | Path) -> flp.Flp:
     try:
         return flp.Flp.open(path)
-    except (flp.FlpError, zipfile.BadZipFile) as exc:
+    except flp.FlpError as exc:
         raise flp.FlpError(f"{Path(path).name}: {exc}") from exc
 
 
@@ -280,12 +279,13 @@ def _mixer(project: flp.Flp) -> dict[int, dict[str, Any]]:
         inserts[ins] = {**_insert_default(), "name": flp._text(ev.data)}
     init = project.first(flp.INIT_EVENTS)
     data = init.data if init else b""
+    base = project.mixer_ids()
     for off in range(0, len(data) - 11, 12):
         _, key, value = struct.unpack_from("<IIi", data, off)
         hi, lo = key >> 16, key & 0xFFFF
-        if hi < 0x7000 or (hi - 0x7000) % 0x40:
+        if hi < base or (hi - base) % 0x40:
             continue
-        slot = inserts.setdefault((hi - 0x7000) // 0x40, _insert_default())
+        slot = inserts.setdefault((hi - base) // 0x40, _insert_default())
         if lo == 0x1FC0:
             slot["volume"] = round(value / 12800, 3)
         elif lo == 0x1FC1:

@@ -95,6 +95,21 @@ def test_rollback_check_names_an_eq_that_did_not_come_back(fl, home, monkeypatch
     assert fl.fake.mixer_getEqGain(10, 1, 1) == pytest.approx(0.0, abs=0.06)  # put back
 
 
+def test_a_rollback_check_that_fl_leaves_halfway_puts_the_track_back(fl, home):
+    fl.fake.enable_history()
+    lost = []
+
+    def call(req, *args, **kwargs):
+        if req.get("o") == "eq" and fl.fake.tracks[10]["name"] == "FL MCP test" and not lost:
+            lost.append(req)
+            raise FLError("no answer")
+        return fl.call(req, *args, **kwargs)
+
+    check = by_name(selftest.run(call))["rollback"]
+    assert check["status"] == "fail" and "no answer" in check["detail"] and lost
+    assert fl.fake.tracks[10]["name"] == "Drums" and fl.fake.tracks[10]["vol"] == 0.8
+
+
 def test_writes_are_put_back(fl, home):
     before = (
         fl.call({"o": "status"})["bpm"],
@@ -184,6 +199,17 @@ def test_late_reads_leave_the_master_on_the_fader_step_it_was_on(fl, home, monke
     check = by_name(selftest.run(fl.call))["late reads"]
     assert check["status"] == "ok" and "master -2.5 -> -3.5 -> -2.5 dB" in check["detail"]
     assert fl.fake.tracks[0]["vol"] == 0.7124375
+
+
+def test_the_track_and_the_plugin_get_back_the_values_fl_held(fl, home, monkeypatch):
+    """Lists show four places; written back, they left a fader and a knob a step off."""
+    monkeypatch.setattr(selftest.time, "sleep", lambda _: None)
+    fl.fake.tracks[1]["vol"] = 0.7124375
+    knobs = fl.fake.params[("c", 2, -1)] = [["Level", 0.7124375, "db"], ["Attack", 0.2, "ms"]]
+    checks = by_name(selftest.run(fl.call))
+    assert checks["mixer write"]["status"] == checks["plugin real units"]["status"] == "ok", checks
+    assert fl.fake.tracks[1]["vol"] == 0.7124375
+    assert [x for _, x, _ in knobs] == [0.7124375, 0.2]
 
 
 def test_late_reads_move_the_masters_eq_where_a_rollback_is_exact(fl, home, monkeypatch):

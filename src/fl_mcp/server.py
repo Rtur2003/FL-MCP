@@ -60,7 +60,7 @@ from fl_mcp.bridge import Bridge, FLError
 from fl_mcp.commerce import Gate, LicenseError, Spend
 from fl_mcp.music import GENRES, compose, theory
 from fl_mcp.music.genres import BASE_MIX
-from fl_mcp.paths import data_dir, notes_dir
+from fl_mcp.paths import data_dir, notes_dir, read_json, unused
 
 INSTRUCTIONS = (
     "Controls the FL Studio running on this computer through the FL MCP controller script "
@@ -100,6 +100,7 @@ Index = Annotated[int, Field(ge=0)]
 Genre = Literal[tuple(GENRES)]  # type: ignore[valid-type]
 _PROBE_CACHE: dict[tuple[Any, ...], dict[str, Any]] = {}
 _FEED: dict[str, int | None] = {"epoch": None}  # the last change epoch this process has read
+_FEED_SILENT = {"until": 0.0}
 
 
 def _is_readonly() -> bool:
@@ -155,7 +156,10 @@ async def _fl(req: dict[str, Any], *, live: bool = False) -> Any:
     try:
         return await anyio.to_thread.run_sync(bridge.call, req)
     except FLError as exc:
-        raise ToolError(str(exc)) from None
+        why = str(exc)
+        if not (ro_op or live or _is_live(req)) and "result too large" in why:
+            why += "; the change itself was made, so do not send it again"
+        raise ToolError(why) from None
 
 
 def _out(obj: Any) -> str:
@@ -177,13 +181,15 @@ async def _hand_edits(epoch: Any) -> dict[str, Any] | None:
     epochs; the first look only notes where the count stands."""
     if not isinstance(epoch, int):
         return None  # an older controller script
-    last, _FEED["epoch"] = _FEED["epoch"], epoch
+    last = _FEED["epoch"]
     if last is None or epoch <= last:
+        _FEED["epoch"] = epoch
         return None
     try:
         found = await _fl({"o": "changes", "since": last})
     except ToolError:
-        return None
+        return None  # the next look asks again
+    _FEED["epoch"] = epoch
     found.pop("e", None)
     if found:
         found["note"] = "edited by hand in FL since your last fl_status: read these again"
@@ -252,6 +258,22 @@ def _as_json(value: Any) -> Any:
     return json.dumps(value, ensure_ascii=False) if isinstance(value, list | dict) else value
 
 
+async def _open_project() -> str | None:
+    """The name of the project FL has open, see notebook.open_project."""
+    return await _thread(notebook.open_project, await _fl({"o": "status"}))
+
+
+async def _staged_for() -> str | None:
+    """The open project for an edit that is staged; None while FL is silent."""
+    if time.monotonic() < _FEED_SILENT["until"]:
+        return None  # staging does not wait for FL again with every edit
+    try:
+        return await _open_project()
+    except ToolError:
+        _FEED_SILENT["until"] = time.monotonic() + 60
+        return None
+
+
 async def _notebook(text: str) -> dict[str, Any]:
     title = await _thread(notebook.find_title, await _fl({"o": "status"}))
     if not text.strip():
@@ -313,11 +335,13 @@ async def fl_transport(
     if action == "note":
         return _out(await _notebook(text or ""))
     if action == "apply":
-        return _out(await _apply_staged())
+        return _out(await _apply_staged(anyway=bool(value)))
     if action in ("history", "checkpoint", "rollback"):
         act = {"history": "list", "checkpoint": "mark", "rollback": "to"}[action]
         req: dict[str, Any] = {"o": "undo", "a": act}
         if action == "rollback" and value is not None:
+            if value != int(value):
+                raise ToolError(f"rollback needs the number of an entry, got {value:g}")
             req["n"] = int(value)
         res = await _fl(req)
         if action == "history" and isinstance(res, dict) and draft.pending():
@@ -432,7 +456,7 @@ async def fl_steps(
         raw_grid = grid.strip()
         if "*" in raw_grid:
             base_g, _, rep_s = raw_grid.rpartition("*")
-            if rep_s.strip().isdigit():
+            if rep_s.strip().isdecimal():
                 reps = max(1, min(16, int(rep_s.strip())))
                 raw_grid = base_g * reps
         clean = re.sub(r"[\s|-]+", "", raw_grid).lower()
@@ -477,6 +501,8 @@ def _note(row: list[Any]) -> list[Any]:
         raise ToolError("each note is [midi_note, start_beat, length_beats, velocity?, extra?]")
     pitch, start, length = row[:3]
     raw_vel = row[3] if len(row) >= 4 else 100
+    if not math.isfinite(raw_vel):
+        raise ToolError(f"velocity must be 1-127, got {raw_vel}")
     if isinstance(raw_vel, float) and 0.0 < raw_vel <= 1.0:
         velocity = max(1, round(raw_vel * 127))
     else:
@@ -535,6 +561,55 @@ def _delete_spec(row: list[float]) -> list[float]:
     return out
 
 
+def _one_per_place(rows: list[list[Any]]) -> list[list[Any]]:
+    """The roll script writes one note for a pitch, start and colour: the last one given."""
+    last: dict[tuple[Any, ...], list[Any]] = {}
+    for row in rows:
+        extra = row[4] if len(row) > 4 else {}
+        last[row[0], round(row[1], 4), extra.get("color", extra.get("c", 0))] = row
+    return list(last.values())
+
+
+def _exported_notes(state: Any) -> list[list[Any]]:
+    """The notes of the last export with all that they had in the roll, to be written back."""
+    notes = state.get("notes") if isinstance(state, dict) else None
+    if not isinstance(notes, list) or not notes:
+        raise ToolError(
+            "No export to transform: run Tools > Scripting > FL MCP in that roll first."
+        )
+    total = max(len(notes), int(state.get("count") or 0))
+    if total > 1000:
+        raise ToolError(
+            f"the roll has {total} notes and a transform writes back at most 1000: pass the notes "
+            "to change in parts, with delete for the old ones"
+        )
+    extras = state.get("extras") or {}
+    rows = []
+    for k, (pitch, start, length, velocity) in enumerate(n[:4] for n in notes):
+        row = [pitch, start, max(length, 0.0001), max(1, velocity)]
+        rows.append(_note([*row, extras[str(k)]] if str(k) in extras else row))
+    return rows
+
+
+def _queue_notes(folder: Path, payload: dict[str, Any]) -> None:
+    """Leave notes for the piano roll script: in a file, and in the script itself for an FL that
+    does not let it read the file."""
+    from fl_mcp import install
+
+    _write_json(folder / "inbox.json", payload)
+    install.bake_piano_roll_script(payload, None, folder)
+
+
+def _drop_notes(folder: Path) -> bool:
+    from fl_mcp import install
+
+    inbox = folder / "inbox.json"
+    existed = inbox.exists()
+    inbox.unlink(missing_ok=True)
+    install.bake_piano_roll_script({}, None, folder)
+    return existed
+
+
 async def fl_notes(
     notes: Annotated[
         list[list[Any]] | None,
@@ -559,10 +634,7 @@ async def fl_notes(
     folder = notes_dir()
     if clear == "queue":
         _require_writable("clear note queue")
-        inbox = folder / "inbox.json"
-        existed = inbox.exists()
-        inbox.unlink(missing_ok=True)
-        return _out({"cleared_queue": existed})
+        return _out({"cleared_queue": await _thread(_drop_notes, folder)})
     if read:
         try:
             state = _read_json(folder / "state.json")
@@ -605,17 +677,24 @@ async def fl_notes(
         except ValueError as exc:
             raise ToolError(str(exc)) from None
     replace_flag = bool(replace or clear == "roll")
-    if transform and not rows and not delete and not replace_flag:
-        state = _read_json(folder / "state.json")
-        if state and isinstance(state.get("notes"), list) and state["notes"]:
-            rows = [_note(n[:4]) for n in state["notes"][:1000]]
-            replace_flag = True
+    exported: dict[str, Any] | None = None
+    if transform and not rows:
+        if delete or clear:
+            raise ToolError("transform changes notes: send it alone, or with notes or chords")
+        try:
+            exported = _read_json(folder / "state.json")
+        except ValueError:
+            exported = None
+        rows, replace_flag = _exported_notes(exported), True
     if transform and rows:
         try:
             rows = theory.transform_notes(rows, transform)
         except ValueError as exc:
             raise ToolError(str(exc)) from None
     del_rows = [_delete_spec(d) for d in (delete or [])]
+    given = len(rows)
+    rows = _one_per_place(rows)
+    joined = {"joined": given - len(rows)} if given > len(rows) else {}
     if preview:
         if not rows:
             raise ToolError("preview needs notes or chords")
@@ -639,22 +718,27 @@ async def fl_notes(
         return _out({"previewed": len(played), "channel": target_ch})
     if not rows and not del_rows and not replace_flag:
         raise ToolError("pass notes, chords, delete, clear, or read=true")
-    if len(rows) > 1000 or len(del_rows) > 500:
+    if given > 1000 or len(del_rows) > 500:
         raise ToolError("at most 1000 notes and 500 deletes per call")
     if apply and not desk.enabled():
         raise ToolError("apply=true needs desktop control (`fl-mcp desktop on`)")
     roll = await _fl({"o": "roll", "c": channel, "p": pattern})
+    here = [roll["ch"], roll["pat"]]
+    if exported and exported.get("at", here) != here:
+        of = exported["at"]
+        raise ToolError(
+            f"the last export is of channel {of[0]}, pattern {of[1]}, not of channel {here[0]}, "
+            f"pattern {here[1]}: run Tools > Scripting > FL MCP in this roll first"
+        )
     payload: dict[str, Any] = {
+        "at": here,
         "serial": secrets.randbelow(2**31),
         "replace": replace_flag,
         "notes": rows,
     }
     if del_rows:
         payload["delete"] = del_rows
-    _write_json(folder / "inbox.json", payload)
-    from fl_mcp import install
-
-    await _thread(install.bake_piano_roll_script, payload, None, folder)
+    await _thread(_queue_notes, folder, payload)
     if apply:
         try:
             await _fl({"o": "ui", "a": "win", "w": "roll", "v": "focus"})
@@ -664,6 +748,7 @@ async def fl_notes(
         return _out(
             {
                 "queued": len(rows),
+                **joined,
                 "deleted": len(del_rows),
                 "channel": roll["ch"],
                 "pattern": roll["pat"],
@@ -674,6 +759,7 @@ async def fl_notes(
     return _out(
         {
             "queued": len(rows),
+            **joined,
             "deleted": len(del_rows),
             "cleared": replace_flag,
             "channel": roll["ch"],
@@ -725,7 +811,7 @@ async def fl_param(
         if value is not None and real is not None:
             raise ToolError("give value or real, not both")
         item = {"r": real} if real is not None else {"v": 1.0 if value is None else value}
-        item["p"] = int(param) if param.strip().isdigit() else param
+        item["p"] = int(param) if param.strip().isdecimal() else param
         _require_writable("execute 'param'")
         out = await _thread(knobs.write, bridge.call, where, [item])
         out["param"] = out.pop("params")[0]
@@ -740,7 +826,7 @@ async def fl_param(
             raise ToolError("view='enum' needs param: a name or index")
         req.update(
             a="enum",
-            p=int(param) if param.strip().isdigit() else param,
+            p=int(param) if param.strip().isdecimal() else param,
             n=min(limit, 65),
         )
     elif p_key in ("fl:mix", "fl:mute", "fl:slots") or view != "params":
@@ -748,7 +834,7 @@ async def fl_param(
         req.update(a=act, st=start, n=limit)
     elif param is not None:
         raw_p = param.strip()
-        if raw_p.isdigit():
+        if raw_p.isdecimal():
             req.update(a="list", f=find, st=int(raw_p), n=1)
         else:
             req.update(a="list", f=find or raw_p, st=start, n=limit)
@@ -811,9 +897,10 @@ async def fl_library(
             ]
             for c in res["matches"]
         ]
-        return _out(
-            {"seed": res["seed"], "seed_features": res["seed_features"], "cols": cols, "rows": rows}
-        )
+        out = {"seed": res["seed"], "seed_features": res["seed_features"], "cols": cols}
+        if res["unmeasured"]:
+            out["note"] = f"{res['unmeasured']} samples not measured yet: call again to go on"
+        return _out({**out, "rows": rows})
     if action == "plugins":
         if role in ("soundfont", "sf2"):
             sfs = await _thread(library.list_soundfonts, query, limit)
@@ -835,8 +922,8 @@ async def fl_library(
     if action == "info":
         if not path:
             raise ToolError("info needs path")
-        found = await _thread(library.analyze, path)
-        return _out({"role": library.classify_name(Path(path)), "features": found})
+        features = await _thread(library.measure, path)
+        return _out({"role": library.classify_name(Path(path)), "features": features})
     if action == "kit":
         picked = await _thread(library.pick_kit, genre, list(library.DRUMS), None)
         sounds = "; ".join(f"{r}={c['p']}" for r, c in picked.items())
@@ -849,7 +936,11 @@ async def fl_library(
         [c["p"], c["k"], c["score"], (c["f"] or {}).get("dur"), (c["f"] or {}).get("decay_ms")]
         for c in found
     ]
-    return _out({"cols": cols, "rows": rows})
+    out = {"cols": cols, "rows": rows}
+    if query and not rows:
+        what = f"{role} sample" if role else "sample"
+        out["note"] = f"no {what} has {query!r} in its name or folder"
+    return _out(out)
 
 
 def _render_blocking(
@@ -879,6 +970,13 @@ def _render_blocking(
     return render.render(flp, fmt, **kwargs)
 
 
+def _section_time(text: str) -> float:
+    seconds = float(text.strip())
+    if not math.isfinite(seconds):
+        raise ValueError(f"{text} is no time")
+    return seconds
+
+
 def _parse_sections(spec: str) -> list[tuple[float, str]]:
     out: list[tuple[float, str]] = []
     for raw in spec.split(","):
@@ -888,14 +986,14 @@ def _parse_sections(spec: str) -> list[tuple[float, str]]:
         if ":" in part:
             t_s, _, label = part.partition(":")
             try:
-                out.append((float(t_s.strip()), label.strip() or f"{t_s.strip()}s"))
+                out.append((_section_time(t_s), label.strip() or f"{t_s.strip()}s"))
                 continue
             except ValueError:
                 pass
         if "@" in part:
             label, _, t_s = part.partition("@")
             try:
-                out.append((float(t_s.strip()), label.strip() or f"{t_s.strip()}s"))
+                out.append((_section_time(t_s), label.strip() or f"{t_s.strip()}s"))
                 continue
             except ValueError:
                 pass
@@ -1224,6 +1322,8 @@ async def fl_desk(
     type enters text, key presses combos (blocked: closing and system keys). Input only goes to FL
     and stops if the mouse is in the top-left corner. macro: script applies queued piano roll
     notes, export renders the open project to audio, open loads a .flp, save saves."""
+    if action != "status" and not desk.enabled():
+        raise ToolError("desktop control is off: `fl-mcp desktop polite` in a terminal turns it on")
     if action not in ("status", "shot", "wait"):
         _require_writable(f"run fl_desk action={action}", stage=False)
         harmless = action == "macro" and macro in ("export", "launch", "dismiss")
@@ -1333,7 +1433,7 @@ async def _thread(fn: Any, *args: Any, **kwargs: Any) -> Any:
 
 
 def _find_pattern(plan: Any, ref: str) -> int:
-    if ref.isdigit() and int(ref) < len(plan.patterns):
+    if ref.isdecimal() and int(ref) < len(plan.patterns):
         return int(ref)
     for i, pat in enumerate(plan.patterns):
         if pat.name.lower() == ref.lower():
@@ -1344,13 +1444,10 @@ def _find_pattern(plan: Any, ref: str) -> int:
 def _build_score(template_path: str, score_path: str) -> dict[str, Any]:
     from fl_mcp.flp import build_from_score
 
-    try:
-        score = json.loads(Path(score_path).expanduser().read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise ValueError(f"cannot read score json: {exc}") from None
+    score = read_json(score_path)
     if not isinstance(score, dict):
         raise ValueError("score json must be an object with a 'channels' list")
-    out = data_dir() / "exports" / f"score-{int(time.time())}.flp"
+    out = unused(data_dir() / "exports" / f"score-{int(time.time())}.flp")
     return build_from_score(template_path, score, out)
 
 
@@ -1821,7 +1918,7 @@ _STAGEABLE = (
 )  # fmt: skip
 
 
-def _stage(fn: Any, kwargs: dict[str, Any], why: str) -> str:
+def _stage(fn: Any, kwargs: dict[str, Any], why: str, project: str | None = None) -> str:
     """Queue a whole tool call instead of running it; only arguments that differ from the
     tool's defaults are kept."""
     params = inspect.signature(fn).parameters
@@ -1829,7 +1926,7 @@ def _stage(fn: Any, kwargs: dict[str, Any], why: str) -> str:
     if fn.__name__ not in _STAGEABLE:
         raise ToolError(f"draft mode is on: cannot {why}")
     try:
-        entry = draft.add(fn.__name__, args, why)
+        entry = draft.add(fn.__name__, args, why, project)
     except (TypeError, ValueError) as exc:
         raise ToolError(str(exc)) from None
     return _out(
@@ -1853,18 +1950,55 @@ def _brief_result(res: Any) -> Any:
         return text
 
 
-async def _apply_staged() -> dict[str, Any]:
+class OtherProject(ToolError):
+    """Every staged edit belongs to another project than the open one."""
+
+    def __init__(self, queue: list[dict[str, Any]], here: str | None) -> None:
+        now = {None: "FL does not tell which project", "": "a project without a name"}
+        self.what = f"staged for {_projects(queue)}, but {now.get(here, repr(here))} is open now"
+        either = (
+            "open that project, or"
+            if any(e["project"] for e in queue)
+            else "if it is the same one, saved since then,"
+        )
+        super().__init__(
+            f"{self.what}: {either} fl_transport action=apply value=1 runs the edits here; "
+            "action=discard drops them"
+        )
+
+
+def _projects(queue: list[dict[str, Any]]) -> str:
+    names = dict.fromkeys(e["project"] for e in queue)
+    return ", ".join(f"'{name}'" if name else "a project without a name" for name in names)
+
+
+async def _apply_staged(anyway: bool = False) -> dict[str, Any]:
     """Run the staged tool calls in order under one checkpoint. Stops at the first failure and
-    leaves that call and the ones after it staged."""
+    leaves that call and the ones after it staged. Edits staged for another project than the open
+    one stay staged too, unless `anyway`."""
     if not draft.pending():
         raise ToolError("nothing is staged")
     _require_writable("apply staged edits", stage=False)
+    here = None if anyway else await _open_project()
     try:
-        queue = draft.claim()
+        claim, queue = draft.claim()
     except draft.Busy as exc:
         raise ToolError(str(exc)) from None
+    others = []
+    if not anyway:
+        others = [
+            e
+            for e in queue
+            if e.get("project") is not None
+            and (here is None or not notebook.continues(here, e["project"]))
+        ]
+    if others and len(others) == len(queue):
+        draft.release(claim, [])
+        raise OtherProject(others, here)
+    queue = [e for e in queue if e not in others]
     done: list[dict[str, Any]] = []
     failed: dict[str, Any] | None = None
+    dropped = 0
     token = _APPLYING.set(True)
     marked = True
     try:
@@ -1875,6 +2009,9 @@ async def _apply_staged() -> dict[str, Any]:
                 raise
             marked = False  # an FL build without an undo history still gets its edits
         for entry in queue:
+            if entry.get("n") not in {e.get("n") for e in draft.pending()}:
+                dropped += 1  # discarded since this apply began
+                continue
             name, call = str(entry.get("tool")), draft.describe(entry)
             try:
                 if name not in _STAGEABLE:
@@ -1886,7 +2023,7 @@ async def _apply_staged() -> dict[str, Any]:
             done.append({"n": entry.get("n"), "call": call, "result": _brief_result(res)})
     finally:
         _APPLYING.reset(token)
-        draft.release([d["n"] for d in done])
+        draft.release(claim, [d["n"] for d in done])
     out: dict[str, Any] = {
         "applied": len(done),
         "results": done,
@@ -1895,6 +2032,10 @@ async def _apply_staged() -> dict[str, Any]:
         if marked
         else "no checkpoint: this FL Studio does not report its undo history",
     }
+    if dropped:
+        out["discarded"] = dropped
+    if others:
+        out["warning"] = f"{len(others)} staged for {_projects(others)} not applied, still staged"
     if failed:
         out["failed"] = failed
         out["note"] = "stopped at the first failure; that call and the later ones are still staged"
@@ -1912,7 +2053,7 @@ def _tracked(fn: Any) -> Any:
             try:
                 res = await fn(*args, **kwargs)
             except draft.Staged as held:
-                res = _stage(fn, kwargs, str(held))
+                res = _stage(fn, kwargs, str(held), await _staged_for())
         except Exception as exc:
             telemetry.record_mcp(
                 tool=name,

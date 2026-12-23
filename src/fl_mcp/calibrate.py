@@ -48,6 +48,9 @@ def build_calibration_flp(
     """Create a sequential 1-note-per-channel FL Studio calibration `.flp` at unity levels."""
     if not channel_specs:
         raise FlpError("calibration needs at least one channel spec")
+    out = Path(out_flp).expanduser().resolve()
+    if out == Path(template).expanduser().resolve():
+        raise FlpError("the calibration project needs a name of its own, not the template's")
     proj = Flp.open(template)
     proj.mend()
     proj.set_tempo(bpm)
@@ -141,6 +144,7 @@ def build_calibration_flp(
             }
         )
 
+    proj.add_inserts(max((insert for insert, _ in mixer_setup), default=0))
     proj.events[first_pos:first_pos] = new_events
     proj.header = proj.header[:10] + len(channel_specs).to_bytes(2, "little") + proj.header[12:]
     for insert, name in mixer_setup:
@@ -153,7 +157,6 @@ def build_calibration_flp(
     proj.set_playlist([(0, 1, total_ticks, 1)], mode="replace", synthesize=True)
     proj.set_end_marker(total_ticks, create=True)
 
-    out = Path(out_flp).expanduser().resolve()
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_bytes(proj.dumps())
     return {

@@ -141,10 +141,10 @@ SyncFL documents WAV inspection and editing, which is why its chop row reads "pa
 Each of these is a real gap, listed so nobody has to find it out the hard way.
 
 - **Every track measured at once** (geezoria `mixer_listen`, `audio_capture_live`; origami
-  `fl.meters`). FL-MCP 0.6.0 reads mixer peaks for all tracks in one pass, but loudness and
+  `fl.meters`). FL-MCP reads mixer peaks for all tracks in one pass, but loudness and
   spectrum come from the output device: it hears tracks one after the other, muting the rest
-  (`fl_mix action=listen targets='1,2,5'`), 17.6 s for four tracks at 3 s each, at the system's
-  volume. Eight tracks is its limit for one call.
+  (`fl_mix action=listen targets='1,2,5'`), 17.6 s for four tracks at 3 s each. Eight tracks is
+  its limit for one call.
 - **A native bridge** (origami's plugin for FL Studio 2026; fl-native-bridge's engine calls for
   one FL 26.1.7 build): channels from a file path, playlist clips moved, trimmed and split,
   automation points edited and arrangements switched, all in the open project. FL-MCP writes

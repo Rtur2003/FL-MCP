@@ -1,6 +1,7 @@
 """Event automation and song mode in written projects."""
 
 import struct
+import time
 
 import pytest
 
@@ -37,7 +38,7 @@ def test_linear_lanes_are_written_as_steps_and_hold_keeps_the_points():
             {"target": "insert:1:vol", "points": [[0, 0.0], [4, -60.0]]},
             {"target": "master:pan", "points": [[0, -1], [2, 1], [4, 0]], "curve": "hold"},
         ],
-        ticks_per_unit=96,
+        to_tick=lambda beat: beat * 96,
         ppq=96,
     )
     fade = lanes[FADER_1]
@@ -45,9 +46,11 @@ def test_linear_lanes_are_written_as_steps_and_hold_keeps_the_points():
     assert all(a[0] < b[0] and a[1] > b[1] for a, b in zip(fade, fade[1:], strict=False))
     assert lanes[0x70001FC1] == [(0, -6400), (192, 6400), (384, 0)]
     with pytest.raises(FlpError, match="curve"):
-        flp.automation_lanes([{"target": "tempo", "points": [[0, 120]], "curve": "bezier"}], 96, 96)
+        flp.automation_lanes(
+            [{"target": "tempo", "points": [[0, 120]], "curve": "bezier"}], float, 96
+        )
     with pytest.raises(FlpError, match="needs points"):
-        flp.automation_lanes([{"target": "tempo", "points": []}], 96, 96)
+        flp.automation_lanes([{"target": "tempo", "points": []}], float, 96)
 
 
 def test_automation_gets_its_own_pattern_a_clip_and_song_mode():
@@ -64,7 +67,7 @@ def test_automation_gets_its_own_pattern_a_clip_and_song_mode():
         {
             "pattern": 2,
             "target": "insert:1:vol",
-            "id": FADER_1,
+            "id": FADER_1 - (0x5000 << 16),  # as a project of FL 20 counts them
             "points": 2,
             "ticks": [0, 384],
             "range": [0, 12800],
@@ -76,8 +79,8 @@ def test_automation_gets_its_own_pattern_a_clip_and_song_mode():
     assert len([it for it in again.playlist_items() if it.get("pattern") == 2]) == 1
     blob = next(e for e in again.events if e.id == AUTOMATION_DATA).data
     assert [struct.unpack_from("<IIi", blob, k) for k in range(0, 36, 12)] == [
+        (0, FADER_1 - (0x5000 << 16), 6400),
         (0, REC_TEMPO, 120000),
-        (0, FADER_1, 6400),
         (384, REC_TEMPO, 90000),
     ]
     with pytest.raises(FlpError, match="at least one point"):
@@ -149,3 +152,123 @@ def test_note_velocity_follows_the_fader_curve():
         assert flp.velocity_gain_db(velocity) == pytest.approx(db, abs=0.03)
         assert flp.velocity_for_db(db) == velocity
     assert flp.velocity_for_db(12.0) == 127 and flp.velocity_for_db(-200.0) == 1
+
+
+# ---- scores: where the times of a score land
+
+
+def built(tmp_path, **score):
+    """(what build_from_score answers, the project, every note as (beat, length, pitch))."""
+    tpl = _make_sf_template(tmp_path / "tpl.flp")
+    part = {"id": "k", "name": "Keys", "sf2": r"C:\sf\p.sf2", "insert": 1}
+    score = {"tempo": 120, **score, "channels": [{**part, **score.pop("part", {})}]}
+    res = flp.build_from_score(tpl, score, tmp_path / "out.flp")
+    p = Flp.open(res["file"])
+    at = {c["pattern"]: c["position"] for c in p.playlist_items() if "pattern" in c}
+    notes = []
+    for iid, blk in p._pattern_blocks().items():
+        for s, e in blk["notes"]:
+            for ev in p.events[s:e]:
+                for off in range(0, len(ev.data) if ev.id == flp.NOTES else 0, flp.NOTE.size):
+                    pos, _, _, length, key, *_ = flp.NOTE.unpack_from(ev.data, off)
+                    if iid in at:
+                        beat = (at[iid] + pos) / p.ppq
+                        notes.append((round(beat, 2), round(length / p.ppq, 2), key))
+    return res, p, sorted(notes)
+
+
+def marks(p):
+    return [(m["name"], round(m["position"] / p.ppq, 2)) for m in p.markers()]
+
+
+def test_seconds_follow_the_tempo_map(tmp_path):
+    """20 beats in the first ten seconds, then one a second."""
+    _, p, notes = built(
+        tmp_path,
+        tempo_map=[[10, 60]],
+        sections=[[0, "A"], [12, "B"]],
+        time_signatures=[[14, 3, 4]],
+        automation=[
+            {"target": "insert:1:pan", "points": [[0, 0], [12, 1], [16, 0]], "curve": "hold"}
+        ],
+        part={"events": [[1, 1, 60, 90], [9, 2, 62, 90], [15, 0.5, 64, 90]]},
+    )
+    assert notes == [(2, 2, 60), (18, 3, 62), (25, 0.5, 64)]
+    assert marks(p) == [("A", 0), ("B", 22), ("3/4", 24), ("end", 25.5)]
+    lanes = {row["target"]: row for row in p.automation()}
+    assert lanes["tempo"]["ticks"] == [0, 20 * p.ppq] and lanes["tempo"]["range"] == [60000, 120000]
+    pan = lanes["insert:1:pan"]  # what comes after the end does not change its last tick
+    assert (pan["points"], pan["ticks"][1]) == (2, 22 * p.ppq)
+
+
+def test_seconds_follow_a_tempo_ramp(tmp_path):
+    """From 60 to 120 BPM in ten seconds: the mean is 60 / ln 2 = 86.6 BPM, so 14.43 beats."""
+    ramp = {"target": "tempo", "points": [[0, 60], [10, 120]]}
+    events = [[10, 1, 60, 90], [12, 1, 62, 90]]
+    _, _, notes = built(tmp_path, tempo=60, automation=[ramp], part={"events": events})
+    assert [n[0] for n in notes] == pytest.approx([14.43, 18.43], abs=0.15)
+
+
+def test_a_long_tempo_ramp_does_not_slow_the_build_down():
+    """Every note once walked the whole map: minutes for a long song."""
+    tempo = [(k * 12, 60.0 + k / 500) for k in range(20_000)]
+    tick = flp._ticks(tempo, 96)
+    for at in (0.0, 0.001, 77.7, 1234.5, 5000.0):
+        assert flp._seconds_at(tempo, tick(at), 96) == pytest.approx(at, abs=1e-6)
+    assert tick(flp._seconds_at(tempo, 12 * 777, 96)) == pytest.approx(12 * 777)
+    began = time.perf_counter()
+    for k in range(20_000):
+        tick(k / 4)
+    assert time.perf_counter() - began < 5
+
+
+def test_tempo_automation_replaces_the_map_only_where_it_plays(tmp_path):
+    """8 beats at 120, 4 at 60 (the map), then 100 (automation) from second 8, 50 from 14."""
+    held = {"target": "tempo", "points": [[8, 100]], "curve": "hold"}
+    _, p, notes = built(
+        tmp_path,
+        tempo_map=[[4, 60], [14, 50]],
+        automation=[held],
+        part={"events": [[6, 1, 60, 90], [11, 1, 60, 90], [20, 1, 60, 90]]},
+    )
+    assert [n[0] for n in notes] == [10, 17, 27]
+    tempo = next(row for row in p.automation() if row["target"] == "tempo")
+    assert (tempo["points"], tempo["range"]) == (4, [50000, 120000])
+
+
+def test_a_score_with_a_tempo_fl_cannot_have_is_refused(tmp_path):
+    for bad in ({"tempo": 0}, {"tempo_map": [[0, 900]]}, {"tempo_map": [[-1, 90]]}):
+        with pytest.raises(FlpError, match="10"):
+            built(tmp_path, **bad, part={"events": [[0, 1, 60, 90]]})
+
+
+def test_a_score_keeps_its_notes_unless_the_solver_is_asked_for(tmp_path):
+    events = [[k / 4, 0.2, 60, 90] for k in range(4)] + [[2, 1, 71, 90], [2, 1, 72, 90]]
+    res, _, notes = built(tmp_path, part={"events": events})
+    assert notes == sorted((t * 2, round(d * 2, 2), p) for t, d, p, _ in events)
+    assert "changed" not in res["harmony_audit"]
+    res, _, solved = built(tmp_path, resolve_harmony=True, part={"events": events})
+    change = res["harmony_audit"]["changed"]["k"]
+    assert len(solved) == len(notes) - change["joined"] < len(notes)
+    assert change["moved"] == len(change["first"]) >= 1 and change["resized"] >= 1
+
+
+def test_notes_before_the_first_section_are_kept(tmp_path):
+    _, p, notes = built(
+        tmp_path,
+        time_unit="beats",
+        sections=[[4, "Drop"]],
+        part={"events": [[0, 1, 60, 90], [2, 1, 60, 90], [5, 1, 60, 90]]},
+    )
+    assert [n[0] for n in notes] == [0, 2, 5]
+    assert marks(p) == [("Main", 0), ("Drop", 4), ("end", 6)]
+
+
+def test_a_section_called_end_stays_where_it_starts(tmp_path):
+    _, p, _ = built(
+        tmp_path,
+        time_unit="beats",
+        sections=[[0, "Intro"], [2, "End"]],
+        part={"events": [[0, 1, 60, 90], [3, 1, 60, 90]]},
+    )
+    assert marks(p) == [("Intro", 0), ("End", 2), ("end", 4)]

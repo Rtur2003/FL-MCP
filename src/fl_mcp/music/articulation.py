@@ -249,6 +249,20 @@ def slot_boundaries(slots: Sequence[tuple[float, float, str]]) -> list[float]:
     return sorted(marks)
 
 
+_BOUNCE_S = 0.03  # two starts of one pitch closer than this are one stroke
+
+
+def _struck_again(ev: list[list[Any]]) -> list[list[Any]]:
+    """End each note before the next one of its pitch, also where that is under the mode's
+    shortest ring."""
+    after: dict[int, float] = {}
+    for e in sorted(ev, key=lambda x: -x[0]):
+        if e[2] in after:
+            e[1] = min(e[1], after[e[2]] - e[0] - 0.012)
+        after[e[2]] = e[0]
+    return ev
+
+
 def apply_instrument_physics(
     events: Sequence[Sequence[Any]],
     mode: str,
@@ -295,8 +309,8 @@ def apply_instrument_physics(
     merged_all: list[list[Any]] = []
     for e in ev:
         prev = by_p_merge.get(e[2])
-        if prev is not None and (e[0] - prev[0]) < 0.38:
-            prev[1] = max(prev[1], (e[0] + e[1]) - prev[0], 0.45)
+        if prev is not None and (e[0] - prev[0]) < _BOUNCE_S:
+            prev[1] = max(prev[1], (e[0] + e[1]) - prev[0])
             prev[3] = max(prev[3], e[3])
         else:
             by_p_merge[e[2]] = e
@@ -310,7 +324,7 @@ def apply_instrument_physics(
                 e[1] = min(ev[i + 1][0] - e[0] - 0.05, max(e[1], 1.65))
             elif i + 1 == len(ev):
                 e[1] = max(e[1], 2.20)
-        return ev
+        return _struck_again(ev)
 
     cb = sorted(chord_bounds) if chord_bounds else []
 
@@ -340,7 +354,7 @@ def apply_instrument_physics(
             elif i + 1 == len(ev):
                 end = max(end, t + 2.20)
             e[1] = max(0.36, min(end - t, 6.5))
-        return ev
+        return _struck_again(ev)
 
     if mode in ("pedal_keys", "pedal_mel"):
         ons = sorted({round(e[0], 4) for e in ev})
@@ -370,13 +384,13 @@ def apply_instrument_physics(
             elif i + 1 == len(ev):
                 end = max(end, t + 2.20)
             e[1] = max(0.36, min(end - t, 8.0))
-        return ev
+        return _struck_again(ev)
 
     if mode in ("mono_wind", "mono_bow"):
         join = 0.038 if mode == "mono_wind" else 0.048
         merged: list[list[Any]] = []
         for e in ev:
-            if merged and e[2] == merged[-1][2] and (e[0] - merged[-1][0]) < 0.36:
+            if merged and e[2] == merged[-1][2] and (e[0] - merged[-1][0]) < _BOUNCE_S:
                 merged[-1][1] = max(merged[-1][1], (e[0] + e[1]) - merged[-1][0])
                 merged[-1][3] = max(merged[-1][3], e[3])
             else:
@@ -403,7 +417,7 @@ def apply_instrument_physics(
                 else:
                     end = max(end, t + 2.20)
                 e[1] = max(0.36, min(end - t, 7.5))
-        return merged
+        return _struck_again(merged)
 
     # choir
     for e in ev:
@@ -411,7 +425,7 @@ def apply_instrument_physics(
         nc = next_cb(t)
         end = max(t + d, (nc - 0.02) if (nc and nc - t <= 7.0) else t + d)
         e[1] = max(0.4, min(end - t, 8.0))
-    return ev
+    return _struck_again(ev)
 
 
 def audit_melody_clashes(

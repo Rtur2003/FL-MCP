@@ -1,5 +1,6 @@
 import sys
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -308,3 +309,72 @@ def test_every_answer_starts_an_echo_pause_that_grows_with_its_length(fl, tmp_pa
     assert (
         len(slept) >= 2 and 0 < slept[0] < slept[-1] <= b.ECHO_GAP_MAX
     )  # the long list waits longest
+
+
+def test_only_fls_own_window_counts_as_its_window(monkeypatch):
+    """A chat about FL Studio was named as the window of an FL that did not run."""
+    monkeypatch.setattr(b.sys, "platform", "win32")
+    windows = {1: ("FL Studio song - Chat", "claude.exe"), 2: ("Notes", "fl64.exe")}
+    monkeypatch.setattr(b, "_titled_windows", lambda: [(h, t) for h, (t, _) in windows.items()])
+    monkeypatch.setattr(b, "_process_of", lambda hwnd: (hwnd // 10, windows[hwnd][1]))
+    states: dict[int, str] = {}
+    monkeypatch.setattr(b, "_window_state", lambda hwnd: states.get(hwnd, ""))
+    assert "launch FL Studio first" in b._fl_window_hint()
+    windows[3] = ("Night drive.flp - FL Studio 2025", "fl64.exe")
+    assert b._fl_window_hint() == " (Visible FL window: 'Night drive.flp - FL Studio 2025'.)"
+    states[3] = "busy"
+    assert "FL Studio is busy" in b._fl_window_hint()
+    states[3] = "blocked"
+    windows[2] = ("Missing sample", "fl64.exe")
+    assert "The dialog 'Missing sample' is open" in b._fl_window_hint()
+    windows[2] = ("FL Studio", "fl64.exe")
+    assert "The dialog 'FL Studio' is open" in b._fl_window_hint()
+    windows = {11: ("Song A.flp - FL Studio 2025", "fl64.exe"), **windows}
+    assert "The dialog 'FL Studio' is open" in b._fl_window_hint(), "not the other FL's window"
+    windows[4] = ("Welcome to FL Studio", "fl64.exe")
+    assert "blocking dialog 'Welcome to FL Studio'" in b._fl_window_hint()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="needs Windows")
+def test_the_program_of_a_window_is_read():
+    import ctypes
+
+    shell = ctypes.windll.user32.GetShellWindow()
+    if not shell:
+        pytest.skip("no desktop")
+    assert b._process_of(shell)[1] == "explorer.exe"
+    assert b._process_of(0) == (0, "")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="needs Windows")
+def test_a_window_that_waits_for_its_dialog_or_its_program_is_told_apart():
+    import ctypes
+
+    u32 = ctypes.WinDLL("user32")
+    u32.CreateWindowExW.restype = ctypes.c_void_p
+    ready, done, made = threading.Event(), threading.Event(), []
+
+    def program():
+        make = u32.CreateWindowExW
+        made.append(make(0, "STATIC", "fl-mcp test", 0, 0, 0, 9, 9, None, None, None, None))
+        ready.set()
+        msg = ctypes.create_string_buffer(64)
+        while not done.wait(0.01):
+            while not sleeping.is_set() and u32.PeekMessageW(msg, None, 0, 0, 1):
+                u32.DispatchMessageW(msg)
+        u32.DestroyWindow(ctypes.c_void_p(made[0]))
+
+    sleeping = threading.Event()
+    worker = threading.Thread(target=program, daemon=True)
+    worker.start()
+    try:
+        assert ready.wait(10) and made[0]
+        assert b._window_state(made[0]) == ""
+        u32.EnableWindow(ctypes.c_void_p(made[0]), False)
+        assert b._window_state(made[0]) == "blocked"
+        sleeping.set()
+        time.sleep(0.05)
+        assert b._window_state(made[0]) == "busy"
+    finally:
+        done.set()
+        worker.join(10)

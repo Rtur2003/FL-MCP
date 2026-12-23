@@ -42,5 +42,21 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      # The owner switches Pages on once: Settings, Pages, Source: GitHub Actions.
+      - id: pages
+        name: See whether GitHub Pages is on
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if said=$(gh api "repos/$GITHUB_REPOSITORY/pages" 2>&1); then
+            echo "on=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$said" == *"HTTP 404"* ]]; then
+            echo "::notice::GitHub Pages is off: the site was built and checked, not published."
+          else
+            echo "$said"
+            exit 1
+          fi
+
       - id: deployment
+        if: steps.pages.outputs.on == 'true'
         uses: actions/deploy-pages@v5

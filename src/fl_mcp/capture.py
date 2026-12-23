@@ -12,12 +12,14 @@ the user's own system audio:
 from __future__ import annotations
 
 import base64
+import contextlib
 import ctypes
 import re
 import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -213,13 +215,17 @@ def set_fl_app_mute(muted: bool, *, proc_name: str = "FL64") -> dict[str, Any]:
     if sys.platform != "win32":
         return {"ok": False, "reason": "Windows CoreAudio only"}
     mode = "on" if muted else "off"
-    res = subprocess.run(
-        _mute_command(mode, proc_name),
-        capture_output=True,
-        text=True,
-        timeout=30.0,
-        check=False,
-    )
+    try:
+        res = subprocess.run(
+            _mute_command(mode, proc_name),
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=30.0,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"ok": False, "muted": muted, "detail": str(exc)[:200]}
     out = (res.stdout or res.stderr or "").strip()
     # PowerShell exits 0 when CoreAudio throws; only the script's own summary means it ran.
     return {"ok": res.returncode == 0 and "sessions=" in out, "muted": muted, "detail": out}
@@ -313,6 +319,7 @@ def capture_fl_video(
     ffmpeg_exe: str | None = None,
     project: str | Path | None = None,
     startup_s: float = 2.8,
+    is_playing: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Capture FL Studio's live window in the background via ffmpeg gfxcapture (Windows).
 
@@ -320,6 +327,7 @@ def capture_fl_video(
     mute is re-applied right after playback starts because FL creates its audio session lazily.
     Playback is toggled with a background Space message (never steals focus); the previous
     foreground window is restored. Raises if ffmpeg dies during start-up (playback never starts).
+    Space stops a song that plays, so with `is_playing` such a song is left playing.
     """
     if sys.platform != "win32":
         raise ValueError("background FL window capture (gfxcapture) is supported on Windows only")
@@ -362,6 +370,10 @@ def capture_fl_video(
         restore_foreground(prev_fg, skip=hwnd)
         _mute(True)
 
+        already = False
+        if drive_playback and is_playing is not None:
+            with contextlib.suppress(Exception):  # FL does not answer: taken for stopped
+                already = is_playing()
         cmd = build_gfxcapture_cmd(ff, out, duration_s, window_title=window_title, fps=fps, crf=crf)
         t_ff = time.monotonic()
         proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
@@ -376,7 +388,7 @@ def capture_fl_video(
                 )
             play_offset = round(time.monotonic() - t_ff, 3)
             if drive_playback:
-                playing = bool(toggle_play_space(hwnd))
+                playing = not already and bool(toggle_play_space(hwnd))
                 time.sleep(0.35)
                 _mute(True)
                 time.sleep(1.0)

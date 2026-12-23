@@ -5,7 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-import shlex
+import re
 import signal
 import subprocess
 import sys
@@ -127,9 +127,11 @@ def _is_service(pid: int, started_at: Any) -> bool:
     """Whether the living process `pid` is the service that wrote `started_at` down.
 
     The files of a service that was killed stay behind, and its number can go to another program,
-    which then started later than the service."""
-    if pid == os.getpid() or not isinstance(started_at, (int, float)):
+    which then started later than the service. Without a time nothing tells the two apart."""
+    if pid == os.getpid():
         return True
+    if not isinstance(started_at, (int, float)):
+        return False
     created = _created_at(pid)
     return created is None or created <= started_at + 5
 
@@ -587,6 +589,12 @@ def run_foreground(
 
     _ensure_stdio()
 
+    running = service_status()
+    if running["running"] and running["pid"] != os.getpid():
+        # one service: this one would take the other's files, and nothing could stop that then
+        print(f"fl-mcp service already runs at {running.get('url')}", file=sys.stderr)
+        return 1
+
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
@@ -621,8 +629,8 @@ def run_foreground(
     sse_url = f"http://{host}:{actual_port}/sse"
     pid = os.getpid()
     pid_path().parent.mkdir(parents=True, exist_ok=True)
-    pid_path().write_text(f"{pid}\n", encoding="utf-8")
-    _write_json(
+    _clear_runtime_files()
+    _write_json(  # first: a number without its time is taken for a leftover
         state_path(),
         {
             "pid": pid,
@@ -636,6 +644,7 @@ def run_foreground(
             "poll_interval_s": poll_interval,
         },
     )
+    pid_path().write_text(f"{pid}\n", encoding="utf-8")
     try:
         asyncio.run(uv_server.serve())
     finally:
@@ -752,7 +761,9 @@ def restart_daemon(
     poll_interval: float = DEFAULT_POLL_INTERVAL,
 ) -> dict[str, Any]:
     """Restart the background daemon cleanly."""
-    stop_daemon()
+    old = stop_daemon()
+    if not old["stopped"]:
+        raise RuntimeError(f"the running service (pid={old['pid']}) could not be stopped")
     return start_daemon(host=host, port=port, poll=poll, poll_interval=poll_interval)
 
 
@@ -784,8 +795,16 @@ def _systemd_unit_path() -> Path:
     return cfg / "systemd" / "user" / "fl-mcp.service"
 
 
+def _systemd_link(unit: Path) -> Path:
+    """What `systemctl --user enable` makes: without it the unit does not start at login."""
+    return unit.parent / "default.target.wants" / unit.name
+
+
 def _render_launchd_plist(argv: list[str], log_file: Path) -> str:
-    args_xml = "\n".join(f"    <string>{a}</string>" for a in argv)
+    from xml.sax.saxutils import escape
+
+    args_xml = "\n".join(f"    <string>{escape(a)}</string>" for a in argv)
+    log = escape(str(log_file))
     return (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
@@ -795,14 +814,28 @@ def _render_launchd_plist(argv: list[str], log_file: Path) -> str:
         f"  <key>ProgramArguments</key>\n  <array>\n{args_xml}\n  </array>\n"
         "  <key>RunAtLoad</key><true/>\n"
         "  <key>KeepAlive</key><false/>\n"
-        f"  <key>StandardOutPath</key><string>{log_file}</string>\n"
-        f"  <key>StandardErrorPath</key><string>{log_file}</string>\n"
+        f"  <key>StandardOutPath</key><string>{log}</string>\n"
+        f"  <key>StandardErrorPath</key><string>{log}</string>\n"
         "</dict>\n</plist>\n"
     )
 
 
+def _systemd_word(arg: str, program: bool = False) -> str:
+    """systemd has quoting of its own, and reads `%` and `$` inside quotes too, `$` only after
+    the program's path."""
+    arg = arg.replace("%", "%%")
+    if not program:
+        arg = arg.replace("$", "$$")
+    if re.fullmatch(r"[\w@%+=:,./$-]+", arg):
+        return arg
+    escaped = arg.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
 def _render_systemd_unit(argv: list[str]) -> str:
-    exec_start = " ".join(shlex.quote(a) for a in argv)
+    exec_start = " ".join(map(_systemd_word, argv))
+    if "$" in argv[0]:  # after '@' the path comes first, and then the words the program sees
+        exec_start = f"@{_systemd_word(argv[0], program=True)} {exec_start}"
     return (
         "[Unit]\n"
         "Description=FL Studio MCP Background Service & Studio UI\n"
@@ -833,7 +866,8 @@ def autostart_status() -> dict[str, Any]:
         p = _launchd_plist_path()
         return {"enabled": p.is_file(), "backend": "launchd", "path": str(p)}
     unit = _systemd_unit_path()
-    return {"enabled": unit.is_file(), "backend": "systemd", "path": str(unit)}
+    enabled = unit.is_file() and os.path.lexists(_systemd_link(unit))
+    return {"enabled": enabled, "backend": "systemd", "path": str(unit)}
 
 
 def enable_autostart(port: int = DEFAULT_PORT, *, poll: bool = True) -> dict[str, Any]:
@@ -856,6 +890,10 @@ def enable_autostart(port: int = DEFAULT_PORT, *, poll: bool = True) -> dict[str
     unit = _systemd_unit_path()
     unit.parent.mkdir(parents=True, exist_ok=True)
     unit.write_text(_render_systemd_unit(argv), encoding="utf-8")
+    link = _systemd_link(unit)
+    link.parent.mkdir(exist_ok=True)
+    if not os.path.lexists(link):
+        os.symlink(unit, link)
     return {"enabled": True, "backend": "systemd", "path": str(unit)}
 
 
@@ -875,7 +913,10 @@ def disable_autostart() -> dict[str, Any]:
         except OSError:
             pass
         return {"enabled": False, "backend": "registry"}
-    target = _launchd_plist_path() if sys.platform == "darwin" else _systemd_unit_path()
-    if target.exists():
-        target.unlink()
+    if sys.platform == "darwin":
+        _launchd_plist_path().unlink(missing_ok=True)
+    else:
+        unit = _systemd_unit_path()
+        _systemd_link(unit).unlink(missing_ok=True)
+        unit.unlink(missing_ok=True)
     return {"enabled": False, "backend": "launchd" if sys.platform == "darwin" else "systemd"}

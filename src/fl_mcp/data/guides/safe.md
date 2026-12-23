@@ -16,11 +16,11 @@ Someone's unfinished song is open. Every change must be one they can see, check 
 - `fl_transport action=history`: the edits made through these tools, newest last, each with a number.
 - `fl_transport action=rollback`: back to the last checkpoint. `rollback value=<n>`: back to just before entry `n`.
 - `fl_transport action=redo` after a rollback brings the edits back.
-- Rollback restores what FL's own undo does not: names, colours, mutes, solo, record arm, a channel's mixer track, step grids and the mixer's own EQ bands.
+- Rollback restores what FL's own undo does not: names, colours, mutes, record arm, a channel's mixer track, step grids and the mixer's own EQ bands.
 - `fl_produce action=edit` (playlist clips, automation points) saves the project and loads it again, so it is not in the journal and FL's undo starts anew. Its answer names a backup in `~/.fl-mcp/backups` and the call that puts it back: `action=edit plan=restore`.
 - Put a value back with a rollback, not by writing what you read: readings come back rounded to four places, so a fader or an EQ band written back from a reading lands a hair off (a band read at 1500.31 Hz came back at 1500.66 Hz). The journal holds the exact value.
 
-Limits to tell the user about: notes written through the piano roll script are undone by FL's undo, not by the journal; a track that never had a colour comes back in FL's default colour, drawn a shade darker; files written to disk (renders, new projects) stay; FL keeps 100 undo steps, and a rollback is refused rather than guessed when edits made by hand have pushed an entry out.
+Limits to tell the user about: notes written through the piano roll script are undone by FL's undo, not by the journal; a track that never had a colour comes back in FL's default colour, drawn a shade darker; a solo is not in the journal, and FL unmutes every mixer track when a solo is taken off, so mute the other tracks instead of soloing one when some are muted already; files written to disk (renders, new projects) stay; FL keeps 100 undo steps, and a rollback is refused rather than guessed when edits made by hand have pushed an entry out.
 
 ## Plugin knobs
 
@@ -31,7 +31,7 @@ The first real value on a plugin parameter moves that knob through its range to 
 `fl_transport action=draft value=1` turns it on. From then on every tool call that would change the open project is queued instead, and its answer says `staged`. Reads still work.
 
 - `fl_transport action=draft` with no value lists what is waiting, in order.
-- `fl_transport action=apply` runs the queue under one checkpoint and returns each result.
+- `fl_transport action=apply` runs the queue under one checkpoint and returns each result. Edits staged for another project than the open one stay staged; `value=1` runs them anyway.
 - `fl_transport action=discard` drops it.
 - `fl_transport action=draft value=0` turns draft mode off.
 

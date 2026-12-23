@@ -1,10 +1,15 @@
+import errno
+import filecmp
+import json
 import os
 import re
+import shutil
 import sys
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import TypeVar
+from typing import Any, TypeVar
 
 T = TypeVar("T")
 
@@ -35,6 +40,88 @@ def memory_dir() -> Path:
 def data_dir() -> Path:
     """Folder for plans, exports, the library index and desktop state."""
     return Path(os.environ.get("FL_MCP_DIR") or Path.home() / ".fl-mcp").expanduser().resolve()
+
+
+def unused(path: Path) -> Path:
+    """`path`, or `path` with a number when a file of that name is already there."""
+    found, k = path, 1
+    while found.exists():
+        k += 1
+        found = path.with_name(f"{path.stem}-{k}{path.suffix}")
+    return found
+
+
+def back_up(target: Path) -> Path:
+    """Copy a file beside itself without replacing an earlier copy: .bak, .bak2, .bak3."""
+    for n in range(1, 1000):
+        bak = Path(f"{target}.bak{n if n > 1 else ''}")
+        if not bak.exists():
+            shutil.copy2(target, bak)
+            return bak
+        if filecmp.cmp(bak, target, shallow=False):
+            return bak
+    raise ValueError(f"too many backups beside {target}")
+
+
+def read_whole(path: str | Path) -> bytes:
+    """A file the user named. A ValueError says in words why it cannot be read."""
+    try:
+        file = Path(path).expanduser()
+        if file.is_dir():
+            raise ValueError(f"{file} is a folder, not a file")
+        return file.read_bytes()
+    except FileNotFoundError:
+        raise ValueError(f"no such file: {path}") from None
+    except OSError as exc:
+        raise ValueError(f"cannot read {path}: {exc.strerror or exc}") from None
+
+
+def read_json(path: str | Path) -> Any:
+    raw = read_whole(path)
+    try:
+        return json.loads(raw.decode("utf-8-sig"))
+    except UnicodeDecodeError:
+        raise ValueError(f"{Path(path).name} is not a JSON text file") from None
+    except ValueError as exc:
+        raise ValueError(f"{Path(path).name} is not valid JSON: {exc}") from None
+
+
+def write_whole(target: Path, text: str) -> None:
+    """Replace a text file in one step, so that a crash or a full disk leaves the old one. A link
+    stays a link, and the file keeps its line ends and its rights."""
+    real = Path(os.path.realpath(target))
+    real.parent.mkdir(parents=True, exist_ok=True)
+    newline = None
+    if real.exists():
+        newline = "\r\n" if b"\r\n" in real.read_bytes() else "\n"
+    part = real.with_name(f"{real.name}.part-{os.getpid()}-{threading.get_ident()}")
+    try:
+        part.write_text(text, encoding="utf-8", newline=newline)
+        if real.exists():
+            shutil.copymode(real, part)
+        patiently(lambda: os.replace(part, real))
+    finally:
+        part.unlink(missing_ok=True)
+
+
+def replace_whole(part: Path, target: Path) -> None:
+    """Put the finished file `part` in the place of `target`. While another program holds the
+    target open, Windows lets nobody replace it, but often write into it. One that is mapped into
+    memory gives EINVAL then."""
+    try:
+        patiently(lambda: os.replace(part, target))
+    except PermissionError:
+        try:
+            shutil.copyfile(part, target)
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EPERM, errno.EINVAL):
+                raise
+            raise ValueError(
+                f"{target} is open in another program, so it was left as it is: close it there "
+                "and run this again"
+            ) from None
+        finally:
+            part.unlink(missing_ok=True)
 
 
 def logs_dir() -> Path:

@@ -11,12 +11,14 @@ import json
 import math
 import re
 import zlib
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from fl_mcp import audio, paths
 
 MAX_SECONDS = 600.0
+MAX_STEPS = 20_000
 MAX_SLICES = 128
 MAX_SCORE_CHANNELS = 32
 SENSITIVITY = {"low": 0.22, "medium": 0.12, "high": 0.06}
@@ -28,17 +30,15 @@ _MOD = re.compile(r"r|x\d+|\^[+-]?\d+(?:\.\d+)?|/\d+|@[+-]?\d+(?:\.\d+)?")
 
 def grid_beats(value: Any) -> float:
     """A note value as beats: 1/4 is one beat, 1/16 a quarter, 1/8t a triplet, 1/8d dotted."""
-    if isinstance(value, (int, float)):
-        return float(value)
     text = str(value).strip().lower()
     m = _GRID.match(text)
-    if m:
-        beats = 4.0 * int(m[1]) / int(m[2])
-        return beats * (2.0 / 3.0 if m[3] == "t" else 1.5 if m[3] == "d" else 1.0)
     try:
-        return float(text)
-    except ValueError:
-        raise ValueError(f"bad grid '{value}': use 1/16, 1/8t, 1/8d or a number of beats") from None
+        beats = 4.0 * int(m[1]) / int(m[2]) if m else float(text)
+    except (ValueError, ZeroDivisionError):
+        beats = 0.0
+    if not 0 < beats <= 1024:
+        raise ValueError(f"bad grid '{value}': use 1/16, 1/8t, 1/8d or a number of beats")
+    return beats * (2.0 / 3.0 if m and m[3] == "t" else 1.5 if m and m[3] == "d" else 1.0)
 
 
 def parse_recipe(recipe: Any) -> list[dict[str, Any]]:
@@ -84,13 +84,37 @@ def parse_recipe(recipe: Any) -> list[dict[str, Any]]:
     return ops
 
 
-def _num(op: dict[str, Any], key: str, default: float | None = None) -> float | None:
-    if op.get(key) is None:
+def _num(
+    op: dict[str, Any], key: str, default: float | None = None, place: int | None = None
+) -> float | None:
+    """The number of an option. `place` is where it stands when it is written without a name."""
+    value, args = op.get(key), op.get("args") or []
+    if value is None and place is not None and len(args) > place:
+        value = args[place]
+    if value is None:
         return default
     try:
-        return float(op[key])
+        number = float(value)
     except (TypeError, ValueError):
-        raise ValueError(f"{op['op']}: {key} must be a number, got '{op[key]}'") from None
+        number = math.nan
+    if not abs(number) <= (2**53 if key == "seed" else 1e6):
+        raise ValueError(f"{op['op']}: {key} must be a number up to 1000000, got '{value}'")
+    return number
+
+
+def _gain(op: dict[str, Any], key: str, default: float) -> float:
+    """An option in dB as the factor it stands for."""
+    db = _num(op, key, default) or 0.0
+    if abs(db) > 120:
+        raise ValueError(f"{op['op']}: {key} is in dB, between -120 and 120")
+    return 10.0 ** (db / 20.0)
+
+
+def _within(op: dict[str, Any], key: str, default: float, low: float, high: float) -> float:
+    value = _num(op, key, default) or default
+    if not low <= value <= high:
+        raise ValueError(f"{op['op']}: {key} must be {low:g} to {high:g}, got {value:g}")
+    return value
 
 
 def _need(op: dict[str, Any], key: str) -> float:
@@ -323,7 +347,7 @@ def _op_slice(ctx: _Ctx, x: Any, op: dict[str, Any]) -> Any:
             raise ValueError("the slice grid is shorter than 32 samples")
         cuts = [int(round(k * step)) for k in range(int(math.ceil(len(x) / step - 1e-6)))]
     elif mode == "count":
-        n = int(_num(op, "n", float(args[1]) if len(args) > 1 else 8.0) or 8)
+        n = int(_num(op, "n", 8.0, place=1) or 8)
         if n < 2:
             raise ValueError("slice n must be 2 or more")
         cuts = [int(round(k * len(x) / n)) for k in range(n)]
@@ -363,11 +387,22 @@ def parse_token(text: str) -> dict[str, Any] | None:
             tok["x"] = max(1, int(mod[1:]))
         elif mod[0] == "^":
             tok["st"] = float(mod[1:])
+            if abs(tok["st"]) > 48:
+                raise ValueError(f"order step '{text}': ^ is in semitones, between -48 and 48")
         elif mod[0] == "/":
             tok["gate"] = max(1, int(mod[1:]))
         else:
             tok["db"] = float(mod[1:])
+            if abs(tok["db"]) > 120:
+                raise ValueError(f"order step '{text}': @ is in dB, between -120 and 120")
     return tok
+
+
+def _fits(ctx: _Ctx, samples: float, what: str) -> None:
+    if samples > MAX_SECONDS * ctx.fs:
+        raise ValueError(
+            f"{what} would be {samples / ctx.fs:.0f} s long; chop makes up to {MAX_SECONDS:.0f} s"
+        )
 
 
 def _render_token(ctx: _Ctx, slices: list[Any], tok: dict[str, Any], slot: int | None) -> Any:
@@ -378,11 +413,13 @@ def _render_token(ctx: _Ctx, slices: list[Any], tok: dict[str, Any], slot: int |
     edge = ctx.ms(2.0)
     if tok["x"] > 1:
         piece = _fade(np, seg[: max(16, len(seg) // tok["x"])], edge, edge)
-        seg = np.tile(piece, (tok["x"], 1))[: len(seg)]
+        seg = np.tile(piece, (min(tok["x"], len(seg) // 16 + 1), 1))[: len(seg)]
     if tok["r"]:
         seg = seg[::-1]
     if tok["st"]:
-        seg = _resample(np, seg, 2.0 ** (tok["st"] / 12.0))
+        ratio = 2.0 ** (tok["st"] / 12.0)
+        _fits(ctx, len(seg) / ratio, f"slice {tok['i']} at {tok['st']:g} semitones")
+        seg = _resample(np, seg, ratio)
     keep = len(seg) if slot is None else min(len(seg), slot)
     keep = max(16, keep // tok["gate"])
     seg = _fade(np, seg[:keep], ctx.ms(ctx.fades[0]), ctx.ms(ctx.fades[1]))
@@ -395,6 +432,8 @@ def _place(ctx: _Ctx, x: Any, steps: list[str], op: dict[str, Any]) -> Any:
     np = ctx.np
     slices = _slices(ctx, x)
     repeat = max(1, int(_num(op, "repeat", 1.0) or 1))
+    if len(steps) * repeat > MAX_STEPS:
+        raise ValueError(f"{len(steps) * repeat} steps are over the limit of {MAX_STEPS}")
     steps = steps * repeat
     step_beats = grid_beats(op["step"]) if op.get("step") is not None else ctx.grid
     ring = bool(_num(op, "ring", 0.0))
@@ -413,9 +452,11 @@ def _place(ctx: _Ctx, x: Any, steps: list[str], op: dict[str, Any]) -> Any:
             placed.append((ctx.beats(cursor), text, ctx.beats(len(seg))))
             parts.append(seg)
             cursor += len(seg)
+            _fits(ctx, cursor, "the order")
         ctx.placed = placed
         return np.concatenate(parts, axis=0)
     slot = step_beats * 60.0 / ctx.bpm * ctx.fs
+    _fits(ctx, len(steps) * slot, "the order")
     total = int(round(len(steps) * slot))
     late = (swing / 100.0 - 0.5) * 2.0 * slot
     out = np.zeros((total, x.shape[1]), dtype="float32")
@@ -466,8 +507,10 @@ def _op_stutter(ctx: _Ctx, x: Any, op: dict[str, Any]) -> Any:
     a = ctx.samples(at) if at >= 0 else len(x) + ctx.samples(at)
     size = ctx.samples(grid_beats(op.get("grid", "1/16")))
     n = int(_num(op, "n", 4.0) or 4)
-    decay = _num(op, "decay", 1.0) or 1.0
+    decay = _within(op, "decay", 1.0, 0.01, 4)
     climb = _num(op, "pitch", 0.0) or 0.0
+    if abs(climb) > 36:
+        raise ValueError("stutter: pitch is in semitones a step, between -36 and 36")
     if a < 0 or a + size > len(x) or size < 16 or n < 1:
         raise ValueError(f"stutter: the cell at={at} does not fit in the audio")
     piece = _fade(np, x[a : a + size], ctx.ms(2.0), ctx.ms(2.0))
@@ -544,8 +587,7 @@ def _rescale(ctx: _Ctx, factor: float) -> None:
 
 
 def _op_pitch(ctx: _Ctx, x: Any, op: dict[str, Any]) -> Any:
-    args = op.get("args") or []
-    st = _num(op, "st", float(args[0]) if args else None)
+    st = _num(op, "st", place=0)
     if st is None or abs(st) > 36:
         raise ValueError("pitch needs st: semitones between -36 and 36")
     mode = str(op.get("mode", "stretch")).lower()
@@ -614,7 +656,7 @@ def _op_lofi(ctx: _Ctx, x: Any, op: dict[str, Any]) -> Any:
         x = signal.sosfilt(signal.butter(2, lp, "low", fs=ctx.fs, output="sos"), x, axis=0)
     crackle = _num(op, "crackle", -36.0)
     if crackle is not None and crackle > -90:
-        level = 10.0 ** (crackle / 20.0)
+        level = _gain(op, "crackle", -36.0)
         dust = np.zeros(n, dtype="float64")
         hits = rng.integers(0, n, size=max(1, int(8 * n / ctx.fs)))
         dust[hits] = rng.uniform(-1.0, 1.0, size=len(hits))
@@ -689,7 +731,7 @@ def _op_swell(ctx: _Ctx, x: Any, op: dict[str, Any]) -> Any:
     src = x[hit : hit + ctx.samples(_num(op, "src", 1.0) or 1.0)]
     if hit <= 0 or not len(src):
         raise ValueError("swell needs at: the beat of the hit to swell into, after the start")
-    decay = _num(op, "decay", 1.5) or 1.5
+    decay = _within(op, "decay", 1.5, 0.05, 30)
     rng = np.random.default_rng(int(_num(op, "seed", 1.0) or 1))
     n_ir = int(decay * ctx.fs)
     ir = (
@@ -702,7 +744,7 @@ def _op_swell(ctx: _Ctx, x: Any, op: dict[str, Any]) -> Any:
     peak = float(np.abs(wet).max())
     if peak <= 0:
         return x
-    wet *= float(np.abs(src).max()) / peak * 10.0 ** ((_num(op, "gain", -6.0) or 0.0) / 20.0)
+    wet *= float(np.abs(src).max()) / peak * _gain(op, "gain", -6.0)
     wet = _fade(np, wet[::-1].astype("float32"), len(wet) // 2, ctx.ms(5.0))
     start = max(0, hit - len(wet))
     x = x.copy()
@@ -717,14 +759,15 @@ def _op_throw(ctx: _Ctx, x: Any, op: dict[str, Any]) -> Any:
     delay = ctx.samples(grid_beats(op.get("time", "1/8d")))
     n = int(_num(op, "n", 4.0) or 4)
     fb = _num(op, "fb", 0.45) or 0.45
-    if delay < 16 or not 0 < fb < 1 or n < 1:
-        raise ValueError("throw: time is a note value, fb between 0 and 1, n at least 1")
-    gain = 10.0 ** ((_num(op, "gain", -3.0) or 0.0) / 20.0)
+    if delay < 16 or not 0 < fb < 1 or not 1 <= n <= 64:
+        raise ValueError("throw: time is a note value, fb between 0 and 1, n 1 to 64")
+    gain = _gain(op, "gain", -3.0)
     echo = _fade(np, x[a:b], ctx.ms(3.0), ctx.ms(10.0))
     lp = _num(op, "lp", 4000.0) or 0.0
     sos = signal.butter(1, lp, "low", fs=ctx.fs, output="sos") if 0 < lp < ctx.fs / 2 else None
     end = a + n * delay + len(echo)
     if _num(op, "tail", 1.0) and end > len(x):
+        _fits(ctx, end, "throw with its echoes")
         x = np.concatenate([x, np.zeros((end - len(x), x.shape[1]), dtype="float32")], axis=0)
     else:
         x = x.copy()
@@ -770,10 +813,9 @@ def _op_fade(ctx: _Ctx, x: Any, op: dict[str, Any]) -> Any:
 
 
 def _op_gain(ctx: _Ctx, x: Any, op: dict[str, Any]) -> Any:
-    args = op.get("args") or []
-    db = _num(op, "db", float(args[0]) if args else None)
-    if db is None:
-        raise ValueError("gain needs db")
+    db = _num(op, "db", place=0)
+    if db is None or abs(db) > 120:
+        raise ValueError("gain needs db between -120 and 120")
     a, b = ctx.span(x, op)
     x = x.copy()
     x[a:b] *= 10.0 ** (db / 20.0)
@@ -782,12 +824,11 @@ def _op_gain(ctx: _Ctx, x: Any, op: dict[str, Any]) -> Any:
 
 def _op_normalize(ctx: _Ctx, x: Any, op: dict[str, Any]) -> Any:
     peak = float(ctx.np.abs(x).max())
-    return x if peak <= 0 else x * (10.0 ** ((_num(op, "peak", -1.0) or 0.0) / 20.0) / peak)
+    return x if peak <= 0 else x * (_gain(op, "peak", -1.0) / peak)
 
 
 def _op_repeat(ctx: _Ctx, x: Any, op: dict[str, Any]) -> Any:
-    args = op.get("args") or []
-    n = int(_num(op, "n", float(args[0]) if args else 2.0) or 2)
+    n = int(_num(op, "n", 2.0, place=0) or 2)
     if not 2 <= n <= 64:
         raise ValueError("repeat n must be 2 to 64")
     ctx.cuts = None
@@ -844,17 +885,59 @@ _OPS = {
 }
 
 
-def loop_tempo(seconds: float, estimate: float | None) -> tuple[float, str]:
-    """A loop is a whole number of bars, which pins its tempo better than beat tracking."""
+_TEMPO = r"(?<![\d.])(\d{2,3}(?:\.\d+)?)(?!\d)"
+
+
+def named_tempo(name: str, fits: Callable[[float], float] | None = None) -> float | None:
+    """The tempo a sample pack writes into its names: "Amen_174bpm", "Loop 92.5 BPM". A number
+    that touches "bpm" counts before one that does not, and one in front of it before one behind;
+    `fits` says how well the audio keeps a tempo, for names with several."""
+    name = re.sub(r"-[0-9a-f]{8}$", "", name)  # what `run` adds
+    for near in ("", "[ _-]"):
+        found = [
+            float(m[1])
+            for pattern in (rf"{_TEMPO}{near}bpm", rf"bpm{near}{_TEMPO}")
+            for m in re.finditer(pattern, name, re.I)
+        ]
+        found = list(dict.fromkeys(bpm for bpm in found if 30.0 <= bpm <= 300.0))
+        if found:
+            return max(found, key=fits) if fits and len(found) > 1 else found[0]
+    return None
+
+
+def _renamed(stem: str, bpm: float) -> str:
+    """The name for audio of this tempo: the one in the name of the source may have changed."""
+    named = named_tempo(stem)
+    if named is None or abs(named - bpm) < 0.01:
+        return stem
+    return re.sub(_TEMPO, lambda m: f"{bpm:.4g}" if float(m[1]) == named else m[0], stem)
+
+
+def _keeps(np: Any, mono: Any, fs: int, bpm: float) -> float:
+    """How well the onsets lie on the 1/16 notes of about this tempo, 0 to 1."""
+    hop = max(1, round(fs * 0.005))
+    n = len(mono) // hop
+    level = np.sqrt(np.mean(mono[: n * hop].reshape(n, hop) ** 2, axis=1))
+    onset = np.maximum(0.0, np.diff(level, prepend=0.0))
+    around = np.linspace(0.96, 1.04, 61) * bpm / 15.0
+    turns = np.exp(2j * np.pi * np.outer(around, np.arange(n) * hop / fs))
+    return float(np.abs(turns @ onset).max() / max(float(onset.sum()), 1e-12))
+
+
+def loop_tempo(seconds: float, estimate: float | None, sure: bool = False) -> tuple[float, str]:
+    """A loop is a whole number of bars, which pins its tempo better than beat tracking. `sure`
+    says that the audio keeps the 1/16 notes of the estimate."""
     options = [240.0 * bars / seconds for bars in (1, 2, 4, 8, 16, 32) if seconds > 0]
     options = [bpm for bpm in options if 60.0 <= bpm <= 200.0]
     if estimate and options:
-        folded = (estimate, estimate * 2.0, estimate / 2.0)
-        fits = [bpm for bpm in options if any(abs(bpm - f) / f <= 0.04 for f in folded)]
-        if fits:
-            # Beat tracking cannot tell 60 from 120; the usual range wins a tie.
-            best = min(fits, key=lambda bpm: (not 80.0 <= bpm <= 175.0, abs(bpm - estimate)))
-            return round(best, 3), "loop length"
+        # Beat tracking cannot tell 60 from 120, and a 3-3-2 pattern at 120 looks like 80 or 160.
+        for folds in ((1.0, 2.0, 0.5), () if sure else (1.5, 0.75)):
+            fits = [
+                bpm for bpm in options if any(abs(bpm / (estimate * f) - 1) <= 0.04 for f in folds)
+            ]
+            if fits:  # the usual range wins a tie
+                best = min(fits, key=lambda bpm: (not 80.0 <= bpm <= 175.0, abs(bpm - estimate)))
+                return round(best, 3), "loop length"
     if estimate:
         return round(estimate, 2), "estimated"
     if options:
@@ -936,15 +1019,23 @@ def run(
         if not 30.0 <= bpm <= 300.0:
             raise ValueError("bpm must be between 30 and 300")
         tempo, origin = float(bpm), "given"
+    elif named := named_tempo(
+        Path(path).stem, lambda bpm: round(_keeps(np, x.mean(axis=1), fs, bpm), 1)
+    ):
+        tempo, origin = named, "file name"
     else:
-        guess: float | None = None
+        guess, sure = None, False
         if seconds >= 3.0:
             try:
-                found, confidence = audio._estimate_bpm(np, x.mean(axis=1), fs)
-                guess = float(found) if found and confidence > 0.1 else None
+                mono = x.mean(axis=1)
+                found, confidence = audio._estimate_bpm(np, mono, fs)
+                if found and confidence > 0.1:
+                    # Measured: 0.37 at most in FL's loops that are heard a third too slow, and
+                    # above 0.9 in drums at the tempo that is heard.
+                    guess, sure = float(found), _keeps(np, mono, fs, found) > 0.5
             except Exception:
                 guess = None
-        tempo, origin = loop_tempo(seconds, guess)
+        tempo, origin = loop_tempo(seconds, guess, sure)
     ctx = _Ctx(np, signal, fs, tempo)
     source, table, score_at = x, None, None
     for op in ops:
@@ -962,8 +1053,9 @@ def run(
             raise ValueError(f"{op['op']} made the audio longer than {MAX_SECONDS:.0f} s")
     x = np.nan_to_num(np.asarray(x, dtype="float32"))
     src = Path(path).expanduser()
-    stamp = zlib.crc32(json.dumps(ops, sort_keys=True, default=str).encode() + src.name.encode())
-    stem = f"{src.stem}-{stamp:08x}"
+    made_of = json.dumps([ops, tempo, str(src.resolve())], sort_keys=True, default=str)
+    stamp = zlib.crc32(made_of.encode())
+    stem = f"{_renamed(src.stem, ctx.bpm)}-{stamp:08x}"
     folder = Path(out_dir).expanduser() if out_dir else paths.data_dir() / "exports" / "chops"
     folder.mkdir(parents=True, exist_ok=True)
     out = folder / f"{stem}.wav"

@@ -273,34 +273,6 @@ def test_render_early_exit_code0_and_stems_and_cleanup(tmp_path):
     # Must exit in ~2s, NOT hang for 900s!
     assert now[0] - 1000.0 < 10.0
 
-    # Split mixer stems + out_dir
-    out_dir = tmp_path / "stems_out"
-
-    class StemWriter:
-        def __init__(self, _cmd):
-            (out_dir / "track_Master.wav").write_bytes(b"x" * 128)
-            (out_dir / "track_Insert 1.wav").write_bytes(b"y" * 128)
-
-        def poll(self):
-            return 0
-
-    res = render.render(
-        flp_file,
-        "wav",
-        timeout=30.0,
-        exe=fake_exe,
-        popen=StemWriter,
-        sleep=tick,
-        clock=lambda: now[0],
-        wall=lambda: now[0],
-        workdir=tmp_path / "work2",
-        out_dir=out_dir,
-        keep=False,
-        split_mixer=True,
-    )
-    assert res["audio"].endswith("track_Master.wav")
-    assert len(res["stems"]) == 2
-
 
 # ---- 5. Service daemon /api/vault, app free port, clients --scope user, doctor version, bridge
 

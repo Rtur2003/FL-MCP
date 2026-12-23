@@ -1,4 +1,4 @@
-"""Tests for v2 high-leverage workflows: SF2 patcher, registry split-mixer, calibrator,
+"""Tests for v2 high-leverage workflows: SF2 patcher, calibrator,
 one-call score->FLP, 10-pass harmony audit, section arc/stem balance, plugin enums, dismiss & CLI.
 """
 
@@ -7,8 +7,6 @@ from __future__ import annotations
 import json
 import math
 import struct
-import sys
-import types
 import wave
 from pathlib import Path
 from typing import Any
@@ -24,6 +22,7 @@ from fl_mcp import (
     dashboard,
     desk,
     flp,
+    paths,
     plugins_kb,
     render,
     server,
@@ -144,7 +143,7 @@ async def _call_tool(tool: str, args: dict[str, Any] | None = None, *, expect_er
 # ---- 1. SoundFont 2.01 Inspector & Release Patcher (sf2.py)
 
 
-def test_sf2_inspect_and_patch_release(tmp_path: Path):
+def test_sf2_inspect_and_patch_release(tmp_path: Path, monkeypatch):
     src = _make_minimal_sf2(tmp_path / "piano.sf2")
     info = sf2.inspect_sf2(src)
     assert info["presets"] == ["Grand Piano"]
@@ -179,9 +178,28 @@ def test_sf2_inspect_and_patch_release(tmp_path: Path):
     assert [g[0] for g in z1_gens] == [38, 53]
 
     # In-place patching creates .bak
+    before = src.read_bytes()
     in_place = sf2.patch_sf2_release(src, 3.0, backup=True)
     assert in_place["backup"] == str(src) + ".bak"
-    assert Path(in_place["backup"]).is_file()
+    assert Path(in_place["backup"]).read_bytes() == before
+    again = sf2.patch_sf2_release(src, 4.0, backup=True)  # the first copy is the original
+    assert again["backup"] == str(src) + ".bak2" and Path(str(src) + ".bak").read_bytes() == before
+
+    def in_use(*_a, **_k):
+        raise PermissionError(13, "used by another process")
+
+    def mapped(*_a, **_k):
+        raise OSError(22, "Invalid argument")
+
+    font = src.read_bytes()
+    for refusal in (in_use, mapped):  # FL plays from it
+        with monkeypatch.context() as m:
+            m.setattr(paths.os, "replace", in_use)
+            m.setattr(paths.shutil, "copyfile", refusal)
+            with pytest.raises(ValueError, match="is open in another program"):
+                sf2.patch_sf2_release(src, 5.0, backup=False)
+    assert src.read_bytes() == font and not list(src.parent.glob("*.part"))
+    assert Path(str(src) + ".bak").read_bytes() == before
 
     with pytest.raises(sf2.Sf2Error):
         sf2.patch_sf2_release(src, "nonexistent_preset")
@@ -189,70 +207,13 @@ def test_sf2_inspect_and_patch_release(tmp_path: Path):
         sf2.patch_sf2_release(src, 0.001)
 
 
-# ---- 2. Windows Registry Headless Render Prefs (render._fl_render_prefs)
-
-
-def test_render_fl_prefs_saves_and_restores_registry(monkeypatch):
-    store: dict[str, tuple[Any, int]] = {
-        "Split mixer tracks": ("0", 1),  # REG_SZ
-        "Tail": (0, 4),  # REG_DWORD
-    }
-
-    class FakeKey:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_a):
-            return False
-
-    fake_winreg = types.SimpleNamespace(
-        HKEY_CURRENT_USER=0x80000001,
-        KEY_READ=0x20019,
-        KEY_WRITE=0x20006,
-        REG_SZ=1,
-        REG_DWORD=4,
-        CreateKeyEx=lambda *_a: FakeKey(),
-        OpenKey=lambda *_a: FakeKey(),
-        QueryValueEx=lambda _k, name: (
-            store[name] if name in store else (_ for _ in ()).throw(FileNotFoundError(name))
-        ),
-        SetValueEx=lambda _k, name, _res, typ, val: store.__setitem__(name, (val, typ)),
-        DeleteValue=lambda _k, name: store.pop(name, None),
-    )
-    monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.setitem(sys.modules, "winreg", fake_winreg)
-    monkeypatch.setattr(
-        render.paths,
-        "fl_registry_version_keys",
-        lambda: [r"Software\Image-Line\FL Studio 25"],
-    )
-
-    with render._fl_render_prefs(split_mixer=True, tail="cut", trim_pdc=True) as applied:
-        assert applied is True
-        assert store["Split mixer tracks"] == ("1", 1)  # preserved REG_SZ
-        assert store["Tail"] == (2, 4)  # preserved REG_DWORD
-        assert store["Trim PDC silence"] == ("1", 1)  # inserted missing key
-
-    # Exact prior state restored, newly inserted key deleted
-    assert store == {"Split mixer tracks": ("0", 1), "Tail": (0, 4)}
-
-    # Also restores on exception
-    with pytest.raises(RuntimeError, match="boom"):
-        with render._fl_render_prefs(split_mixer=True):
-            assert store["Split mixer tracks"] == ("1", 1)
-            raise RuntimeError("boom")
-    assert store["Split mixer tracks"] == ("0", 1)
-
-    with pytest.raises(ValueError, match="tail must be"):
-        with render._fl_render_prefs(tail="invalid"):
-            pass
-
-
 # ---- 3. Single-Channel FL Calibrator (calibrate.py)
 
 
 def test_calibrate_build_flp_and_analyze_wav(tmp_path: Path):
     tpl = _make_sf_template(tmp_path / "tpl.flp")
+    with pytest.raises(flp.FlpError, match="name of its own"):
+        calibrate.build_calibration_flp(tpl, [{"name": "Flute"}], tpl)
     out_flp = tmp_path / "cal.flp"
     built = calibrate.build_calibration_flp(
         tpl,
@@ -268,6 +229,15 @@ def test_calibrate_build_flp_and_analyze_wav(tmp_path: Path):
     assert len(built["channels"]) == 2
     parsed = Flp.open(out_flp)
     assert [c.name for c in parsed.channels()] == ["Flute", "Cello"]
+
+    mixer = Flp.parse(template(version="25.2.5.5319", inserts=17)).events
+    grown = Flp.open(tpl)
+    grown.first(flp.VERSION).data, grown.first(flp.VERSION).raw = b"25.2.5.5319\x00", None
+    grown.events += mixer[next(k for k, e in enumerate(mixer) if e.id == flp.MIXER_BLOCKS) :]
+    (tmp_path / "tpl25.flp").write_bytes(grown.dumps())
+    many = [{"name": f"C{n}", "sf2": r"C:\sf\flute.sf2"} for n in range(18)]
+    calibrate.build_calibration_flp(tmp_path / "tpl25.flp", many, tmp_path / "many.flp")
+    assert Flp.open(tmp_path / "many.flp").last_insert() == 18
 
     # Synthesize WAV matching built timeline: slot 0 smooth tail (OK), slot 1 abrupt cut (SLAM_CUT)
     fs = 16000
@@ -540,6 +510,11 @@ def test_dashboard_and_cli_new_commands(monkeypatch, tmp_path: Path, capsys):
         {"action": "cleanup_renders", "max_keep": 0, "max_age_hours": 0}
     )
     assert clean_res["ok"] is True and clean_res["removed"] == 1
+    old_render.mkdir()
+    with monkeypatch.context() as held:
+        held.setattr(render.shutil, "rmtree", lambda *_a, **_kw: None)  # a file is open
+        assert render.cleanup_renders(max_keep=0)["removed"] == 0
+    old_render.rmdir()
 
     monkeypatch.setattr(
         render, "launch_fl", lambda p=None: {"launched": True, "pid": 999, "project": p}

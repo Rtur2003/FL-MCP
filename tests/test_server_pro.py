@@ -264,6 +264,34 @@ async def test_a_template_that_is_not_an_flp_is_refused(studio, tmp_path):
     )
 
 
+def test_arrange_keeps_what_it_does_not_lay_out(monkeypatch, tmp_path):
+    from fl_mcp import produce
+    from fl_mcp.flp import NOTE, REC_TEMPO, Flp
+    from tests.flpgen import template
+
+    monkeypatch.setenv("FL_MCP_DIR", str(tmp_path / "home"))
+    p = Flp.parse(template(version="25.2.5.5319", wide=True, sampler=True, clips=1))
+    note = NOTE.pack(0, 0x4000, 0, 96, 60, 0, 0, 120, 0, 64, 0, 100, 128, 128)
+    for iid in range(2, 16):
+        p.put_pattern(iid, [note], f"Part {iid}")
+    p.set_automation({REC_TEMPO: [(0, 120000), (384, 90000)]}, track=1)
+    auto = max(p.patterns())
+    src = tmp_path / "loop.flp"
+    src.write_bytes(p.dumps())
+
+    kept = produce.arrange_flp(src, "short", False)
+    items = Flp.open(kept["file"]).playlist_items()
+    own = [c for c in items if c.get("pattern") == auto]
+    assert kept["kept_clips"] == len(own) == 1 and own[0]["position"] == 0
+    assert not [c for c in items if c["track"] == own[0]["track"] and c is not own[0]]
+    placed = {c["pattern"] for c in items} - {auto}
+    assert placed | set(kept["not_placed"]) == set(range(1, 16)) and kept["not_placed"]
+
+    gone = produce.arrange_flp(src, "short", True)
+    assert "kept_clips" not in gone and gone["file"] != kept["file"]
+    assert auto not in {c.get("pattern") for c in Flp.open(gone["file"]).playlist_items()}
+
+
 async def test_arrange_fix_and_bus_workflows(studio, tmp_path):
     from fl_mcp.flp import Flp
     from tests.flpgen import template

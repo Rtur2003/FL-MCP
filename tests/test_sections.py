@@ -330,3 +330,20 @@ async def test_the_tool_compares_sections_only_when_asked(pair):
         [r["loudness_diff_lu"] for r in auto["sections"]], abs=0.2
     )
     assert "bad section" in await ask(sections="verse then chorus")
+
+
+@pytest.mark.parametrize(
+    ("name", "kind"),
+    [
+        ("Intro (kısa)", "intro"),
+        ("INTRO ŞARKI", "intro"),
+        ("Interlude şarkı", "break"),
+        ("KITA 2", "verse"),
+        ("Kıta", "verse"),
+        ("ÇIKIŞ", "outro"),
+        ("BİTİŞ", "outro"),
+        ("Giriş", "intro"),
+    ],
+)
+def test_section_names_with_both_letters_i(name, kind):
+    assert sections.kind_of(name) == kind

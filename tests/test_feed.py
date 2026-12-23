@@ -293,3 +293,21 @@ def test_a_raw_call_that_only_reads_does_not_hide_a_hand_edit(feed):
     feed.call({"o": "call", "c": [["mixer.getTrackVolume", 3], ["mixer.setTrackVolume", 3, 0.5]]})
     feed.script.OnDirtyMixerTrack(3)  # FL's echo of the write in that batch
     assert feed.changes(1) == {"e": 1}
+
+
+@pytest.mark.anyio
+async def test_edits_are_reported_later_when_fl_did_not_answer(wired, monkeypatch):
+    await status()
+    wired.now[0] += 5
+    wired.script.OnDirtyMixerTrack(3)
+    ask = server._fl
+
+    async def silent(req, *args, **kwargs):
+        if req.get("o") == "changes":
+            raise server.ToolError("no answer")
+        return await ask(req, *args, **kwargs)
+
+    monkeypatch.setattr(server, "_fl", silent)
+    assert "changed" not in await status()
+    monkeypatch.setattr(server, "_fl", ask)
+    assert (await status())["changed"]["mixer"] == [3]

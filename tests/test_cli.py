@@ -170,8 +170,6 @@ def test_no_text_sends_anyone_to_a_package_name_that_is_not_ours():
         ]
     commands = 0
     for path in files:
-        if path.name == "CROWNCODE.md":  # says what to do about it
-            continue
         for line in path.read_text("utf-8").splitlines():
             for said in re.findall(
                 r"(?:uvx|uv tool install|pip install) [^`]*?fl-mcp\b[^`]*", line
@@ -348,8 +346,8 @@ def test_setup_without_fl_data_says_so(monkeypatch, tmp_path, capsys):
     with pytest.raises(SystemExit) as info:
         cli.main(["setup", "--fl-dir", str(tmp_path / "nothing")])
     out = capsys.readouterr().out
-    assert info.value.code == 0 and "[!!] scripts" in out and "[ok] midi port" in out
-    assert "FL Studio answers" in out and out.rstrip().endswith(cli.SUPPORT)
+    assert info.value.code == 1 and "[!!] scripts" in out and "[ok] midi port" in out
+    assert "FL Studio answers, but this step failed: scripts" in out
 
 
 def test_desktop_cli_supports_stealth_polite_foreground(tmp_path, monkeypatch, capsys):

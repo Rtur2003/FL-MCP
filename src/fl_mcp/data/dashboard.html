@@ -612,8 +612,17 @@
       margin-top: 10px;
     }
 
-    .grid-2>.card+.card {
+    .grid-2>.card+.card,
+    .grid-equal>.card+.card {
       margin-top: 0;
+    }
+
+    .line-icon {
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.75;
+      stroke-linecap: round;
+      stroke-linejoin: round;
     }
 
     #panel-audio .grid-2 {
@@ -718,8 +727,17 @@
     #panel-audio,
     #panel-audio .grid-2,
     #panel-mixer,
-    #panel-mixer .grid-2 {
+    #panel-mixer .grid-2,
+    #panel-roll,
+    #panel-roll .grid-2,
+    #panel-setup {
       height: auto;
+    }
+
+    /* at least the window, and taller when the plan is long */
+    #panel-roll:not([hidden]) {
+      display: grid;
+      min-height: 100%;
     }
 
     .findings {
@@ -1364,7 +1382,7 @@
 
     .client-path {
       display: block;
-      max-width: 230px;
+      max-width: clamp(140px, 15vw, 230px);
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
@@ -2136,20 +2154,27 @@
         <div class="card">
           <h2>
             <span style="display:inline-flex;align-items:center;gap:6px">
-              <svg width="13" height="13" aria-hidden="true"><use href="/assets/lucide-sprite.svg#lucide-database"></use></svg>
+              <svg class="line-icon" width="13" height="13" aria-hidden="true"><use href="/assets/lucide-sprite.svg#lucide-database"></use></svg>
               <span>AI Models, Audio Packs &amp; Rulebooks Vault</span>
             </span>
             <span style="display:inline-flex;gap:5px">
               <button type="button" class="compact primary" id="syncVaultBtn">Sync / Verify Vault</button>
-              <button type="button" class="compact" id="installRulesBtn">Install Agent Rules</button>
             </span>
           </h2>
           <ul class="checklist" id="vaultList"></ul>
+          <form id="rulesForm" class="inline-form" style="margin-top:10px">
+            <div class="field-inline" style="flex:1;min-width:200px">
+              <label for="rulesFolder">Project folder</label>
+              <input id="rulesFolder" name="workspace" type="text" required placeholder="folder that gets AGENTS.md and CLAUDE.md"
+                autocorrect="off" autocapitalize="none" spellcheck="false">
+            </div>
+            <button type="submit">Install Agent Rules</button>
+          </form>
         </div>
         <div class="card">
           <h2>
             <span style="display:inline-flex;align-items:center;gap:6px">
-              <svg width="13" height="13" aria-hidden="true"><use href="/assets/lucide-sprite.svg#lucide-cpu"></use></svg>
+              <svg class="line-icon" width="13" height="13" aria-hidden="true"><use href="/assets/lucide-sprite.svg#lucide-cpu"></use></svg>
               <span>DSP, AI &amp; Desktop Frameworks</span>
             </span>
             <span class="meta-note" id="vaultMeta"></span>
@@ -2390,6 +2415,7 @@
           <span class="n">${e.n}</span><span class="call">${esc(e.call)}</span>
           <button type="button" class="compact" data-draft-drop="${e.n}" aria-label="Drop staged edit ${e.n}">Drop</button>
         </li>`).join("");
+        applyHere = 0;
         $("draftApplyBtn").textContent = queue.length ? `Apply ${queue.length} staged edit${queue.length === 1 ? "" : "s"}` : "Apply staged edits";
         $("draftApplyBtn").disabled = !queue.length;
         $("draftDiscardBtn").disabled = !queue.length && !ses.damaged;
@@ -2480,6 +2506,8 @@
         <button type="button" class="compact copy-btn" data-copy="${esc(call)}" data-label="Playbook call">Copy</button></div>
         <pre tabindex="0" aria-label="${esc(key)} playbook">${esc(guideCache.get(key))}</pre>`;
     }
+
+    let applyHere = 0; // until then a second press runs edits that were staged for another project
 
     function disarm(btn) {
       clearTimeout(btn._armTid);
@@ -3416,6 +3444,26 @@
     // with the project the page shows: FL may have another one open by now
     const noteAction = (text) => ({ action: "note", text, project: latest?.session?.notebook?.project });
 
+    async function post(url, done, body, again = true) {
+      let failed = "";
+      try {
+        const res = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body || {}),
+        });
+        if (!res.ok) failed = (await res.json().catch(() => ({}))).error || `HTTP ${res.status}`;
+      } catch {
+        failed = "network error";
+      }
+      if (again) await refresh();
+      const msg = failed ? `Not done: ${failed}` : done;
+      $("actionStatus").textContent = msg;
+      $("actionStatus").classList.toggle("long", msg.length > 24);
+      announce(msg);
+      return !failed;
+    }
+
     async function runAction(payload, summary) {
       const tell = (msg) => {
         $("actionStatus").textContent = msg;
@@ -3495,7 +3543,17 @@
         return;
       }
       if (ev.target.closest("#draftApplyBtn")) {
-        await runAction({ action: "draft_apply" }, "Applied staged edits");
+        const btn = $("draftApplyBtn");
+        const anyway = applyHere > Date.now();
+        applyHere = 0;
+        if (anyway) btn.textContent = btn.dataset.text;
+        const out = await runAction({ action: "draft_apply", anyway }, "Applied staged edits");
+        if (out.other_project) {
+          applyHere = Date.now() + 10000;
+          btn.dataset.text = btn.textContent;
+          btn.textContent = "Run them in this project";
+          setTimeout(() => { if (btn.textContent === "Run them in this project") btn.textContent = btn.dataset.text; }, 10000);
+        }
         return;
       }
       if (ev.target.closest("#draftDiscardBtn")) {
@@ -3573,10 +3631,6 @@
         await runAction({ action: "vault_download", target: "all" }, "Vault sync & verification");
         return;
       }
-      if (ev.target.closest("#installRulesBtn")) {
-        await runAction({ action: "vault_rules" }, "Installed autonomous agent rulebooks");
-        return;
-      }
       if (ev.target.closest("#toggleAutostartBtn")) {
         const enable = !(latest?.service?.autostart?.enabled);
         await runAction({ action: "autostart", enable }, enable ? "Autostart enabled" : "Autostart disabled");
@@ -3603,19 +3657,11 @@
       }
       if (ev.target.closest("#togglePollerBtn")) {
         const enabled = !(latest?.service?.poller?.enabled);
-        await fetch("/api/service/poll-config", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ enabled }),
-        });
-        announce(enabled ? "Poller resumed." : "Poller paused.");
-        await refresh();
+        await post("/api/service/poll-config", enabled ? "Poller resumed." : "Poller paused.", { enabled });
         return;
       }
       if (ev.target.closest("#stopServiceBtn")) {
-        await fetch("/api/service/stop", { method: "POST" });
-        setPill($("svcBadge"), "warn", "Stopping");
-        announce("Service stopping.");
+        if (await post("/api/service/stop", "Service stopping.", undefined, false)) setPill($("svcBadge"), "warn", "Stopping");
       }
     });
 
@@ -3627,6 +3673,12 @@
         return;
       }
       await runAction({ action: "transport", transport_action: "tempo", value: val }, `Tempo ${val} BPM`);
+    });
+
+    $("rulesForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const workspace = $("rulesFolder").value.trim();
+      await runAction({ action: "vault_rules", workspace }, `Agent rules in ${workspace}`);
     });
 
     $("chordForm").addEventListener("submit", async (e) => {
@@ -3715,16 +3767,12 @@
     });
 
     $("clearTrafficBtn").addEventListener("click", async () => {
-      await fetch("/api/traffic/clear", { method: "POST" });
       lastTrafficSig = "";
-      await refresh();
-      announce("Log cleared.");
+      await post("/api/traffic/clear", "Log cleared.");
     });
 
     $("refreshTplBtn").addEventListener("click", async () => {
-      await fetch("/api/templates/refresh", { method: "POST" });
-      await refresh();
-      announce("Templates rescanned.");
+      await post("/api/templates/refresh", "Templates rescanned.");
     });
 
     $("fKind").addEventListener("change", () => latest && renderTraffic(latest.traffic?.events || []));

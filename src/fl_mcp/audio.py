@@ -7,6 +7,8 @@ import math
 from pathlib import Path
 from typing import Any
 
+from fl_mcp import samplefile
+
 BANDS = (
     ("sub", 20, 60),
     ("bass", 60, 250),
@@ -77,16 +79,23 @@ def _resample_1d(np: Any, signal: Any, mono: Any, src_fs: int, dst_fs: int) -> A
 
 def load(path: str | Path) -> tuple[Any, int]:
     """Samples as float32 of shape (frames, channels) and the sample rate."""
-    np, _, sf = _libs()
+    np, _, _ = _libs()
     p = Path(path).expanduser()
     if not p.is_file():
         raise ValueError(f"audio file not found: {p}")
     try:
-        data, sr = sf.read(str(p), always_2d=True, dtype="float32")
+        data, sr = samplefile.load(p)
     except Exception as exc:
         raise ValueError(f"cannot read {p.name} as audio ({exc})") from None
     if data.shape[0] < sr // 10:
         raise ValueError("the file is shorter than a tenth of a second")
+    bad = np.flatnonzero(~np.isfinite(data).all(axis=1))
+    if len(bad):
+        raise ValueError(
+            f"{len(bad)} samples of {p.name} are not numbers (NaN or infinite), the first at "
+            f"{bad[0] / sr:.2f} s: a plugin sent broken audio there. Mute inserts one after the "
+            "other to find it, then render again"
+        )
     return data, int(sr)
 
 
@@ -116,28 +125,31 @@ def k_filters(fs: int) -> list[tuple[list[float], list[float]]]:
     return [shelf, low_cut]
 
 
-def _windows(np: Any, sq: Any, size: int, hop: int) -> Any:
-    """Mean square of every window of `size` frames, `hop` apart: shape (windows, channels)."""
-    csum = np.concatenate([np.zeros((1, sq.shape[1])), np.cumsum(sq, axis=0)])
-    starts = np.arange(0, sq.shape[0] - size + 1, hop)
-    if len(starts) == 0:
-        return np.zeros((0, sq.shape[1]))
-    return (csum[starts + size] - csum[starts]) / size
+def _channel_weights(channels: int) -> list[float]:
+    """BS.1770: channels at 60 to 120 degrees count 1.5 dB more, the LFE channel not at all."""
+    if channels == 5:
+        return [1.0, 1.0, 1.0, 1.41, 1.41]
+    if channels == 6:
+        return [1.0, 1.0, 1.0, 0.0, 1.41, 1.41]
+    if channels == 8:  # the pair in the back comes before the one at the sides
+        return [1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.41, 1.41]
+    return [1.0] * channels
 
 
 def loudness(x: Any, fs: int) -> dict[str, float | None]:
     """Integrated, short-term and momentary loudness (LUFS) and loudness range (LU)."""
     np, signal, _ = _libs()
-    y = np.empty(x.shape, dtype="float64")
-    for c in range(x.shape[1]):
+    spans = [(int(round(s * fs)), int(round(hop * fs))) for s, hop in ((0.4, 0.1), (3.0, 1.0))]
+    starts = [np.arange(0, len(x) - size + 1, hop) for size, hop in spans]
+    momentary, short = (np.zeros(len(at)) for at in starts)
+    for c, weight in enumerate(_channel_weights(x.shape[1])):  # a long file fits one at a time
         v = x[:, c].astype("float64")
         for b, a in k_filters(fs):
             v = signal.lfilter(b, a, v)
-        y[:, c] = v
-    sq = y * y
-    weights = np.array([1.0] * x.shape[1])
-    momentary = _windows(np, sq, int(round(0.4 * fs)), int(round(0.1 * fs))) @ weights
-    short = _windows(np, sq, int(round(3.0 * fs)), int(round(1.0 * fs))) @ weights
+        np.square(v, out=v)
+        total = np.concatenate([[0.0], np.cumsum(v)])
+        for energy, at, (size, _) in zip((momentary, short), starts, spans, strict=True):
+            energy += weight * (total[at + size] - total[at]) / size
     out: dict[str, float | None] = {
         "lufs_i": None,
         "lufs_s_max": None,
@@ -167,11 +179,12 @@ def loudness(x: Any, fs: int) -> dict[str, float | None]:
 def true_peak(x: Any) -> float:
     """Highest level between the samples (4x oversampled), in dBTP."""
     np, signal, _ = _libs()
-    best = 0.0
-    for c in range(x.shape[1]):
-        best = max(
-            best, float(np.max(np.abs(signal.resample_poly(x[:, c].astype("float64"), 4, 1))))
-        )
+    best, size, around = 0.0, 1 << 20, 64
+    for at in range(0, len(x), size):  # in pieces: ten minutes at once take gigabytes
+        lead = min(at, around)
+        piece = x[at - lead : at + size + around].astype("float64")
+        dense = np.abs(signal.resample_poly(piece, 4, 1, axis=0))
+        best = max(best, float(dense[4 * lead : 4 * (lead + size)].max()))
     return _db(best)
 
 
@@ -200,15 +213,15 @@ def stereo(x: Any, fs: int) -> dict[str, float] | None:
     }
 
 
-def spectrum(x: Any, fs: int) -> dict[str, float]:
-    """Share of the energy in each band, in dB relative to the total (the bands add up to 0 dB)."""
+def spectrum(x: Any, fs: int, top: float = 20000.0) -> dict[str, float]:
+    """Share of the energy in each band, in dB relative to the total from 20 Hz to `top`."""
     np, signal, _ = _libs()
     mono = x.mean(axis=1).astype("float64")
     freqs, power = signal.welch(mono, fs, window="hann", nperseg=min(8192, len(mono)))
-    total = float(power[(freqs >= 20) & (freqs <= 20000)].sum()) or 1e-20
+    total = float(power[(freqs >= 20) & (freqs <= top)].sum()) or 1e-20
     out = {}
     for name, lo, hi in BANDS:
-        share = float(power[(freqs >= lo) & (freqs < hi)].sum()) / total
+        share = float(power[(freqs >= lo) & (freqs < min(hi, top))].sum()) / total
         out[name] = round(10 * math.log10(max(share, 1e-9)), 1)
     return out
 
@@ -217,8 +230,8 @@ def peaks(x: Any) -> dict[str, Any]:
     np, _, _ = _libs()
     peak = float(np.max(np.abs(x)))
     rms = float(np.sqrt(np.mean(x.astype("float64") ** 2)))
-    hot = (np.abs(x) >= 0.999).any(axis=1)
-    flat = int(np.sum(hot[:-2] & hot[1:-1] & hot[2:])) if len(x) > 2 else 0
+    hot = np.abs(x) >= 0.999
+    flat = int((hot[:-2] & hot[1:-1] & hot[2:]).any(axis=1).sum())
     quiet = np.abs(x).max(axis=1) < 1e-4
     lead = int(np.argmin(quiet)) if not quiet.all() else len(x)
     trail = int(np.argmin(quiet[::-1])) if not quiet.all() else len(x)
@@ -289,7 +302,11 @@ def advise(
     tips: list[str] = []
     lufs = m.get("lufs_i")
     if lufs is None:
-        tips.append("no sound above -70 LUFS: the file is silent or nearly so")
+        tips.append(
+            "the file is shorter than the 0.4 s that loudness is measured over"
+            if m["dur_s"] < 0.4
+            else "no sound above -70 LUFS: the file is silent or nearly so"
+        )
         return tips
     goal = STREAMING_LUFS if target is None else target
     if lufs > goal + 1.5:
@@ -485,8 +502,14 @@ def _moves(
 def compare(path: str | Path, reference: str | Path) -> dict[str, Any]:
     """The mix against a reference track: loudness, dynamics, width and tonal balance."""
     a, b = report(path), report(reference)
+    top = min(a["rate"], b["rate"]) * 0.45
+    if a["rate"] != b["rate"] and top < 20000:  # what one file cannot hold is no difference in tone
+        for m, file in ((a, path), (b, reference)):
+            m["bands_db"] = spectrum(*load(file), top)
     tonal = []
-    for band, _, _ in BANDS:
+    for band, low, _ in BANDS:
+        if low >= top:
+            continue
         delta = round(a["bands_db"][band] - b["bands_db"][band], 1)
         if abs(delta) >= 1.5:
             more = "more" if delta > 0 else "less"
@@ -523,6 +546,13 @@ _KRUMHANSL_MINOR = (6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 
 _NOTE_NAMES = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
 
 
+def _autocorrelation(np: Any, v: Any) -> Any:
+    """How alike v is to itself, by lag. By FFT, so that its time does not grow with the square."""
+    size = 1 << (2 * len(v) - 1).bit_length()
+    turned = np.fft.rfft(v, size)
+    return np.fft.irfft(turned.real**2 + turned.imag**2, size)[: len(v)]
+
+
 def _estimate_bpm(np: Any, mono: Any, fs: int) -> tuple[float, float]:
     """Autocorrelation-based tempo estimator in [60, 190] BPM from onset strength envelope."""
     hop = max(1, int(round(fs * 0.01)))  # 100 Hz envelope
@@ -534,7 +564,7 @@ def _estimate_bpm(np: Any, mono: Any, fs: int) -> tuple[float, float]:
     onset = np.maximum(0.0, np.diff(rms, prepend=rms[0]))
     onset = onset - float(onset.mean())
     env_fs = fs / hop
-    ac = np.correlate(onset, onset, mode="full")[len(onset) - 1 :]
+    ac = _autocorrelation(np, onset)
     lo_lag = max(1, int(round(env_fs * 60.0 / 190.0)))
     hi_lag = min(len(ac) - 1, int(round(env_fs * 60.0 / 60.0)))
     if hi_lag <= lo_lag or ac[0] <= 1e-12:
@@ -886,7 +916,7 @@ def transcribe(path: str | Path, max_notes: int = 128) -> dict[str, Any]:
             pitches.append(None)
             continue
         f_win = frame - float(frame.mean())
-        ac = np.correlate(f_win, f_win, mode="full")[win_n - 1 :]
+        ac = _autocorrelation(np, f_win)
         if ac[0] <= 1e-10:
             pitches.append(None)
             continue

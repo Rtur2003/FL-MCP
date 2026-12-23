@@ -150,6 +150,28 @@ def test_install_rules_is_idempotent(tmp_path):
     assert cursor.read_text(encoding="utf-8") == text
 
 
+def test_rules_leave_the_rest_of_the_file_alone(tmp_path, monkeypatch):
+    notes = tmp_path / "CLAUDE.md"
+    # an end marker that stands before the block belongs to no block
+    own = f"\ufeff# Notes\r\n{vault.RULE_END}\r\nKeep me.\r\n"
+    notes.write_bytes(own.encode("utf-8"))
+    for action in ("appended", "updated"):
+        done = vault.install_rules(tmp_path, targets=("claude",))["written"]
+        assert [w["action"] for w in done] == [action]
+        raw = notes.read_bytes()
+        assert raw.count(vault.RULE_BEGIN.encode()) == 1 and b"Keep me.\r\n" in raw
+        assert raw.count(b"\n") == raw.count(b"\r\n")  # its line ends stay
+
+    before = notes.read_bytes()
+    monkeypatch.setattr(vault, "all_rules_markdown", lambda: f"{vault.RULE_BEGIN}{vault.RULE_END}")
+    monkeypatch.setattr(paths.os, "replace", lambda *_a: (_ for _ in ()).throw(OSError("full")))
+    with pytest.raises(OSError, match="full"):
+        vault.install_rules(tmp_path, targets=("claude",))
+    assert notes.read_bytes() == before and [p.name for p in tmp_path.iterdir()] == ["CLAUDE.md"]
+    with pytest.raises(ValueError, match="no such folder"):
+        vault.install_rules(tmp_path / "typo")
+
+
 async def test_mcp_vault_and_rulebook_resources():
     async with Client(server.mcp) as c:
         res_list = (await c.list_resources()).resources
@@ -224,3 +246,23 @@ def test_the_starter_template_plays_in_fl(tmp_path):
     vault._generate_default_fl_resources(tmp_path / "assets", tmp_path)
     made = Flp.open(tmp_path / "templates" / "FL-MCP_House_124.flp")
     assert made.mend() == [] and made.summary()["sampler_channel"] is True
+
+
+def test_a_file_that_came_in_half_is_fetched_again(tmp_path, monkeypatch):
+    monkeypatch.setenv("FL_MCP_DIR", str(tmp_path))
+    font = b"RIFF" + bytes(2_000_000)
+    entry = {"filename": "A.sf2", "urls": ["u"], "sha256": hashlib.sha256(font).hexdigest()}
+    monkeypatch.setattr(vault, "load_catalog", lambda: {"soundfonts": [entry]})
+    dest = paths.assets_dir() / "soundfonts" / "A.sf2"
+    dest.parent.mkdir(parents=True)
+    dest.write_bytes(font[:1_500_000])  # large enough to pass for the file
+
+    def offline(url):
+        raise OSError("no network")
+
+    assert vault.download("soundfonts", fetcher=offline)["errors"]
+    assert dest.stat().st_size == 1_500_000
+    get = {"u": font}.get
+    assert vault.download("soundfonts", fetcher=get)["downloaded"] == ["A.sf2"]
+    assert dest.read_bytes() == font and [f.name for f in dest.parent.iterdir()] == ["A.sf2"]
+    assert vault.download("soundfonts", fetcher=offline)["skipped"] == ["A.sf2"]
