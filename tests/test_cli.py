@@ -1,6 +1,9 @@
+import argparse
 import json
 import os
+import re
 import sys
+from pathlib import Path
 
 import pytest
 from mcp import Client, StdioServerParameters
@@ -153,15 +156,74 @@ async def test_real_stdio_server_speaks_mcp():
 # ---- selftest, desktop, config, setup
 
 
+ARCHIVE = "https://github.com/Rtur2003/FL-MCP/archive/main.zip"
+
+
+def test_no_text_sends_anyone_to_a_package_name_that_is_not_ours():
+    """fl-mcp is not on PyPI: `uvx fl-mcp` fails today and runs a stranger's code tomorrow. And
+    python-rtmidi has to be compiled on a Python later than 3.12."""
+    root = Path(__file__).resolve().parents[1]
+    files = [root / "README.md", *root.glob("docs/*.md"), *root.glob("packaging/*.py")]
+    for folder in ("src/fl_mcp", "plugin", "scripts"):
+        files += [
+            p for p in (root / folder).rglob("*") if p.suffix in (".py", ".md", ".html", ".json")
+        ]
+    commands = 0
+    for path in files:
+        if path.name == "CROWNCODE.md":  # says what to do about it
+            continue
+        for line in path.read_text("utf-8").splitlines():
+            for said in re.findall(
+                r"(?:uvx|uv tool install|pip install) [^`]*?fl-mcp\b[^`]*", line
+            ):
+                commands += 1
+                assert "--python" in said and (ARCHIVE in said or "{" in said), (path, said)
+    assert commands >= 5
+
+
+def test_what_runs_now_is_what_a_client_is_given(monkeypatch, tmp_path):
+    from fl_mcp import clients
+
+    installed = str(tmp_path / "bin" / "fl-mcp")
+    monkeypatch.setattr(clients.shutil, "which", lambda name: installed)
+    assert clients.command() == (installed, [])
+    # `uvx ... fl-mcp setup --write`: uv empties its cache without asking
+    cached = tmp_path / "uv" / "cache" / "archive-v0" / "ahVH_FgH" / "bin"
+    monkeypatch.setattr(
+        clients.shutil, "which", lambda name: str(cached / name) if name == "fl-mcp" else name
+    )
+    monkeypatch.setattr(clients.sys, "executable", str(cached / "python"))
+    assert clients.command() == (
+        "uvx",
+        ["--python", "3.12", "--from", f"fl-mcp[audio] @ {ARCHIVE}", "fl-mcp"],
+    )
+    monkeypatch.setattr(clients.shutil, "which", lambda name: None)
+    monkeypatch.setattr(clients.sys, "executable", str(tmp_path / "venv" / "python"))
+    assert clients.command() == (str(tmp_path / "venv" / "python"), ["-m", "fl_mcp"])
+
+
+def test_a_free_build_does_not_offer_to_sign_in(monkeypatch, capsys):
+    monkeypatch.setenv("FL_MCP_SERVICE", "")
+    with pytest.raises(SystemExit):
+        cli.main(["--help"])
+    text = capsys.readouterr().out
+    assert "doctor" in text and "licence" not in text and "credits" not in text
+    monkeypatch.setenv("FL_MCP_SERVICE", "https://licence.example.com")
+    with pytest.raises(SystemExit):
+        cli.main(["--help"])
+    assert "licence key" in capsys.readouterr().out
+
+
 def test_config_prints_ready_text_for_every_client(capsys):
     from fl_mcp import clients
 
+    args = ["--python", "3.12", "--from", f"fl-mcp[audio] @ {ARCHIVE}", "fl-mcp"]
     for name in clients.CLIENTS:
-        where, text = clients.snippet(name, "pypi")
+        where, text = clients.snippet(name, "git")
         if name == "claude-code":
             assert text.startswith("claude mcp add --scope user fl-studio -- ") and "fl-mcp" in text
         elif name == "codex":
-            assert text.startswith("[mcp_servers.fl-studio]") and 'args = ["--from"' in text
+            assert text.startswith("[mcp_servers.fl-studio]") and 'args = ["--python"' in text
             if sys.version_info >= (3, 11):
                 import tomllib
 
@@ -170,18 +232,15 @@ def test_config_prints_ready_text_for_every_client(capsys):
             doc = json.loads(text)
             server = doc["mcp"]["fl-studio"]
             assert server["type"] == "local"
-            assert server["command"][1:] == ["--from", "fl-mcp[audio]", "fl-mcp"]
+            assert server["command"][1:] == args
         else:
             doc = json.loads(text)
             section = doc.get("mcpServers") or doc.get("servers") or doc["context_servers"]
             server = section["fl-studio"]
-            assert server["args"] == ["--from", "fl-mcp[audio]", "fl-mcp"]
+            assert server["args"] == args
             assert ("type" in server) is (name == "vscode")
-    assert json.loads(clients.snippet("cursor", "pypi", audio=False)[1])["mcpServers"]["fl-studio"][
-        "args"
-    ] == ["fl-mcp"]
-    git = json.loads(clients.snippet("cursor", "git")[1])["mcpServers"]["fl-studio"]["args"]
-    assert git[1].endswith("@ git+https://github.com/Rtur2003/FL-MCP")
+    plain = json.loads(clients.snippet("cursor", "git", audio=False)[1])
+    assert plain["mcpServers"]["fl-studio"]["args"][3].startswith("fl-mcp @ https://")
     local = json.loads(clients.snippet("cursor", "local")[1])["mcpServers"]["fl-studio"]
     assert local["command"] == sys.executable and local["args"] == ["-m", "fl_mcp"]
     with pytest.raises(ValueError, match="source must"):
@@ -194,6 +253,10 @@ def test_config_prints_ready_text_for_every_client(capsys):
 
 
 def test_desktop_control_is_switched_with_one_command(monkeypatch, tmp_path, capsys):
+    from fl_mcp import desk
+    from tests.fakedesk import FakeDesk
+
+    monkeypatch.setattr(desk, "make_backend", FakeDesk)  # the real one joins the user's desktop
     monkeypatch.setenv("FL_MCP_DIR", str(tmp_path))
     monkeypatch.delenv("FL_MCP_DESKTOP", raising=False)
     with pytest.raises(SystemExit) as info:
@@ -209,10 +272,10 @@ def test_desktop_test_explains_an_unsupported_system(monkeypatch, tmp_path, caps
     from fl_mcp import desk
 
     monkeypatch.setenv("FL_MCP_DIR", str(tmp_path))
-    monkeypatch.setattr(desk.sys, "platform", "linux")
+    monkeypatch.setattr(desk.sys, "platform", "freebsd14")
     with pytest.raises(SystemExit) as info:
         cli.main(["desktop", "test"])
-    assert info.value.code == 1 and "Windows and macOS" in capsys.readouterr().err
+    assert info.value.code == 1 and "Windows, macOS and Linux" in capsys.readouterr().err
 
 
 def test_desktop_test_takes_a_screenshot_when_fl_is_there(monkeypatch, tmp_path, capsys):
@@ -273,19 +336,7 @@ def test_setup_installs_checks_and_shows_what_is_left(monkeypatch, fl_home, tmp_
     assert info.value.code == 1
     assert "[ok] scripts" in out and "[!!] midi port" in out and "[ok] desktop" in out
     assert "Options > MIDI Settings" in out and "mcpServers" in out and "No answer" in out
-    assert "--from" not in out  # the command that is installed, not a package to look up
     assert (tmp_path / "data" / "desktop.on").is_file()
-
-
-def test_config_registers_the_command_that_is_installed(capsys):
-    """fl-mcp is not on the package index: a lookup by name there finds nothing."""
-    with pytest.raises(SystemExit) as done:
-        cli.main(["config", "cursor"])
-    out = capsys.readouterr().out
-    assert done.value.code == 0 and "fl-studio" in out and "--from" not in out
-    with pytest.raises(SystemExit):
-        cli.main(["config", "cursor", "--source", "git"])
-    assert "fl-mcp[audio] @ git+https://github.com/Rtur2003/FL-MCP" in capsys.readouterr().out
 
 
 def test_setup_without_fl_data_says_so(monkeypatch, tmp_path, capsys):
@@ -404,3 +455,89 @@ def test_the_process_snapshot_decides_before_tasklist(monkeypatch):
         monkeypatch.undo()
         names = install._process_names_win()
         assert names and "python.exe" in names
+
+
+class LoopMidiRegistry:
+    HKEY_CURRENT_USER = KEY_SET_VALUE = REG_DWORD = REG_SZ = 0
+
+    def __init__(self, *ports):
+        self.ports, self.written = list(ports), []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return False
+
+    def OpenKey(self, *_):
+        return self
+
+    CreateKeyEx = OpenKey
+
+    def EnumValue(self, _key, n):
+        if n >= len(self.ports):
+            raise OSError("no more data")
+        return self.ports[n], 1, 4
+
+    def SetValueEx(self, _key, name, *_):
+        self.written.append(name)
+
+
+@pytest.mark.parametrize("ports, closed", [(["FL MCP"], True), (["FL MCP", "Live Set"], False)])
+def test_setup_closes_loopmidi_only_when_nothing_else_uses_it(monkeypatch, ports, closed):
+    from fl_mcp import install
+
+    ran = []
+    monkeypatch.setattr(install.sys, "platform", "win32")
+    monkeypatch.setattr(install, "_winreg", lambda: LoopMidiRegistry(*ports))
+    monkeypatch.setattr(install, "find_loopmidi", lambda: Path("loopMIDI.exe"))
+    monkeypatch.setattr(install, "is_loopmidi_running", lambda: True)
+    monkeypatch.setattr(install, "_mido_port_present", lambda _port: (bool(ran), [], []))
+    monkeypatch.setattr(install.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(install.subprocess, "run", lambda argv, **_: ran.append(argv[0]))
+    monkeypatch.setattr(install.subprocess, "Popen", lambda argv, **_: ran.append(argv[0]))
+    res = install.ensure_loopmidi()
+    assert ran == (["taskkill", "loopMIDI.exe"] if closed else [])
+    assert res["ok"] is closed and res["restarted"] is closed
+    assert ("other ports (Live Set): add the port 'FL MCP'" in res["error"]) is not closed
+
+
+def test_install_only_copies(monkeypatch, tmp_path):
+    from fl_mcp import install
+
+    registry = LoopMidiRegistry()
+    monkeypatch.setattr(install.sys, "platform", "win32")
+    monkeypatch.setattr(install, "_winreg", lambda: registry)
+    (tmp_path / "Settings").mkdir()
+    assert all(p.is_file() for p in install.install(tmp_path, tmp_path / "notes"))
+    assert not registry.written
+
+
+def test_every_command_and_flag_a_text_names_exists(monkeypatch):
+    built = {}
+
+    def stop(parser, *args, **kwargs):
+        built["parser"] = parser
+        raise SystemExit(0)
+
+    monkeypatch.setattr(argparse.ArgumentParser, "parse_args", stop)
+    with pytest.raises(SystemExit):
+        cli.main()
+    commands = next(
+        a.choices for a in built["parser"]._actions if isinstance(a, argparse._SubParsersAction)
+    )
+    root = Path(__file__).parents[1]
+    texts = [root / "README.md", *(root / "docs").glob("*.md")]
+    texts += (root / "src" / "fl_mcp" / "data").rglob("*.md")
+    wrong = []
+    for path in texts:
+        for call in re.findall(r"(?<![\w/-])fl-mcp ([a-z][^`\n;|#]*)", path.read_text("utf-8")):
+            name, *rest = call.split()
+            if name not in commands:
+                continue  # prose: "fl-mcp is ..."
+            known = {flag for action in commands[name]._actions for flag in action.option_strings}
+            flags = re.findall(r"(?<![\w-])--[a-z][\w-]*", " ".join(rest))
+            wrong += [f"{path.name}: {name} {flag}" for flag in flags if flag not in known]
+        for name in re.findall(r"`fl-mcp ([a-z][\w-]*)[^`]*`", path.read_text("utf-8")):
+            wrong += [] if name in commands else [f"{path.name}: {name}"]
+    assert wrong == []

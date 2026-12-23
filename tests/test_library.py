@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from mcp import Client
 
-from fl_mcp import library, produce, server
+from fl_mcp import atlas, library, produce, server
 from fl_mcp.music import compose
 
 pytestmark = pytest.mark.anyio
@@ -76,6 +76,7 @@ def packs(tmp_path, monkeypatch):
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     fl_user = tmp_path / "home" / "Documents" / "Image-Line" / "FL Studio"
     monkeypatch.setenv("FL_MCP_FL_USER_DIR", str(fl_user))
+    monkeypatch.setattr(atlas, "plugin_folders", list)
     return root
 
 
@@ -216,11 +217,14 @@ def plugin_db(tmp_path):
 def test_the_plugin_database_lists_installed_plugins(packs, plugin_db):
     out = library.scan()
     assert out["plugins"] == {"effect": 2, "generator": 2}
-    everything = library.list_plugins()
-    assert [p["name"] for p in everything] == ["Pro-L 2", "Pro-Q 3", "Serum", "Sytrus"]
-    serum = library.list_plugins("serum")[0]
-    assert serum == {"name": "Serum", "kind": "generator", "format": "VST", "installed": 1}
-    assert [p["name"] for p in library.list_plugins(kind="effect")] == ["Pro-L 2", "Pro-Q 3"]
+    everything = {p["name"]: p for p in library.load()["plugins"]}
+    assert list(everything) == ["Pro-L 2", "Pro-Q 3", "Serum", "Sytrus"]
+    assert everything["Serum"] == {
+        "name": "Serum",
+        "kind": "generator",
+        "format": "VST",
+        "installed": 1,
+    }
 
 
 async def call(tool, args):
@@ -241,6 +245,12 @@ async def test_fl_library_scan_find_kit_plugins_and_info(packs, plugin_db):
     assert "kick=" in kit["sounds"] and "; snare=" in kit["sounds"]
     plugins = await call("fl_library", {"action": "plugins", "query": "pro-"})
     assert [row[0] for row in plugins["rows"]] == ["Pro-L 2", "Pro-Q 3"]
+    asked = await call("fl_library", {"action": "plugins", "query": "surgical eq"})
+    assert [row[:2] + row[3:4] for row in asked["rows"]] == [["Pro-Q 3", "effect", "eq"]]
+    (plugin_db / "Installed/Effects/VST3/Pro-Q 3.nfo").unlink()
+    await call("fl_library", {"action": "scan"})
+    plugins = await call("fl_library", {"action": "plugins", "query": "pro-"})
+    assert [row[0] for row in plugins["rows"]] == ["Pro-L 2"]
     info = await call(
         "fl_library", {"action": "info", "path": str(packs / "Drums/Hats/OpenHat 01.wav")}
     )

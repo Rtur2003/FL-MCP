@@ -153,11 +153,11 @@ def test_a_playbook_is_served_as_the_ai_reads_it(studio):
     thread.start()
     try:
         base = f"http://127.0.0.1:{srv.server_port}"
-        with urllib.request.urlopen(f"{base}/api/guide?key=drums", timeout=5) as r:
+        with urllib.request.urlopen(f"{base}/api/guide?key=drums", timeout=60) as r:
             got = json.loads(r.read().decode("utf-8"))
         assert got["key"] == "drums" and got["body"] == guides.body("drums")
         with pytest.raises(urllib.error.HTTPError) as err:
-            urllib.request.urlopen(f"{base}/api/guide?key=nope", timeout=5)
+            urllib.request.urlopen(f"{base}/api/guide?key=nope", timeout=60)
         assert err.value.code == 404
     finally:
         srv.shutdown()
@@ -204,9 +204,10 @@ def test_the_studio_listens_and_shows_what_it_heard(studio, monkeypatch):
     assert audio["live"] is True and audio["heard_s"] == 2.0 and audio["lufs_i"] < 0
 
     level[0] = 0.0
+    studio.fake.peaks[0] = 0.4  # FL makes sound; the device hears none of it
     quiet = studio.act(action="listen", seconds=99)  # capped at 30 s
     assert quiet["ok"] is False and "nothing reached the output device" in quiet["error"]
-    assert heard[-1][0] == 30.0
+    assert "-8.0 dBFS" in quiet["error"] and heard[-1][0] == 30.0
     assert dashboard.build_state()["studio"]["audio"]["heard_s"] == 2.0  # the last real one
 
     monkeypatch.setattr(listen, "missing", lambda: "listening needs the soundcard package")

@@ -16,11 +16,12 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from fl_mcp import paths
+from fl_mcp import localonly, paths
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
 DEFAULT_POLL_INTERVAL = 5.0
+STOP_S = 2  # a page with the live view open would hold the server up for ever
 AUTOSTART_NAME = "FLStudioMCPService"
 
 
@@ -40,7 +41,7 @@ def _write_json(path: Path, data: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    tmp.replace(path)
+    paths.patiently(lambda: tmp.replace(path))
 
 
 def _read_json(path: Path) -> dict[str, Any]:
@@ -83,6 +84,54 @@ def is_pid_alive(pid: int) -> bool:
         return True
     except OSError:
         return False
+
+
+def _created_at(pid: int) -> float | None:
+    """When process `pid` was started, in seconds since the epoch; None when that is not known."""
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(0x1000, False, int(pid))
+        if not handle:
+            return None
+        try:
+            created, *rest = (wintypes.FILETIME() for _ in range(4))
+            if not kernel32.GetProcessTimes(
+                handle, ctypes.byref(created), *(ctypes.byref(t) for t in rest)
+            ):
+                return None
+            ticks = (created.dwHighDateTime << 32) + created.dwLowDateTime
+            return ticks / 1e7 - 11_644_473_600  # 100 ns steps since 1601
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        res = subprocess.run(
+            ["ps", "-o", "etime=", "-p", str(pid)],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+        days, _, clock = res.stdout.strip().rpartition("-")
+        age = 0
+        for part in clock.split(":"):
+            age = age * 60 + int(part)
+        return time.time() - age - 86_400 * int(days or 0)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def _is_service(pid: int, started_at: Any) -> bool:
+    """Whether the living process `pid` is the service that wrote `started_at` down.
+
+    The files of a service that was killed stay behind, and its number can go to another program,
+    which then started later than the service."""
+    if pid == os.getpid() or not isinstance(started_at, (int, float)):
+        return True
+    created = _created_at(pid)
+    return created is None or created <= started_at + 5
 
 
 def _read_pid() -> int:
@@ -274,9 +323,10 @@ class _BackgroundPoller:
             cfg = self.config()
             if cfg["enabled"] and self._port_present():
                 bridge_lock = getattr(self._bridge, "_lock", None)
-                if bridge_lock is not None and bridge_lock.locked():
-                    pass
-                else:
+                # an answer to the live meters is worth waiting for, a long job is not
+                if bridge_lock is None or bridge_lock.acquire(timeout=1.0):
+                    if bridge_lock is not None:
+                        bridge_lock.release()
                     res = dashboard.poll_fl_once(bridge=self._bridge)
                     with self._lock:
                         self.last_poll_ts = time.time()
@@ -310,20 +360,28 @@ def create_asgi_app(
     stop_callback: Any | None = None,
 ) -> Any:
     """Build Starlette ASGI app serving Studio UI, assets, REST API, and HTTP/SSE MCP."""
+    from mcp.server.transport_security import TransportSecuritySettings
     from starlette.applications import Starlette
+    from starlette.middleware import Middleware
     from starlette.requests import Request
-    from starlette.responses import HTMLResponse, JSONResponse, Response
+    from starlette.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
     from starlette.routing import Route
 
-    from fl_mcp import clients, dashboard, server
+    from fl_mcp import clients, dashboard, live, server
     from fl_mcp.assets import load_asset
 
     poller = _BackgroundPoller(enabled=poll, interval_s=poll_interval, bridge=server.bridge)
     global _ACTIVE_POLLER
     _ACTIVE_POLLER = poller
 
-    mcp_app = server.mcp.streamable_http_app(streamable_http_path="/mcp", host=host)
-    sse_app = server.mcp.sse_app(sse_path="/sse", message_path="/messages/", host=host)
+    # `localonly` looks at Host and Origin for every path, these two included
+    checked = TransportSecuritySettings(enable_dns_rebinding_protection=False)
+    mcp_app = server.mcp.streamable_http_app(
+        streamable_http_path="/mcp", host=host, transport_security=checked
+    )
+    sse_app = server.mcp.sse_app(
+        sse_path="/sse", message_path="/messages/", host=host, transport_security=checked
+    )
 
     @contextlib.asynccontextmanager
     async def lifespan(_root: Starlette):
@@ -336,7 +394,9 @@ def create_asgi_app(
                 poller.stop()
 
     async def index(_request: Request) -> HTMLResponse:
-        return HTMLResponse(dashboard.load_html(), headers={"Cache-Control": "no-cache"})
+        return HTMLResponse(
+            dashboard.load_html(), headers={"Cache-Control": "no-cache", **localonly.PAGE_HEADERS}
+        )
 
     async def asset(request: Request) -> Response:
         name = request.path_params.get("name", "")
@@ -373,7 +433,7 @@ def create_asgi_app(
 
         refresh = request.query_params.get("refresh_templates") == "1"
         state = await anyio.to_thread.run_sync(
-            lambda: dashboard.build_state(refresh_templates=refresh)
+            lambda: dashboard.build_state(refresh_templates=refresh, reuse=not refresh)
         )
         state["service"] = {**service_status(), "poller": poller.config()}
         return JSONResponse(state)
@@ -403,6 +463,22 @@ def create_asgi_app(
         from fl_mcp import vault
 
         return JSONResponse(vault.status())
+
+    async def api_live(request: Request) -> StreamingResponse:
+        return StreamingResponse(
+            live.stream(fresh="fresh" in request.query_params),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-store"},
+        )
+
+    meters = live.Tracks(lambda: contextlib.nullcontext(server.bridge))
+
+    async def api_meters(_request: Request) -> StreamingResponse:
+        return StreamingResponse(
+            live.stream(meters),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-store"},
+        )
 
     async def api_poll(_request: Request) -> JSONResponse:
         import anyio
@@ -479,6 +555,8 @@ def create_asgi_app(
         Route("/api/service", api_service, methods=["GET"]),
         Route("/api/vault", api_vault, methods=["GET"]),
         Route("/api/guide", api_guide, methods=["GET"]),
+        Route("/api/live", api_live, methods=["GET"]),
+        Route("/api/meters", api_meters, methods=["GET"]),
         Route("/api/poll", api_poll, methods=["POST"]),
         Route("/api/action", api_action, methods=["POST"]),
         Route("/api/traffic/clear", api_traffic_clear, methods=["POST"]),
@@ -488,7 +566,8 @@ def create_asgi_app(
         *mcp_app.routes,
         *sse_app.routes,
     ]
-    return Starlette(routes=routes, lifespan=lifespan)
+    guard = Middleware(localonly.LocalOnly, bound=host)
+    return Starlette(routes=routes, lifespan=lifespan, middleware=[guard])
 
 
 def run_foreground(
@@ -532,7 +611,9 @@ def run_foreground(
         poll_interval=poll_interval,
         stop_callback=request_stop,
     )
-    config = uvicorn.Config(app, host=host, port=actual_port, log_level="warning")
+    config = uvicorn.Config(
+        app, host=host, port=actual_port, log_level="warning", timeout_graceful_shutdown=STOP_S
+    )
     uv_server = uvicorn.Server(config)
 
     url = f"http://{host}:{actual_port}/"
@@ -566,13 +647,13 @@ def service_status() -> dict[str, Any]:
     """Return background daemon status (pid, running, endpoints, log path, autostart)."""
     pid = _read_pid()
     info = _read_json(state_path())
-    alive = is_pid_alive(pid) if pid else False
+    alive = bool(pid) and is_pid_alive(pid) and _is_service(pid, info.get("started_at"))
     if pid and not alive:
         _clear_runtime_files()
         info = {}
         pid = 0
     return {
-        "running": bool(alive),
+        "running": alive,
         "pid": pid if alive else None,
         "host": info.get("host") or DEFAULT_HOST,
         "port": info.get("port") or DEFAULT_PORT,

@@ -21,7 +21,7 @@ def _key(text: str) -> str:
 
 def classify(name: str) -> str:
     """The job of a plugin from its name: eq, comp, limiter, reverb, delay, drive..., or other."""
-    low = f" {name.lower()} "
+    low = f" {name.lower().replace('fabfilter', '')} "  # the maker's name is no filter
     for kind, words in kb()["kinds"]:
         if any(word in low for word in words):
             return kind

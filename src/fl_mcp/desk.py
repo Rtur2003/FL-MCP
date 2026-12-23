@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from fl_mcp import wine
 from fl_mcp.paths import data_dir, notes_dir
 
 
@@ -37,7 +38,7 @@ class Combo:
 
 
 class Backend:
-    """What the operating system has to provide. Windows and macOS implement it."""
+    """What the operating system has to provide. Windows, macOS and Linux (X11) implement it."""
 
     name = "none"
 
@@ -98,6 +99,10 @@ class Backend:
     def send_to_back(self, win: Win) -> None:
         """Place `win` at the bottom of the Z-order without activating it."""
         return None
+
+    def problems(self) -> list[str]:
+        """What is missing on this computer, each with the step that puts it right."""
+        return []
 
 
 # ---- switch
@@ -204,7 +209,7 @@ def parse_combo(text: str, platform: str | None = None) -> Combo:
 
 # ---- the desk
 
-FL_PROCESSES = {"fl64.exe", "fl.exe", "fl studio.exe", "fl studio"}
+FL_PROCESSES = {"fl64.exe", "fl.exe", "fl studio.exe", "fl studio", "osxfl"}
 MAX_WIDTH = 1568
 
 
@@ -315,8 +320,10 @@ class Desk:
     def status(self) -> dict[str, Any]:
         main = self.find_fl()
         front = self.backend.foreground()
+        problems = self.backend.problems()
         return {
             "backend": self.backend.name,
+            **({"problems": problems} if problems else {}),
             "mode": self.active_mode(),
             "idle_s": self.backend.idle_seconds(),
             "fl": None
@@ -536,7 +543,7 @@ class Desk:
         try:
             self._keys("mod+r" if fmt == "wav" else "mod+shift+r")
             self.sleep(1.5)
-            self._text(str(path))
+            self._text(wine.for_fl(path))
             self.sleep(0.2)
             self._keys("enter")
             self.sleep(1.5)
@@ -573,6 +580,15 @@ class Desk:
         path = path.expanduser().resolve()
         if path.suffix.lower() != ".flp" or not path.is_file():
             raise DeskError(f"not an existing .flp project: {path}")
+        note = "if FL asks to save the current project, answer it in the screenshot"
+        if self.platform == "darwin":
+            from fl_mcp import render
+
+            try:
+                render.open_on_mac(path, behind=self.active_mode() != "foreground")
+            except ValueError as exc:
+                raise DeskError(str(exc)) from None
+            return {"opened": str(path), "note": note}
         prev = self.backend.foreground()
         try:
             self.focus_fl()
@@ -582,14 +598,11 @@ class Desk:
             # Clear any pre-filled filename field before typing full path
             self._keys("mod+a")
             self.sleep(0.1)
-            self._text(str(path))
+            self._text(wine.for_fl(path))
             self.sleep(0.2)
             self._keys("enter")
             self.sleep(2.5)
-            return {
-                "opened": str(path),
-                "note": "if FL asks to save the current project, answer it in the screenshot",
-            }
+            return {"opened": str(path), "note": note}
         finally:
             self._restore_if_polite(prev)
 
@@ -640,6 +653,74 @@ class Desk:
             self._restore_if_polite(prev)
 
 
+# ---- the piano roll's menu, where macOS and Linux find it by its words
+
+
+def find_text(words: list[dict[str, Any]], needle: str) -> tuple[int, int] | None:
+    """Return window-relative center (cx, cy) for the OCR word or line matching `needle`."""
+    q = needle.strip().lower()
+    if not q or not words:
+        return None
+    for w in words:
+        if w.get("text", "").strip().lower() == q:
+            return w["x"] + w["w"] // 2, w["y"] + w["h"] // 2
+    for w in words:
+        if q in w.get("line", "").strip().lower():
+            return w["x"] + w["w"] // 2, w["y"] + w["h"] // 2
+    return None
+
+
+def run_from_menu(
+    backend: Backend,
+    roll: Win,
+    script: str,
+    spots: tuple[tuple[int, int], ...],
+    popups: Callable[[], list[Win]],
+    words: Callable[[Win], list[dict[str, Any]]],
+    sleep: Callable[[float], None] = time.sleep,
+) -> bool:
+    """Start a piano roll script from the roll's own menu: open it at one of `spots`, measured from
+    the window's corner, and follow Tools and Scripting until the script's name shows."""
+    x, y, width, height = roll.rect
+    if width < 200 or height < 120:
+        return False
+    seen: set[int] = set()
+
+    def opened() -> Win | None:
+        for _ in range(8):
+            sleep(0.1)
+            fresh = [w for w in popups() if w.handle not in seen]
+            if fresh:
+                return fresh[0]
+        return None
+
+    backend.focus(roll)
+    sleep(0.1)
+    for dx, dy in spots:
+        seen = {w.handle for w in popups()}
+        before = set(seen)
+        backend.mouse("click", x + dx, y + dy)
+        menu = opened()
+        while menu is not None:
+            text = words(menu)
+            left, top = menu.rect[:2]
+            if hit := find_text(text, script):
+                backend.mouse("click", left + hit[0], top + hit[1])
+                return True
+            hit = find_text(text, "scripting") or find_text(text, "tools")
+            if hit is None:
+                break
+            seen.add(menu.handle)
+            backend.mouse("move", left + hit[0], top + hit[1])
+            menu = opened()
+        for _ in range(3):  # a menu that stays open would take the next keys
+            if all(w.handle in before for w in popups()):
+                break
+            backend.key(Combo((), "escape"))
+            sleep(0.1)
+    return False
+
+
 # ---- shared instance
 
 _desk: Desk | None = None
@@ -654,7 +735,11 @@ def make_backend() -> Backend:
         from fl_mcp.desk_mac import MacBackend
 
         return MacBackend()
-    raise DeskError("desktop control supports Windows and macOS, where FL Studio runs")
+    if wine.active():
+        from fl_mcp.desk_linux import X11Backend
+
+        return X11Backend()
+    raise DeskError("desktop control supports Windows, macOS and Linux, where FL Studio runs")
 
 
 def get() -> Desk:

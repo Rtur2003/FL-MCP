@@ -3,18 +3,23 @@
 The audio comes from the operating system's loopback of an output device (WASAPI on Windows, a
 monitor source on Linux) through the optional `soundcard` package. It is the whole device mix:
 anything else that plays in those seconds is in it, and its level follows the volume the system
-gives FL Studio. macOS has no loopback without a virtual device, and an ASIO driver that owns its
-device cannot be heard this way.
+gives FL Studio. While it records, FL's own linear peak on the master is read as well; where
+one of those readings and the capture show the same moment, the capture is brought to FL's
+level, and what comes back is what leaves FL's master, whatever the system's volume. macOS has
+no loopback without a virtual device, and an ASIO driver that owns its device cannot be heard
+this way.
 """
 
 from __future__ import annotations
 
+import contextlib
 import math
 import os
 import sys
+import threading
 import time
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +30,17 @@ from fl_mcp.produce import rows, send
 RATE = 48000
 SILENT_DB = -70.0
 DEVICE_ENV = "FL_MCP_LISTEN_DEVICE"
+
+MAX_RAISE_DB = 60.0  # a capture further under FL's own peak than this is noise, not FL
+# FL shows one peak of its master for 80 to 90 ms, and the device plays that sound 50 to 165 ms
+# after FL first shows it (FL Studio 25.2.5, docs/FL_STUDIO_NOTES.md). A reading is compared
+# with the capture from BEFORE_S ahead of it to AFTER_S past it, which holds that sound with
+# room for a slower device.
+BEFORE_S, AFTER_S = 0.25, 0.45
+SHOWN_S = 0.1  # the longest FL shows one peak
+GAP_S = 0.05  # readings further apart than this may have missed a peak
+FAINT = 0.003  # a master peak under -50 dBFS says nothing about the level
+MOMENTS = 6  # how many moments of one capture are compared; they have to agree
 
 Call = Callable[[dict[str, Any]], Any]
 
@@ -37,15 +53,17 @@ def missing() -> str | None:
     """Why listening cannot work here, or None when it can."""
     import importlib.util
 
+    from fl_mcp import clients
+
     if not audio.available():
         return (
             "listening needs numpy, scipy and soundfile: install fl-mcp with the listen extra "
-            "(uv tool install 'fl-mcp[listen]')"
+            f"({clients.install_command('audio,listen')})"
         )
     if importlib.util.find_spec("soundcard") is None:
         return (
             "listening needs the soundcard package: install fl-mcp with the listen extra "
-            "(uv tool install 'fl-mcp[listen]')"
+            f"({clients.install_command('audio,listen')})"
         )
     if sys.platform == "darwin" and not os.environ.get(DEVICE_ENV):
         return (
@@ -55,12 +73,15 @@ def missing() -> str | None:
     return None
 
 
-def capture(seconds: float, device: str | None = None) -> tuple[Any, int, str]:
-    """Record the output device (or the named one) for `seconds`: samples, rate, device name."""
+@contextlib.contextmanager
+def output(device: str | None = None) -> Iterator[tuple[Any, str]]:
+    """A recorder that runs on the output device (or the named one), and the device's name."""
     try:
         import soundcard  # its first import initialises COM for the thread it happens in
     except (ImportError, RuntimeError, OSError) as exc:
         raise ListenError(f"audio capture could not start: {exc}") from None
+    # a gap before the first block is expected, and a busy computer makes more
+    warnings.filterwarnings("ignore", message="data discontinuity")
     held = False
     if sys.platform == "win32":  # COM is per thread, and each tool call runs in another one
         import ctypes
@@ -79,17 +100,118 @@ def capture(seconds: float, device: str | None = None) -> tuple[Any, int, str]:
             raise ListenError(
                 f"no output device to listen to ({exc or 'none found'}); name one in {DEVICE_ENV}"
             ) from None
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")  # a gap before the first block is expected
-            try:
-                with mic.recorder(samplerate=RATE, channels=2) as rec:
-                    data = rec.record(numframes=int(seconds * RATE))
-            except RuntimeError as exc:
-                raise ListenError(f"could not record '{mic.name}': {exc}") from None
-        return data, RATE, str(mic.name)
+        try:
+            with mic.recorder(samplerate=RATE, channels=2) as rec:
+                yield rec, str(mic.name)
+        except RuntimeError as exc:
+            raise ListenError(f"could not record '{mic.name}': {exc}") from None
     finally:
         if held:
             ctypes.windll.ole32.CoUninitialize()
+
+
+def default_output() -> str | None:
+    """The device `output` opens when none is named, for a thread that has it open; None when
+    the environment names one or the system has none."""
+    import soundcard
+
+    try:
+        return None if os.environ.get(DEVICE_ENV) else str(soundcard.default_speaker().id)
+    except (IndexError, RuntimeError):
+        return None
+
+
+def capture(seconds: float, device: str | None = None) -> tuple[Any, int, str]:
+    """Record the output device (or the named one) for `seconds`: samples, rate, device name."""
+    with output(device) as (rec, name):
+        return rec.record(numframes=int(seconds * RATE)), RATE, name
+
+
+Reading = tuple[float, float, float]  # asked at, answered at (time.monotonic()), linear peak
+
+
+@contextlib.contextmanager
+def master_peak(call: Call) -> Iterator[list[Reading]]:
+    """While the body records, read the linear peak FL shows on its master, as often as the
+    bridge answers; oldest first.
+
+    The list stays empty when the script does not report that peak. It is read on a second
+    thread because the recording blocks this one; the two never ask FL anything at the same
+    moment, since this thread only waits while the other reads. Measured on FL Studio 25.2.5:
+    the reading is the sample peak also for one short hit, where the track meter is up to 5 dB
+    low (docs/FL_STUDIO_NOTES.md)."""
+    reads: list[Reading] = []
+    stop = threading.Event()
+
+    def watch() -> None:
+        while True:
+            asked = time.monotonic()
+            try:
+                m = call({"o": "peaks", "t": [0]}).get("m")
+            except Exception:
+                return  # the capture is the result; these readings are an extra
+            if not isinstance(m, (int, float)):
+                return
+            reads.append((asked, time.monotonic(), float(m)))
+            if stop.is_set():
+                return
+
+    thread = threading.Thread(target=watch, daemon=True)
+    thread.start()
+    try:
+        yield reads
+    finally:
+        stop.set()
+        thread.join()
+
+
+def at_fl_level(x: Any, fs: int, reads: list[Reading], end: float) -> tuple[Any, float | None]:
+    """The capture, which ended at `end`, scaled to the level FL had on its master, and the dB
+    it was raised by; unchanged, with None, when no moment of the two can be matched.
+
+    The loudest reading and the capture's peak are not compared as they are: a hit just before
+    the recorder started is in the readings and not in the capture. A reading is used when the
+    capture holds all of the time around it, and when nothing louder was read in the time whose
+    sound that part of the capture holds: then the loudest sample there is the one FL read.
+    The loudest such moments of a capture have to give the same answer, and nothing in it may
+    come back louder than the loudest reading."""
+    np, _, _ = audio._libs()
+    if len(reads) < 2 or not len(x):
+        return x, None
+    asked, answered, m = (np.array(col) for col in zip(*reads, strict=True))
+    start = end - len(x) / fs
+    found: list[float] = []
+    moments: list[float] = []
+    for i in np.argsort(-m, kind="stable"):
+        if m[i] < FAINT or len(found) == MOMENTS:
+            break
+        first, last = asked[i] - BEFORE_S, answered[i] + AFTER_S
+        if first < start or last > end:
+            continue  # the capture does not hold all that surrounds it
+        if any(abs(asked[i] - at) < BEFORE_S + AFTER_S for at in moments):
+            continue  # that moment has been compared
+        # readings that could show a sound from that part of the capture
+        lo, hi = first - AFTER_S, last + SHOWN_S
+        if asked[0] > lo or answered[-1] < min(hi, end):
+            continue  # FL was not read all around it
+        a, b = np.searchsorted(answered, lo), np.searchsorted(asked, hi, side="right")
+        if m[a:b].max() > m[i] or (asked[a + 1 : b] - answered[a : b - 1]).max(initial=0) > GAP_S:
+            continue
+        heard = float(np.abs(x[int((first - start) * fs) : int((last - start) * fs)]).max())
+        if heard <= 0:
+            break
+        found.append(20 * math.log10(float(m[i]) / heard))
+        moments.append(float(asked[i]))
+    # moments that disagree, or FL quieter than the device: something else played there as well
+    if not found or max(found) - min(found) > 0.3 or not -0.5 <= found[0] <= MAX_RAISE_DB:
+        return x, None
+    gain = 10 ** (found[0] / 20)
+    # the same when a sound elsewhere in the capture would come back louder than FL ever was;
+    # the first moments may hold a sound from before FL was read
+    known = x[max(0, int((asked[0] + AFTER_S - start) * fs)) :]
+    if len(known) and float(np.abs(known).max()) * gain > float(m.max()) * 10 ** (0.3 / 20):
+        return x, None
+    return x * gain, round(found[0], 1)
 
 
 def measure(x: Any, fs: int) -> dict[str, Any]:
@@ -138,22 +260,49 @@ def hear(
     if not was_playing:
         call({"o": "tr", "a": "play"})
     try:
-        if not was_playing:
-            sleep(0.2)  # the first audio buffer takes a moment to reach the device
-        x, fs, device = record(seconds)
+        with master_peak(call) as reads:
+            if not was_playing:
+                sleep(0.2)  # the first audio buffer takes a moment to reach the device
+            x, fs, device = record(seconds)
+            end = time.monotonic()
     finally:
         if not was_playing:
             call({"o": "tr", "a": "stop"})
+    x, raised = at_fl_level(x, fs, reads, end)
+    top = max((r[2] for r in reads), default=None)
     out: dict[str, Any] = {
         "heard_s": round(len(x) / fs, 1),
         "device": device,
         **measure(x, fs),
     }
-    if not out.get("silent"):
-        out["file"] = str(_keep(x, fs))
+    if out.get("silent"):
+        if top:
+            out["why"] = (
+                f"FL Studio's master peaked at {20 * math.log10(top):.1f} dBFS, but nothing "
+                f"reached the output device '{device}': FL Studio may be using an ASIO driver "
+                "that Windows cannot hear or another output device, or the system's volume for "
+                "FL Studio is at zero"
+            )
+        elif top is not None:
+            out["why"] = (
+                "FL Studio's master was silent too: nothing plays at this position, or the "
+                "master is muted"
+            )
+        return out
+    out["file"] = str(_keep(x, fs))
+    if raised is None:
         out["note"] = (
-            "the whole device mix at the volume the system gives FL Studio: trust the "
-            "balance, width and dynamics; for release loudness and true peak, render"
+            "the whole device mix at the volume the system gives FL Studio (no moment of it "
+            "could be matched to FL's own master peak; a longer capture usually can): trust "
+            "the balance, width and dynamics; for release loudness and true peak, render"
+        )
+    else:
+        out["raised_db"] = raised
+        out["note"] = (
+            "levels are what leaves FL Studio's master: the capture was raised by raised_db, "
+            "the difference between a peak FL read there and the same moment in the capture, "
+            "so they do not follow the system's volume. Anything else that played on the "
+            "device is in it; for a release number, render"
         )
     return out
 
@@ -380,6 +529,7 @@ def apart(
     start = int(call({"o": "call", "c": [["transport.getSongPos", 2]]})[0])
     heard: dict[int, dict[str, Any]] = {}
     levels: dict[int, dict[str, float]] = {}
+    loose: set[int] = set()  # heard, but not brought to the level FL's master had
     device = ""
 
     def hear_each(which: list[int], into: dict[int, dict[str, float]]) -> None:
@@ -391,15 +541,21 @@ def apart(
             if not status["play"]:
                 call({"o": "tr", "a": "play"})
             try:
-                sleep(0.2)  # the mutes and the first audio buffer take a moment
-                x, fs, device = record(span)
+                with master_peak(call) as reads:
+                    sleep(0.2)  # the mutes and the first audio buffer take a moment
+                    x, fs, device = record(span)
+                    end = time.monotonic()
             finally:
                 if not status["play"]:
                     call({"o": "tr", "a": "stop"})
+            x, raised = at_fl_level(x, fs, reads, end)
             heard[track] = measure(x, fs)
             into.pop(track, None)
+            loose.discard(track)
             if not heard[track].get("silent"):
                 into[track] = _band_levels(x, fs)
+                if raised is None:
+                    loose.add(track)
 
     cuts: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
@@ -501,9 +657,27 @@ def apart(
     out["note"] = (
         "each track alone with what plays into it and what it plays into (a bus and a track "
         "that feeds it are not compared with each other); band columns are "
-        "shares of that track's energy in dB. Levels follow the system's volume for FL Studio, "
-        "so compare tracks with each other, not with a target. "
+        "shares of that track's energy in dB. "
     )
+    if not loose:
+        out["note"] += (
+            "lufs and peak_db are what leaves FL Studio's master with that track alone: each "
+            "capture was raised to the level FL read there, so they do not follow the system's "
+            "volume and a short hit reads at its real peak. "
+        )
+    else:
+        if len(loose) < len(table):
+            out["device_level"] = sorted(loose)
+        out["note"] += (
+            (
+                "No moment of a capture could be matched to FL Studio's own master peak, so levels"
+                if len(loose) == len(table)
+                else "The tracks in device_level could not be matched to FL Studio's own "
+                "master peak: their levels"
+            )
+            + " follow the system's volume for FL Studio: compare those tracks with each "
+            "other, not with a target (more seconds usually match). "
+        )
     if unheard:
         out["note"] += (
             "The cuts were made on the mixer's own EQ but could not be heard again (see "

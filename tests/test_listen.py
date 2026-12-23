@@ -1,6 +1,9 @@
 """Listening to the output device while FL plays, with the recording itself faked."""
 
+import contextlib
 import json
+import math
+import time
 
 import pytest
 from mcp import Client
@@ -38,6 +41,41 @@ def ears(fl, tmp_path, monkeypatch):
     return fl
 
 
+@pytest.fixture
+def watched(fl, monkeypatch):
+    """FL's master read every 10 ms for the eight seconds before a capture ended, at the level
+    the fake has then. The real reader cannot do that for a recording that returns at once."""
+
+    @contextlib.contextmanager
+    def steady(call):
+        reads = []
+        try:
+            yield reads
+        finally:
+            now, level = time.monotonic(), fl.fake.mixer_getLastPeakVol(0)
+            reads[:] = [(now - i / 100 - 0.002, now - i / 100, level) for i in range(800, -1, -1)]
+
+    monkeypatch.setattr(listen, "master_peak", steady)
+
+
+def timeline(seconds, hits, gain=0.3, lag=0.12, lead=1.0, end=500.0):
+    """A capture that ended at `end` and FL's readings of its master around it. `hits` are
+    (seconds after the capture began, linear peak) in FL; the device plays each `lag` later
+    and `gain` quieter. FL shows the peak of the 85 ms before for 85 ms; it is read every 10."""
+    x = np.zeros((int(seconds * listen.RATE), 2), "float32")
+    for at, peak in hits:
+        i = int((at + lag) * listen.RATE)
+        if 0 <= i < len(x) - 96:
+            x[i : i + 96] = peak * gain
+    start, reads = end - seconds, []
+    for k in range(int((seconds + lead) * 100) + 1):
+        t = start - lead + k / 100
+        shown = start + math.floor((t - start) / 0.085) * 0.085  # when FL last changed the value
+        level = max((p for at, p in hits if shown - 0.085 < start + at <= shown), default=0.0)
+        reads.append((t - 0.002, t, level))
+    return x, reads, end
+
+
 async def call(tool, **args):
     async with Client(server.mcp) as client:
         result = await client.call_tool(tool, args)
@@ -67,8 +105,94 @@ async def test_silence_is_reported_with_the_likely_reasons(ears, monkeypatch):
     quiet = {"record": lambda s: (np.zeros((int(s * listen.RATE), 2), "float32"), 48000, "Out")}
     monkeypatch.setattr(listen.hear, "__kwdefaults__", {**quiet, "sleep": lambda s: None})
     out = await call("fl_mix", action="listen", seconds=1)
-    assert out["silent"] is True and "ASIO" in out["why"]
+    assert out["silent"] is True and "master was silent too" in out["why"]
     assert "file" not in out and "lufs_i" not in out
+    ears.fake.peaks[0] = 0.4  # FL makes sound; the device hears none of it
+    out = await call("fl_mix", action="listen", seconds=1)
+    assert out["silent"] is True and "ASIO" in out["why"] and "at zero" in out["why"]
+    assert "master peaked at -8.0 dBFS, but nothing reached the output device 'Out'" in out["why"]
+
+
+async def test_levels_are_the_ones_fl_has_on_its_master(ears, watched):
+    """The capture follows the system's volume; FL's own peak on the master does not."""
+    as_heard = await call("fl_mix", action="listen", seconds=2)
+    assert "raised_db" not in as_heard and "system gives FL Studio" in as_heard["note"]
+    ears.fake.peaks[0] = 0.65  # the tone was captured 6 dB under what FL put out
+    out = await call("fl_mix", action="listen", seconds=2)
+    assert out["raised_db"] == pytest.approx(6.0, abs=0.1) and "FL Studio's master" in out["note"]
+    assert out["peak_db"] == pytest.approx(-3.74, abs=0.05)
+    assert out["lufs_i"] - as_heard["lufs_i"] == pytest.approx(6.0, abs=0.1)
+    assert out["crest_db"] == as_heard["crest_db"] and out["bands_db"] == as_heard["bands_db"]
+    data, _ = sf.read(out["file"])
+    assert np.abs(data).max() == pytest.approx(0.65, abs=0.005)  # the file is at FL's level too
+
+    ears.fake.peaks[0] = 0.1  # quieter in FL than on the device: something else played there
+    out = await call("fl_mix", action="listen", seconds=2)
+    assert "raised_db" not in out and out["lufs_i"] == as_heard["lufs_i"]
+
+
+def test_the_master_is_read_for_as_long_as_a_capture_runs(fl):
+    fl.fake.peaks[0] = 0.5
+    with listen.master_peak(fl.call) as reads:
+        while len(reads) < 3:
+            time.sleep(0.001)
+        fl.fake.peaks[0] = 0.25
+        seen = len(reads)
+        while len(reads) < seen + 2:  # one reading may have been under way
+            time.sleep(0.001)
+    assert [r[2] for r in reads[:3]] == [0.5] * 3 and reads[-1][2] == 0.25
+    assert all(asked <= answered for asked, answered, _ in reads)
+    assert [r[1] for r in reads] == sorted(r[1] for r in reads)
+
+    def old_script(req):
+        return {"p": [0.3]}  # a script that does not report the master's linear peak
+
+    def gone(req):
+        raise RuntimeError("no answer")
+
+    for other in (old_script, gone):
+        with listen.master_peak(other) as reads:
+            pass
+        assert reads == []
+        x = tone(1.0)
+        assert listen.at_fl_level(x, listen.RATE, reads, time.monotonic()) == (x, None)
+
+
+def test_a_capture_is_matched_to_fl_at_one_moment_not_by_its_loudest():
+    """A hit just before the recorder started is in FL's readings and not in the capture."""
+    x, reads, end = timeline(3.0, [(-0.3, 0.9), (1.2, 0.5), (2.9, 0.9)])
+    assert max(r[2] for r in reads) == 0.9 and np.abs(x).max() == pytest.approx(0.15)
+    out, raised = listen.at_fl_level(x, listen.RATE, reads, end)
+    assert raised == 10.5 and np.abs(out).max() == pytest.approx(0.5, abs=0.001)
+
+    slow = timeline(3.0, [(1.2, 0.5)], lag=0.3)  # a device that plays later still holds it
+    assert listen.at_fl_level(slow[0], listen.RATE, *slow[1:])[1] == 10.5
+    two = timeline(4.0, [(1.2, 0.5), (2.4, 0.25)])
+    assert listen.at_fl_level(two[0], listen.RATE, *two[1:])[1] == 10.5
+
+
+def test_a_capture_that_cannot_be_matched_is_left_as_it_was():
+    def raised(x, reads, end):
+        out, by = listen.at_fl_level(x, listen.RATE, reads, end)
+        assert by is not None or out is x
+        return by
+
+    assert raised(*timeline(3.0, [(1.2, 0.5)])) == 10.5
+    assert raised(*timeline(0.6, [(0.3, 0.5)])) is None  # too short to hold what surrounds it
+    assert raised(*timeline(3.0, [(0.1, 0.5), (2.8, 0.5)])) is None  # hits at its edges only
+    assert raised(*timeline(3.0, [(1.2, 0.002)])) is None  # too faint to say anything
+    assert raised(*timeline(3.0, [(0.4, 0.5)])) == 10.5
+    assert raised(*timeline(3.0, [(0.4, 0.5)], lead=0.1)) is None  # FL was not read before it
+
+    x, reads, end = timeline(3.0, [(1.2, 0.5)])
+    late = [r for r in reads if not end - 3.0 + 1.0 < r[1] < end - 3.0 + 1.08]
+    assert raised(x, late, end) is None  # the bridge stalled: a louder peak may be missing
+
+    x[int(1.0 * listen.RATE)] = 0.9  # louder on the device than FL was: something else played
+    assert raised(x, reads, end) is None
+    x, reads, end = timeline(4.0, [(1.2, 0.5), (2.6, 0.5)])
+    x[int(2.75 * listen.RATE)] = 0.2  # another sound over one of two hits: they disagree
+    assert raised(x, reads, end) is None
 
 
 async def test_listen_works_in_read_only_and_draft_mode(ears, monkeypatch):
@@ -89,7 +213,7 @@ def test_what_is_missing_names_the_extra_or_the_platform(monkeypatch):
     monkeypatch.setattr(
         importlib.util, "find_spec", lambda name, *a: None if name == "soundcard" else real(name)
     )
-    assert "fl-mcp[listen]" in listen.missing()
+    assert "fl-mcp[audio,listen] @ https" in listen.missing()
     monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a: object())
     monkeypatch.setattr(listen.sys, "platform", "darwin")
     monkeypatch.delenv(listen.DEVICE_ENV, raising=False)
@@ -167,6 +291,29 @@ def test_tracks_are_heard_one_at_a_time_and_mutes_are_put_back(band):
     kick, snare, lead = ({c: v for c, v in zip(out["cols"], r, strict=True)} for r in out["rows"])
     assert kick["sub"] > -1 and snare["mid"] > -1 and lead["high_mid"] > -1
     assert out["collisions"] == [] and "silent" not in out
+    assert "device_level" not in out and "follow the system's volume" in out["note"]
+
+
+def test_a_track_alone_is_read_at_the_level_fl_has_on_its_master(band, watched):
+    """Each capture is raised to FL's own level, so a row is dBFS whatever the system's volume."""
+    loud = {1: 0.5, 2: 0.25, 5: 0.0}  # what FL reads on the master while that track is alone
+    as_heard = {r[0]: r for r in band.listen([1, 2, 5], 2.0)["rows"]}  # the fake's master is 0
+    assert {r[3] for r in as_heard.values()} == {-14.0}
+    band.fake.peak_fn = lambda i: max(
+        (v for t, v in loud.items() if not band.fake.tracks[t]["mute"]), default=0.0
+    )
+    out = band.listen([1, 2, 5], 2.0)
+    kick, snare, lead = out["rows"]
+    assert (kick[3], snare[3], lead[3]) == (-6.0, -12.0, -14.0)  # the lead as the device had it
+    assert kick[2] - as_heard[1][2] == pytest.approx(7.96, abs=0.1)  # loudness moves with the peak
+    assert snare[2] - as_heard[2][2] == pytest.approx(1.94, abs=0.1) and lead[2] == as_heard[5][2]
+    assert kick[4:] == as_heard[1][4:]  # the shares of a track's energy do not move
+    assert out["device_level"] == [5] and "tracks in device_level" in out["note"]
+
+    loud[5] = 0.5
+    out = band.listen([1, 2, 5], 2.0)
+    assert "device_level" not in out and "do not follow the system's volume" in out["note"]
+    assert [r[3] for r in out["rows"]] == [-6.0, -12.0, -6.0]
 
 
 def test_two_tracks_in_one_band_are_named_with_the_one_to_cut(band):

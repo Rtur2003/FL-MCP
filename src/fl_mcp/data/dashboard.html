@@ -130,7 +130,7 @@
 
     body {
       display: grid;
-      grid-template-rows: auto auto 1fr 24px;
+      grid-template: auto auto 1fr 24px / minmax(0, 1fr);
       height: 100vh;
       overflow: hidden;
     }
@@ -250,6 +250,7 @@
     /* View Switcher Tabs in Top Bar */
     .tabs {
       display: inline-flex;
+      flex-wrap: wrap;
       gap: 2px;
       background: var(--well);
       border: 1px solid var(--border);
@@ -293,6 +294,7 @@
 
     .transport-group {
       display: inline-flex;
+      flex-wrap: wrap;
       align-items: center;
       gap: 3px;
       background: var(--well);
@@ -541,6 +543,14 @@
       text-align: right;
     }
 
+    .action-toast.long {
+      grid-column: 1 / -1;  /* a row of its own, or the end of an error is cut off */
+      border-top: 1px solid var(--border);
+      white-space: normal;
+      overflow-wrap: anywhere;
+      text-align: left;
+    }
+
     /* 5. Docked Workspace & Panels */
     .workspace {
       padding: 10px 12px;
@@ -596,8 +606,18 @@
       flex-direction: column;
     }
 
-    .card+.card {
+    .card+.card,
+    .card+.grid-2,
+    .grid-2+.card {
       margin-top: 10px;
+    }
+
+    .grid-2>.card+.card {
+      margin-top: 0;
+    }
+
+    #panel-audio .grid-2 {
+      height: auto;
     }
 
     .card h2 {
@@ -886,7 +906,8 @@
 
     .meter .bar {
       flex: 1;
-      background: linear-gradient(180deg, var(--red) 0%, var(--amber) 22%, var(--green) 100%);
+      /* as tall as the meter, so that a colour stands for a level and not for the bar's end */
+      background: linear-gradient(180deg, var(--red) 0%, var(--amber) 22%, var(--green) 100%) bottom / 100% 104px no-repeat;
       border-radius: 1px;
       min-height: 2px;
       transition: height 0.12s ease;
@@ -1067,6 +1088,135 @@
       font-family: var(--mono);
       font-size: 0.66rem;
       color: var(--muted);
+    }
+
+    .bands > .empty {
+      grid-column: 1 / -1;
+      align-self: start;
+    }
+
+    .live-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 240px;
+      gap: 10px;
+    }
+
+    @media (max-width: 960px) {
+      .live-grid {
+        grid-template-columns: minmax(0, 1fr);
+      }
+    }
+
+    .live-plots {
+      position: relative;
+      display: grid;
+      gap: 6px;
+    }
+
+    .live-plots canvas {
+      display: block;
+      width: 100%;
+      background: var(--well);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+    }
+
+    #liveSpectrum {
+      height: 190px;
+    }
+
+    #liveHistory {
+      height: 112px;
+    }
+
+    .live-tip {
+      position: absolute;
+      top: 6px;
+      padding: 2px 7px;
+      background: var(--panel-hi);
+      border: 1px solid var(--border-strong);
+      border-radius: 3px;
+      font-family: var(--mono);
+      font-size: 0.68rem;
+      font-variant-numeric: tabular-nums;
+      pointer-events: none;
+      white-space: nowrap;
+    }
+
+    .live-readouts {
+      margin: 0;
+      padding: 4px 10px;
+      background: var(--well);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+    }
+
+    .live-readouts > div {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 2px 8px;
+      padding: 7px 0;
+      border-bottom: 1px solid #1c1e23;
+    }
+
+    .live-readouts > div:last-child {
+      border-bottom: 0;
+    }
+
+    .live-readouts dt {
+      color: var(--muted);
+      font-size: 0.75rem;
+    }
+
+    .live-readouts dd {
+      margin: 0;
+      font-family: var(--mono);
+      font-size: 0.95rem;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .live-readouts dd small {
+      color: var(--dim);
+      font-size: 0.66rem;
+      font-weight: 400;
+    }
+
+    .live-readouts dd.over {
+      color: #ff9ea1;
+    }
+
+    .live-key {
+      display: inline-block;
+      width: 12px;
+      height: 2px;
+      margin-inline-end: 6px;
+      vertical-align: middle;
+      background: var(--steel);
+    }
+
+    .live-key.short {
+      background: var(--accent);
+    }
+
+    .corr-track {
+      position: relative;
+      flex-basis: 100%;
+      height: 6px;
+      margin-top: 3px;
+      background: linear-gradient(90deg, transparent calc(50% - 0.5px), var(--border-strong) 0 calc(50% + 0.5px), transparent 0), var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 2px;
+    }
+
+    .corr-track i {
+      position: absolute;
+      inset-block: 0;
+      width: 3px;
+      margin-inline-start: -1.5px;
+      background: var(--text);
     }
 
     .card h2.sub-head {
@@ -1291,6 +1441,10 @@
       font-size: 0.74rem;
     }
 
+    .card-actions [hidden] {
+      display: none;
+    }
+
     .card-actions {
       display: flex;
       flex-wrap: wrap;
@@ -1403,6 +1557,54 @@
     .row-list button {
       flex: none;
       align-self: center;
+    }
+
+    .row-list + .row-list:not([hidden]) {
+      margin-top: 8px;
+    }
+
+    .row-list label {
+      display: flex;
+      flex: 1;
+      align-self: center;
+      align-items: baseline;
+      gap: 8px;
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
+    .row-list input[type="checkbox"] {
+      flex: none;
+      align-self: center;
+      margin: 0;
+      accent-color: var(--accent);
+    }
+
+    .row-list .done {
+      color: var(--muted);
+      text-decoration: line-through;
+    }
+
+    .note-rest {
+      margin: 8px 0 0;
+      max-block-size: 160px;
+      overflow-y: auto;
+      color: var(--muted);
+      font-size: 12px;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+
+    .note-form {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 8px;
+    }
+
+    .note-form input {
+      flex: 1 1 180px;
+      min-width: 0;
     }
 
     .pb-list {
@@ -1650,6 +1852,20 @@
         </div>
         <div class="stack">
           <div class="card">
+            <h2>Notebook <span class="meta-note" id="noteMeta"></span></h2>
+            <p class="hint" id="noteHint"></p>
+            <ul class="row-list" id="planList" aria-label="Plan" hidden></ul>
+            <ul class="row-list" id="noteList" aria-label="Notes" hidden></ul>
+            <p class="note-rest" id="noteRest" hidden></p>
+            <form id="noteForm" class="note-form">
+              <label for="noteText" class="visually-hidden">A step or a note</label>
+              <input id="noteText" type="text" maxlength="280" autocomplete="off" required
+                placeholder="A step or a note">
+              <button type="submit" value="[ ] ">Add step</button>
+              <button type="submit" value="">Add note</button>
+            </form>
+          </div>
+          <div class="card">
             <h2>
               <span>Staged Edits</span>
               <button type="button" class="compact" id="draftToggleBtn" aria-pressed="false">Draft mode: Off</button>
@@ -1711,7 +1927,9 @@
     <section class="panel-section" id="panel-mixer" role="tabpanel" aria-labelledby="tab-mixer" hidden>
       <div class="grid-2">
         <div class="card">
-          <h2>Mixer Inserts <span class="meta-note" id="mixMeta"></span></h2>
+          <h2><span>Mixer Inserts <span class="meta-note" id="mixMeta"></span></span>
+            <button type="button" class="compact" id="metersBtn" aria-pressed="false">Live meters</button></h2>
+          <p class="hint" id="metersNote" hidden></p>
           <form id="sidechainForm" class="inline-form" aria-label="Sidechain">
             <div class="field-inline">
               <label for="scSource">Trigger track</label>
@@ -1807,6 +2025,28 @@
     </section>
 
     <section class="panel-section" id="panel-audio" role="tabpanel" aria-labelledby="tab-audio" hidden>
+      <div class="card">
+        <h2>Live <span class="meta-note" id="liveMeta"></span></h2>
+        <div class="live-grid">
+          <div class="live-plots">
+            <canvas id="liveSpectrum" role="img" aria-label="Third-octave spectrum. Not running."></canvas>
+            <canvas id="liveHistory" role="img" aria-label="Loudness of the last minute. Not running."></canvas>
+            <span class="live-tip" id="liveTip" hidden></span>
+          </div>
+          <dl class="live-readouts">
+            <div><dt><span class="live-key"></span>Momentary</dt><dd id="liveM">--</dd></div>
+            <div><dt><span class="live-key short"></span>Short-term</dt><dd id="liveS">--</dd></div>
+            <div><dt>Integrated</dt><dd id="liveI">--</dd></div>
+            <div><dt>Highest true peak</dt><dd id="liveTp">--</dd></div>
+            <div><dt>Stereo correlation</dt><dd id="liveCorr">--</dd><span class="corr-track" aria-hidden="true"><i id="liveCorrMark" hidden></i></span></div>
+          </dl>
+        </div>
+        <div class="card-actions">
+          <button type="button" class="primary" id="liveBtn" aria-describedby="liveNote">Start</button>
+          <button type="button" id="liveFreshBtn" aria-describedby="liveNote" hidden>Measure from here</button>
+          <span class="meta-note" id="liveNote">Measures whatever the output device plays, at the volume the system gives it, while this tab is open. Nothing is recorded.</span>
+        </div>
+      </div>
       <div class="grid-2">
         <div class="card">
           <h2>7-Band Spectrum (%) <span class="meta-note" id="audioMeta"></span></h2>
@@ -1864,6 +2104,7 @@
             <button type="button" class="compact" data-desk-mode="stealth">Desk: Stealth</button>
             <button type="button" class="compact" data-desk-mode="polite">Desk: Polite</button>
           </div>
+          <p class="meta-note">Auto-Setup copies the FL scripts, installs loopMIDI with winget if it is missing, pairs the port in FL's MIDI settings, starts the background service and registers the AI clients it finds.</p>
         </div>
       </div>
       <div class="grid-equal" style="margin-top: 10px;">
@@ -1965,6 +2206,8 @@
       }
       if (focus) btn.focus();
       if (btn.id === "tab-roll" && latest) drawRoll(latest.studio || {});
+      syncLive();
+      syncMeters();
     }
 
     for (const t of tabs) {
@@ -2072,7 +2315,7 @@
       renderSetup(doc, data.paths || doc.paths || {}, svc, data.clients || [], data.templates || []);
     }
 
-    const sessionSig = { journal: "", draft: "", hand: "", pb: "" };
+    const sessionSig = { journal: "", draft: "", hand: "", pb: "", note: "" };
     const guideCache = new Map();
     const AREA_LABEL = {
       names: "names", colors: "colours", patterns: "patterns", playlist: "playlist",
@@ -2133,13 +2376,13 @@
       }
 
       const queue = ses.pending || [];
-      const dSig = JSON.stringify([ses.draft, queue]);
+      const dSig = JSON.stringify([ses.draft, queue, ses.damaged]);
       if (dSig !== sessionSig.draft) {
         sessionSig.draft = dSig;
         const on = Boolean(ses.draft);
         $("draftToggleBtn").textContent = `Draft mode: ${on ? "On" : "Off"}`;
         $("draftToggleBtn").setAttribute("aria-pressed", on ? "true" : "false");
-        $("draftHint").textContent = on
+        $("draftHint").textContent = ses.damaged ? `Nothing gets through: ${ses.damaged}.` : on
           ? "Draft mode is on. Edits from AI clients wait here until you apply them; reading and playback still work."
           : "Draft mode is off: edits reach FL Studio at once. Turn it on to hold them here until you apply them.";
         $("draftList").hidden = !queue.length;
@@ -2149,7 +2392,37 @@
         </li>`).join("");
         $("draftApplyBtn").textContent = queue.length ? `Apply ${queue.length} staged edit${queue.length === 1 ? "" : "s"}` : "Apply staged edits";
         $("draftApplyBtn").disabled = !queue.length;
-        $("draftDiscardBtn").disabled = !queue.length;
+        $("draftDiscardBtn").disabled = !queue.length && !ses.damaged;
+      }
+
+      const book = ses.notebook || {};
+      const nSig = JSON.stringify(book);
+      if (nSig !== sessionSig.note) {
+        sessionSig.note = nSig;
+        const plan = book.plan || [];
+        const notes = [...(book.notes || []).slice().reverse().map((t) => [t, ""]), ...((book.all || {}).notes || []).map((t) => [t, "every project"])];
+        const done = plan.filter((s) => s.startsWith("[x]")).length;
+        $("noteMeta").textContent = [book.project, plan.length ? `${done} of ${plan.length} done` : ""].filter(Boolean).join(", ");
+        $("noteHint").textContent = book.problem ? book.problem : !book.project
+          ? "Save the project in FL Studio first: its notebook is kept under its name."
+          : book.from_version ? `From ${book.from_version}. The first change here copies it to this version.`
+            : plan.length || notes.length || book.text ? "Every AI client reads this before it goes on."
+              : "Nothing here yet. AI clients keep their plan and notes with the project, and so can you: the next session reads them first.";
+        const remove = (text, mark = "") => `<button type="button" class="compact" data-arm data-note="${esc(`[-] ${mark}${text}`)}" aria-label="Remove ${esc(text)}">Remove</button>`;
+        $("planList").hidden = !plan.length;
+        $("planList").innerHTML = plan.map((s) => {
+          const [on, text] = [s.startsWith("[x]"), s.slice(4)];
+          return `<li><label><input type="checkbox" data-step="${esc(text)}"${on ? " checked" : ""}><span${on ? ' class="done"' : ""}>${esc(text)}</span></label>${remove(text, "[ ] ")}</li>`;
+        }).join("");
+        $("noteList").hidden = !notes.length;
+        $("noteList").innerHTML = notes.map(([text, scope]) => {
+          const [, day, body] = /^(\d{4}-\d\d-\d\d)?\s*([^]*)$/.exec(text);
+          return `<li><span class="n">${esc(day || scope)}</span><span class="call">${esc(body)}</span>${remove(text, scope && "[all] ")}</li>`;
+        }).join("");
+        const rest = [book.older_notes ? `${book.older_notes} older notes are in the file.` : "", book.text || ""].filter(Boolean).join("\n");
+        $("noteRest").textContent = rest;
+        $("noteRest").hidden = !rest;
+        for (const el of $("noteForm").elements) el.disabled = !book.project;
       }
 
       const edits = (studio.hand_edits || []).slice().reverse();
@@ -2256,8 +2529,13 @@
     const CH_PALETTE = ["#ff7a2f", "#65c466", "#e5a024", "#9da5b4", "#d97757", "#84b59f"];
 
     function dbToMeterPct(db) {
-      if (db == null || Number.isNaN(db) || db <= -60) return 3;
-      return clamp(((Number(db) + 60) / 60) * 100, 3, 100);
+      // the scale beside a strip has its marks at even steps: 0, -6, -12, -24, -48
+      const marks = [[-48, 0], [-24, 25], [-12, 50], [-6, 75], [0, 100]];
+      const at = marks.findIndex(([mark]) => db < mark);
+      if (db == null || Number.isNaN(db) || at === 0) return 0;
+      if (at < 0) return 100;
+      const [[low, from], [high, to]] = [marks[at - 1], marks[at]];
+      return from + ((db - low) / (high - low)) * (to - from);
     }
 
     function insertTracks(studio) {
@@ -2490,21 +2768,16 @@
       $("mixerGrid").innerHTML = mix.length ? mix.slice(0, 24).map((r) => {
         const [i, name, vol, , mute, solo, fxCount] = r;
         const pk = pks.get(i);
-        let lPct = clamp(((vol ?? 0.8) * 0.7) * 100, 3, 100);
-        let rPct = lPct;
+        let lPct = 0;  // nothing measured is nothing shown
+        let rPct = 0;
         let pkLabel = "";
         let isClip = clips.has(i);
         if (pk) {
-          if (typeof pk[1] === "string") {
-            const db = Number(pk[2]);
-            lPct = dbToMeterPct(db);
-            rPct = lPct;
-            pkLabel = Number.isFinite(db) && db > -90 ? `${db.toFixed(1)}dB` : "-inf";
-            if (db >= 0) isClip = true;
-          } else {
-            lPct = clamp((Number(pk[1]) || 0) * 100, 3, 100);
-            rPct = clamp((Number(pk[2]) || 0) * 100, 3, 100);
-          }
+          const db = Number(pk[2]);
+          lPct = dbToMeterPct(db);
+          rPct = lPct;
+          pkLabel = Number.isFinite(db) && db > -90 ? `${db.toFixed(1)}dB` : "-inf";
+          if (db >= 0) isClip = true;
         }
         const barCls = isClip ? "bar clip" : "bar";
         const muteBtn = `<button type="button" class="flag-btn m" data-set-kind="mixer" data-set-index="${i}" data-set-prop="mute" data-set-val="${mute ? 0 : 1}" aria-pressed="${mute ? "true" : "false"}">M<span class="visually-hidden">ute mixer track ${i} ${esc(name)}</span></button>`;
@@ -2518,18 +2791,19 @@
         const fxRack = fxList.length
           ? `<div class="fx-rack">${fxList.slice(0, 2).map((fn) => `<div class="fx-slot" title="${esc(fn)}">${esc(fn.replace(/^Fruity\s+/i, ""))}</div>`).join("")}${fxList.length > 2 ? `<div class="fx-slot more">+${fxList.length - 2} FX</div>` : ""}</div>`
           : "";
-        return `<div class="strip">
+        return `<div class="strip" data-track="${i}">
       <div class="idx">${i === 0 ? "MASTER" : "INS " + i}</div>
       <div class="name" title="${esc(name)}">${esc(carries.get(i) ?? name)}</div>
       <div class="meter-well" title="${esc(pkLabel || "Level")}">
         <div class="db-scale" aria-hidden="true"><span>0</span><span>-6</span><span>-12</span><span>-24</span><span>-48</span></div>
         <div class="meter"><div class="${barCls}" style="height:${lPct}%"></div><div class="${barCls}" style="height:${rPct}%"></div></div>
       </div>
-      <div class="mono" style="font-size:0.65rem;color:var(--muted)">${pkLabel || `${Math.round((vol || 0) * 100)}%`}</div>
+      <div class="mono peak" style="font-size:0.65rem;color:var(--muted)">${pkLabel || `${Math.round((vol || 0) * 100)}%`}</div>
       <div class="flags">${muteBtn}${soloBtn}${fxTag}</div>
       ${fxRack}
     </div>`;
       }).join("") : '<div class="empty">Poll FL Studio to populate mixer inserts.</div>';
+      drawMeters();
 
       const chs = studio.channels?.rows || [];
       const stepMap = new Map((studio.steps?.rows || []).map((s) => [s[0], s[1]]));
@@ -2734,6 +3008,252 @@
       renderGates(au.gates);
     }
 
+    // live view: one stream from the server while it runs and this tab is on the screen
+    const LIVE_HZ = ["20", "25", "31.5", "40", "50", "63", "80", "100", "125", "160", "200", "250", "315", "400", "500", "630", "800",
+      "1k", "1.25k", "1.6k", "2k", "2.5k", "3.15k", "4k", "5k", "6.3k", "8k", "10k", "12.5k", "16k", "20k"];
+    const LIVE_FLOOR = -78;
+    const LIVE_NOTE = $("liveNote").textContent;
+    const live = { on: false, source: null, now: null, hold: [], past: [], hover: -1 };
+
+    function syncLive(fresh = false) {
+      const wanted = live.on && document.visibilityState === "visible" && !$("panel-audio").hidden;
+      if (live.source && (fresh || !wanted)) {
+        live.source.close();
+        live.source = null;
+      }
+      if (wanted && !live.source) {
+        live.source = new EventSource(`/api/live${fresh ? "?fresh" : ""}`);
+        live.source.onmessage = (e) => showLive(JSON.parse(e.data));
+        live.source.onerror = () => {  // reconnecting by itself it would ask for a fresh start again
+          live.source.close();
+          live.source = null;
+          $("liveMeta").textContent = "No answer from the Studio's server. Trying again.";
+          setTimeout(syncLive, 2000);
+        };
+      }
+      if (!$("panel-audio").hidden) drawLive();
+    }
+
+    // FL's own track meters, read while they are on and the mixer is on the screen
+    const METERS_NOTE = "Levels as FL shows them; the number is the highest since the start. Short hits read a few dB low, except on the master.";
+    const meters = { on: false, source: null, rows: [], top: new Map(), title: "" };
+
+    function syncMeters() {
+      const wanted = meters.on && document.visibilityState === "visible" && !$("panel-mixer").hidden;
+      if (meters.source && !wanted) {
+        meters.source.close();
+        meters.source = null;
+      }
+      if (!wanted || meters.source) return;
+      meters.source = new EventSource("/api/meters");
+      meters.source.onmessage = (e) => {
+        const r = JSON.parse(e.data);
+        if (r.error) {
+          setMeters(false, `The meters stopped: ${r.error}`);
+          announce(`The meters stopped: ${r.error}`);
+          return;
+        }
+        $("metersNote").textContent = METERS_NOTE;
+        meters.rows = r.rows;
+        for (const [track, ...sides] of r.rows) {
+          const now = Math.max(...sides.map((db) => db ?? -Infinity));
+          if (now > (meters.top.get(track) ?? -Infinity)) meters.top.set(track, now);
+        }
+        drawMeters();
+      };
+      meters.source.onerror = () => {
+        meters.source.close();
+        meters.source = null;
+        meters.rows = meters.rows.map(([track]) => [track, null, null]);
+        drawMeters();
+        $("metersNote").textContent = "No answer from the Studio's server. Trying again.";
+        setTimeout(syncMeters, 2000);
+      };
+    }
+
+    function setMeters(on, note = on ? METERS_NOTE : "") {
+      meters.on = on;
+      meters.rows = [];
+      meters.top.clear();
+      $("metersBtn").setAttribute("aria-pressed", String(on));
+      $("metersBtn").textContent = on ? "Stop meters" : "Live meters";
+      $("metersNote").textContent = note;
+      $("metersNote").hidden = !note;
+      syncMeters();
+      if (!on && latest) renderMixer(latest.studio);
+    }
+
+    function drawMeters() {
+      if (!meters.on) return;
+      const title = latest?.studio?.status?.title || "";
+      if (title !== meters.title) meters.top.clear();  // another song's peaks
+      meters.title = title;
+      for (const [track, ...sides] of meters.rows) {
+        const strip = document.querySelector(`#mixerGrid [data-track="${track}"]`);
+        if (!strip) continue;
+        const top = meters.top.get(track);
+        strip.querySelectorAll(".bar").forEach((bar, side) => {
+          bar.style.height = `${sides[side] == null ? 0 : dbToMeterPct(sides[side])}%`;
+          bar.classList.toggle("clip", top >= 0);
+        });
+        strip.querySelector(".peak").textContent = top == null ? "--" : `${top.toFixed(1)}dB`;
+      }
+    }
+
+    function setLive(on, note = LIVE_NOTE) {
+      live.on = on;
+      $("liveBtn").textContent = on ? "Stop" : "Start";
+      $("liveFreshBtn").hidden = !on;
+      $("liveNote").textContent = note;
+      $("liveMeta").textContent = on ? "Opening the output device" : live.now ? "Stopped" : "";
+      if (on) startLive();
+      else syncLive();
+    }
+
+    function startLive() {
+      live.now = null;
+      live.past = [];
+      live.hold = [];
+      syncLive(true);
+    }
+
+    function showLive(r) {
+      if (r.error) {
+        setLive(false, `Could not listen: ${r.error}`);
+        announce(`Could not listen: ${r.error}`);
+        return;
+      }
+      const before = live.now;
+      if (before && r.t <= before.t) live.past = [];  // the meter started again
+      live.now = r;
+      live.past.push([r.t, r.m, r.s]);
+      while (live.past[0][0] < r.t - 60) live.past.shift();
+      live.hold = r.bands.map((db, i) => {
+        const h = live.hold[i];
+        if (!h || db >= h.db) return { db, at: r.t };
+        const age = r.t - h.at;
+        return age < 0 ? { db, at: r.t } : age > 1.5 ? { db: Math.max(db, h.db - 1.2), at: h.at } : h;
+      });
+      const level = (v, unit, quiet = -70) => v == null ? "--" : v <= quiet ? "Silent" : `${v.toFixed(1)} <small>${unit}</small>`;
+      $("liveMeta").textContent = `${r.device}, ${Math.floor(r.t / 60)}:${String(Math.floor(r.t % 60)).padStart(2, "0")}`;
+      $("liveM").innerHTML = level(r.m, "LUFS");
+      $("liveS").innerHTML = level(r.s, "LUFS");
+      $("liveI").innerHTML = level(r.i, "LUFS");
+      $("liveTp").innerHTML = level(r.tp, "dBTP", -119);
+      $("liveTp").classList.toggle("over", r.tp > -1);
+      $("liveCorr").textContent = r.corr == null ? "--" : r.corr.toFixed(2);
+      $("liveCorr").classList.toggle("over", r.corr != null && r.corr < 0);
+      $("liveCorrMark").hidden = r.corr == null;
+      $("liveCorrMark").style.left = `${50 + 50 * (r.corr ?? 0)}%`;
+      if (!before || Math.floor(r.t) !== Math.floor(before.t)) {
+        const top = r.bands.indexOf(Math.max(...r.bands));
+        $("liveSpectrum").setAttribute("aria-label", r.bands[top] > LIVE_FLOOR
+          ? `Third-octave spectrum. Loudest at ${LIVE_HZ[top]} Hz with ${r.bands[top].toFixed(0)} dB.` : "Third-octave spectrum. Silent.");
+        $("liveHistory").setAttribute("aria-label", `Loudness of the last minute. Short-term now ${r.s == null ? "not known yet" : `${r.s} LUFS`}.`);
+      }
+      drawLive();
+    }
+
+    function liveCanvas(cv) {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = cv.clientWidth;
+      const h = cv.clientHeight;
+      if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
+        cv.width = Math.round(w * dpr);
+        cv.height = Math.round(h * dpr);
+      }
+      const ctx = cv.getContext("2d");
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+      ctx.font = "10px 'JetBrains Mono', Consolas, monospace";
+      ctx.lineWidth = 1;
+      return [ctx, w, h];
+    }
+
+    const LIVE_PAD = 34;  // room for the scale left of both plots
+
+    function liveScale(ctx, w, values, y) {
+      for (const v of values) {
+        ctx.fillStyle = "#1e2127";
+        ctx.fillRect(LIVE_PAD, Math.round(y(v)), w - LIVE_PAD - 6, 1);
+        ctx.fillStyle = "#8790a0";
+        ctx.textAlign = "right";
+        ctx.fillText(String(v), LIVE_PAD - 6, y(v) + 3.5);
+      }
+    }
+
+    function drawLive() {
+      const [ctx, w, h] = liveCanvas($("liveSpectrum"));
+      const base = h - 18;
+      const y = (db) => 10 + (clamp(db, LIVE_FLOOR, 0) / LIVE_FLOOR) * (base - 10);
+      liveScale(ctx, w, [0, -24, -48, -72], y);
+      const step = (w - LIVE_PAD - 6) / LIVE_HZ.length;
+      const bands = live.now ? live.now.bands : [];
+      const fill = ctx.createLinearGradient(0, 10, 0, base);
+      fill.addColorStop(0, "#ff7a2f");
+      fill.addColorStop(1, "#9c5527");
+      LIVE_HZ.forEach((hz, i) => {
+        const x = LIVE_PAD + i * step;
+        if (i % 3 === 2) {
+          ctx.fillStyle = "#8790a0";
+          ctx.textAlign = "center";
+          ctx.fillText(hz, x + step / 2, h - 5);
+        }
+        if (!bands.length) return;
+        ctx.fillStyle = i === live.hover ? "#ff9e5e" : fill;
+        ctx.fillRect(x + 1, y(bands[i]), step - 2, base - y(bands[i]));
+        if (live.hold[i].db > LIVE_FLOOR) {
+          ctx.fillStyle = "#9da5b4";
+          ctx.fillRect(x + 1, y(live.hold[i].db) - 1, step - 2, 1);
+        }
+      });
+      const tip = $("liveTip");
+      tip.hidden = !(bands.length && live.hover >= 0);
+      if (!tip.hidden) {
+        tip.textContent = `${LIVE_HZ[live.hover]} Hz  ${bands[live.hover].toFixed(1)} dB`;
+        const x = LIVE_PAD + (live.hover + 0.5) * step;
+        tip.style.left = `${clamp(x - tip.offsetWidth / 2, 2, w - tip.offsetWidth - 2)}px`;
+      }
+
+      const [cx, hw, hh] = liveCanvas($("liveHistory"));
+      const ly = (v) => 8 + (clamp(v, -44, 0) / -44) * (hh - 28);
+      liveScale(cx, hw, [0, -14, -28, -42], ly);
+      const past = live.past;
+      const end = past.length ? past[past.length - 1][0] : 0;
+      const lx = (t) => hw - 6 - ((end - t) / 60) * (hw - LIVE_PAD - 6);
+      cx.fillStyle = "#8790a0";
+      for (const [ago, align] of [[60, "left"], [40, "center"], [20, "center"], [0, "right"]]) {
+        cx.textAlign = align;
+        cx.fillText(ago ? `${ago} s ago` : "now", lx(end - ago), hh - 5);
+      }
+      for (const [col, color, width] of [[1, "#9da5b4", 1], [2, "#ff7a2f", 2]]) {
+        cx.strokeStyle = color;
+        cx.lineWidth = width;
+        cx.lineJoin = "round";
+        cx.beginPath();
+        let open = false;
+        for (const point of past) {
+          if (point[col] == null) continue;
+          cx[open ? "lineTo" : "moveTo"](lx(point[0]), ly(point[col]));
+          open = true;
+        }
+        cx.stroke();
+      }
+    }
+
+    $("metersBtn").addEventListener("click", () => setMeters(!meters.on));
+    $("liveBtn").addEventListener("click", () => setLive(!live.on));
+    $("liveFreshBtn").addEventListener("click", startLive);
+    $("liveSpectrum").addEventListener("pointermove", (e) => {
+      const step = ($("liveSpectrum").clientWidth - LIVE_PAD - 6) / LIVE_HZ.length;
+      const i = Math.floor((e.offsetX - LIVE_PAD) / step);
+      live.hover = i >= 0 && i < LIVE_HZ.length ? i : -1;
+      drawLive();
+    });
+    $("liveSpectrum").addEventListener("pointerleave", () => { live.hover = -1; drawLive(); });
+    document.addEventListener("visibilitychange", () => { syncLive(); syncMeters(); });
+    window.addEventListener("resize", () => { if (!$("panel-audio").hidden) drawLive(); });
+
     const GATE_NAME = {
       loudness: "Loudness", true_peak: "True peak", crest: "Crest factor", mono: "Stereo correlation",
       mono_loss: "Mono fold-down", low_end: "Low end width", clipping: "Clipping", dc: "DC offset", integrity: "Integrity",
@@ -2893,9 +3413,15 @@
       }
     }
 
+    // with the project the page shows: FL may have another one open by now
+    const noteAction = (text) => ({ action: "note", text, project: latest?.session?.notebook?.project });
+
     async function runAction(payload, summary) {
-      const statusEl = $("actionStatus");
-      if (statusEl) statusEl.textContent = `${summary}...`;
+      const tell = (msg) => {
+        $("actionStatus").textContent = msg;
+        $("actionStatus").classList.toggle("long", msg.length > 24);
+      };
+      tell(`${summary}...`);
       try {
         const res = await fetch("/api/action", {
           method: "POST",
@@ -2904,13 +3430,13 @@
         });
         const out = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
         await refresh();
-        const msg = out.ok ? `${summary}: OK` : `${summary}: ${out.error || "failed"}`;
-        if (statusEl) statusEl.textContent = msg;
+        const msg = out.ok ? `${summary}: ${out.result?.warning || "OK"}` : `${summary}: ${out.error || "failed"}`;
+        tell(msg);
         announce(msg);
         return out;
       } catch {
         const msg = `${summary}: network error`;
-        if (statusEl) statusEl.textContent = msg;
+        tell(msg);
         announce(msg);
         return { ok: false };
       }
@@ -2957,6 +3483,10 @@
       if (ev.target.closest("#draftToggleBtn")) {
         const on = !(latest?.session?.draft);
         await runAction({ action: "draft_mode", on }, on ? "Draft mode on" : "Draft mode off");
+        return;
+      }
+      if (ev.target.closest("[data-note]")) {
+        await runAction(noteAction(ev.target.closest("[data-note]").dataset.note), "Removed from the notebook");
         return;
       }
       if (ev.target.closest("[data-draft-drop]")) {
@@ -3020,7 +3550,7 @@
         const cb = ev.target.closest("[data-install-client]");
         const client = cb.dataset.installClient;
         const transport = cb.dataset.transport || "http";
-        await runAction({ action: "install_client", client, transport }, `Registered ${client} (${transport})`);
+        await runAction({ action: "install_client", client, transport, start_service: transport === "http" }, `Registered ${client} (${transport})`);
         return;
       }
       if (ev.target.closest("#connectAllClientsBtn")) {
@@ -3119,6 +3649,23 @@
     $("mixCheckBtn").addEventListener("click", () => mixCheck(false));
     $("mixHearBtn").addEventListener("click", hearLoudest);
 
+    $("noteForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const box = $("noteText");
+      const text = box.value.trim();
+      if (!text) return;
+      box.value = "";  // now, so that a second Enter does not send it again
+      box.focus();
+      const out = await runAction(noteAction((e.submitter?.value || "") + text), "Written to the notebook");
+      if (!out.ok && !box.value) box.value = text;
+    });
+    $("planList").addEventListener("change", async (e) => {
+      const { step } = e.target.dataset;
+      sessionSig.note = "";  // draw the plan as the file has it, also when nothing changed there
+      await runAction(noteAction(`[${e.target.checked ? "x" : " "}] ${step}`), `${e.target.checked ? "Ticked" : "Opened"} ${step}`);
+      [...$("planList").querySelectorAll("input")].find((el) => el.dataset.step === step)?.focus();
+    });
+
     $("composeForm").addEventListener("submit", async (e) => {
       e.preventDefault();
       const genre = $("compGenre").value;
@@ -3127,11 +3674,16 @@
       await runAction({ action: "produce_plan", genre, key, length }, `Composed ${genre} (${key})`);
     });
 
+    let asked = 0;
+
     async function refresh() {
+      asked += 1;
       try {
         const res = await fetch("/api/state", { cache: "no-store" });
         if (res.ok) render(await res.json());
-      } catch { }
+      } catch { } finally {
+        asked -= 1;
+      }
     }
 
     $("pollBtn").addEventListener("click", async () => {
@@ -3189,7 +3741,7 @@
     });
 
     refresh();
-    setInterval(() => { if (autoRefresh && document.visibilityState === "visible") refresh(); }, 1800);
+    setInterval(() => { if (autoRefresh && !asked && document.visibilityState === "visible") refresh(); }, 1800);
   </script>
 </body>
 

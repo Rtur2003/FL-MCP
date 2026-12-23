@@ -1,7 +1,7 @@
 {
   "name": "fl-studio",
   "displayName": "FL Studio",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Control FL Studio from Claude: produce tracks fast, mix and master with measurements, drive any plugin in real units, and do what the scripting API cannot.",
   "author": {
     "name": "Hasan Arthur Altuntaş",
@@ -19,14 +19,6 @@
     "midi"
   ],
   "userConfig": {
-    "license_key": {
-      "type": "string",
-      "title": "Licence key",
-      "description": "Only for the credit-based tools; leave empty otherwise.",
-      "sensitive": true,
-      "required": false,
-      "default": ""
-    },
     "desktop": {
       "type": "boolean",
       "title": "Desktop control",

@@ -27,7 +27,8 @@ SUPPORT = (
 
 
 def _doctor() -> int:
-    from fl_mcp.bridge import SCRIPT_VERSION, Bridge, FLError, match_port
+    from fl_mcp import wine
+    from fl_mcp.bridge import SCRIPT_VERSION, Bridge, FLError, find_port
     from fl_mcp.install import diagnose_fl_midi, find_loopmidi, targets
 
     print(f"fl-mcp {__version__} | python {platform.python_version()} | {platform.platform()}")
@@ -40,11 +41,18 @@ def _doctor() -> int:
         print(f"MIDI backend: FAILED ({exc})")
         return 1
     print(f"MIDI inputs : {ins or 'none'}\nMIDI outputs: {outs or 'none'}")
-    found = match_port(ins, bridge.port) and match_port(outs, bridge.port)
-    print(f"port '{bridge.port}': " + ("found" if found else "NOT FOUND (run `fl-mcp onboard`)"))
+    found = find_port(outs, bridge.port) if find_port(ins, bridge.port) else None
+    where = "" if not found or bridge.port.lower() in found.lower() else f" ({found})"
+    state = f"found{where}" if found else "NOT FOUND (run `fl-mcp onboard`)"
+    print(f"port '{bridge.port}': {state}")
     if sys.platform == "win32":
         lm = find_loopmidi()
         print(f"loopMIDI    : {lm if lm else 'not found'}")
+    if wine.active():
+        under = wine.status()
+        print(f"Wine        : {under['prefix'] or 'no prefix'} ({under.get('wine', 'not usable')})")
+        if under.get("problem"):
+            print(f"              {under['problem']}")
     device, script = targets()
     disk_ver = _disk_script_version(device) if device.exists() else None
     if not device.exists():
@@ -87,9 +95,8 @@ def _extras() -> None:
 
     render_status = render.status()
     mode = desk.mode()
-    exe_msg = (
-        f"ok, {render_status['fl_exe']}" if render_status["fl_exe"] else "no FL64.exe (Windows)"
-    )
+    no_exe = "needs FL64.exe (Windows, or Linux with Wine)"
+    exe_msg = f"ok, {render_status['fl_exe']}" if render_status["fl_exe"] else no_exe
     svc = service_daemon.service_status()
     svc_msg = (
         f"running pid={svc['pid']} ({svc['mcp_url']})"
@@ -105,6 +112,8 @@ def _extras() -> None:
         print(f"draft mode  : ON, {staged} staged: edits wait for fl_transport action=apply")
     print(f"render      : {exe_msg}")
     print(f"desktop     : {mode if mode != 'off' else 'off, `fl-mcp desktop on` to allow'}")
+    for problem in _desktop_problems() if mode != "off" else []:
+        print(f"              {problem}")
     print(f"service     : {svc_msg}")
     try:
         from fl_mcp import vault
@@ -123,6 +132,16 @@ def _extras() -> None:
             f"traffic     : {st['midi_calls']} midi ({st['tx_bytes']}B tx / {st['rx_bytes']}B rx, "
             f"avg {st['avg_ms']} ms, {st['midi_errors']} err), {st['mcp_calls']} mcp"
         )
+
+
+def _desktop_problems() -> list[str]:
+    """What desktop control lacks here: a program, a permission, or the right session."""
+    from fl_mcp import desk
+
+    try:
+        return desk.make_backend().problems()
+    except (desk.DeskError, OSError) as exc:
+        return [str(exc)]
 
 
 def _format_event(e: dict[str, object]) -> str:
@@ -231,11 +250,14 @@ def _desktop(args: argparse.Namespace) -> int:
         else:
             mode = desk.mode()
             print(
-                f"Desktop control is on (mode={mode}): restart your AI client. fl_desk uses "
-                "background PrintWindow/PostMessage first so FL stays out of the way; in polite "
-                "mode any foreground fallback waits until you are idle and restores your window. "
+                f"Desktop control is on (mode={mode}): restart your AI client. fl_desk takes "
+                "pictures and sends keys in the background where the system can, so FL stays out "
+                "of the way; in polite mode anything that needs FL in front waits until you are "
+                "idle and restores your window. "
                 "Fling the mouse to the top-left corner to stop it. `fl-mcp desktop off` undoes it."
             )
+            for problem in _desktop_problems():
+                print(f"! {problem}")
         return 0
     try:
         d = desk.Desk(desk.make_backend())
@@ -371,8 +393,8 @@ def _onboard(args: argparse.Namespace) -> int:
 
 
 def _setup(args: argparse.Namespace) -> int:
-    from fl_mcp import clients, desk, install, paths, service_daemon
-    from fl_mcp.bridge import Bridge, FLError, match_port
+    from fl_mcp import clients, desk, install, paths, service_daemon, wine
+    from fl_mcp.bridge import Bridge, FLError, find_port
 
     if getattr(args, "auto", False):
         return _onboard(args)
@@ -387,23 +409,23 @@ def _setup(args: argparse.Namespace) -> int:
     except SystemExit as exc:
         steps.append(("scripts", False, str(exc)))
     bridge = Bridge()
+    pick = "FL MCP"
     try:
         import mido
 
         outs, ins = mido.get_output_names(), mido.get_input_names()
-        found = match_port(ins, bridge.port) and match_port(outs, bridge.port)
-        text = (
-            f"port '{bridge.port}' found"
-            if found
-            else (
-                f"no MIDI port named '{bridge.port}': "
-                + (
-                    "install loopMIDI, add a port with that name"
-                    if sys.platform == "win32"
-                    else "Audio MIDI Setup > MIDI Studio > IAC Driver > enable, add a port"
-                )
+        found = find_port(outs, bridge.port) if find_port(ins, bridge.port) else None
+        if found:
+            text = f"port '{found}' found"
+            pick = install.name_in_wine(found) if wine.active() else found
+        elif wine.active():
+            text = " ".join(install.check_linux_midi(bridge.port)["issues"])
+        else:
+            text = f"no MIDI port named '{bridge.port}': " + (
+                "install loopMIDI, add a port with that name"
+                if sys.platform == "win32"
+                else "Audio MIDI Setup > MIDI Studio > IAC Driver > enable, add a port"
             )
-        )
         steps.append(("midi port", bool(found), text))
     except Exception as exc:
         steps.append(("midi port", False, f"MIDI backend: {exc}"))
@@ -439,7 +461,7 @@ def _setup(args: argparse.Namespace) -> int:
     for name, ok, text in steps:
         print(f"[{'ok' if ok else '!!'}] {name:<10} {text}")
     print(
-        "\nIn FL Studio: Options > MIDI Settings. Under Input, select the FL MCP port, set its "
+        f"\nIn FL Studio: Options > MIDI Settings. Under Input, select the {pick} port, set its "
         "controller type to 'FL MCP' and enable it; under Output select the same port and give it "
         "the same port number. Then:\n"
     )
@@ -586,11 +608,13 @@ def clients_sources() -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> None:
+    from fl_mcp.commerce.gate import service_url
+
     parser = argparse.ArgumentParser(
         prog="fl-mcp", description="MCP server for FL Studio.", epilog=SUPPORT
     )
     parser.add_argument("--version", action="version", version=f"fl-mcp {__version__}")
-    sub = parser.add_subparsers(dest="cmd")
+    sub = parser.add_subparsers(dest="cmd", metavar="command")
     serve_p = sub.add_parser("serve", help="run the MCP server (stdio default, or http/sse)")
     serve_p.add_argument(
         "--transport", choices=["stdio", "streamable-http", "sse"], default="stdio"
@@ -606,12 +630,19 @@ def main(argv: list[str] | None = None) -> None:
     inst.add_argument("--fl-dir", help="FL Studio user data folder (contains Settings)")
     inst.add_argument("--notes-dir", help="folder shared with the piano roll script")
     sub.add_parser("doctor", help="check MIDI ports, installed scripts and the FL Studio link")
-    login = sub.add_parser("login", help="sign this computer in with a licence key")
+    # without a licence service there is nothing to sign in to: these stay out of the help
+    paid = bool(service_url())
+    login = sub.add_parser(
+        "login", **({"help": "sign this computer in with a licence key"} if paid else {})
+    )
     login.add_argument("key", nargs="?", help="asked for (hidden) when left out")
     login.add_argument("--name", help="how this computer is listed; default: its host name")
     login.add_argument("--replace", help="sign out another computer (name or id) to free a seat")
-    sub.add_parser("logout", help="sign this computer out and free its seat")
-    sub.add_parser("account", help="show plan, credits and prices")
+    for name, what in (
+        ("logout", "sign this computer out and free its seat"),
+        ("account", "show plan, credits and prices"),
+    ):
+        sub.add_parser(name, **({"help": what} if paid else {}))
     test = sub.add_parser("selftest", help="check every feature against the running FL Studio")
     test.add_argument("--json", action="store_true", help="print the report as JSON")
     test.add_argument(
@@ -619,8 +650,8 @@ def main(argv: list[str] | None = None) -> None:
         nargs="?",
         const="Fruity Balance",
         metavar="PLUGIN",
-        help="also load PLUGIN (default Fruity Balance) through FL's browser and undo it; "
-        "save your project first",
+        help="also load PLUGIN (default Fruity Balance) through FL's browser and undo it, and "
+        "play the project for 4 to 12 seconds; save your project first",
     )
     desktop = sub.add_parser(
         "desktop", help="let the model see and drive FL silently (stealth/polite/foreground)"
@@ -781,8 +812,19 @@ def main(argv: list[str] | None = None) -> None:
     vlt.add_argument(
         "--target",
         default="all",
-        choices=["all", "models", "soundfonts", "samples", "irs", "midi"],
-        help="download category target (default: all)",
+        choices=[
+            "all",
+            "models",
+            "stems",
+            "soundfonts",
+            "samples",
+            "irs",
+            "waveforms",
+            "midi",
+            "fl-files",
+        ],
+        help="download category target (default: all; stems is the 304 MB separation model, "
+        "which all leaves out)",
     )
     vlt.add_argument("--workspace", help="target project directory for `vault rules`")
     vlt.add_argument("--force", action="store_true", help="re-download even if present")
@@ -926,6 +968,10 @@ def main(argv: list[str] | None = None) -> None:
                     f"Vault download ({args.target}): downloaded={len(res['downloaded'])}, "
                     f"skipped={len(res['skipped'])}, errors={len(res['errors'])}"
                 )
+                for line in res["notes"]:
+                    print(f"  [licence] {line}")
+                for line in res["errors"]:
+                    print(f"  [error] {line}", file=sys.stderr)
             raise SystemExit(0 if res["ok"] else 1)
         if args.action == "rules":
             res = vault.install_rules(workspace=args.workspace)
@@ -953,7 +999,7 @@ def main(argv: list[str] | None = None) -> None:
                 f"rules={s['rules_count']}"
             )
             for m in st["models"]:
-                tag = "OK" if m["installed"] else "MISSING"
+                tag = "OK" if m["installed"] else "OPTIONAL" if m["optional"] else "MISSING"
                 print(f"  [model:{tag}] {m['filename']} ({m['bytes']} B) - {m['title']}")
         raise SystemExit(0)
     elif args.cmd == "launch":

@@ -282,7 +282,7 @@ def test_probe_reports_what_this_fl_build_offers(fl):
     p = fl.call({"o": "probe"})
     assert p["ver"] == fl.script.VERSION and p["linked"] is True and p["port"] == 3
     assert p["has"]["ui.navigateBrowser"] is True and p["has"]["plugins.getName"] is True
-    assert p["n_ch"] == 3 and p["changed"] == 0 and p["title"] == "My Song - FL Studio"
+    assert p["n_ch"] == 3 and p["changed"] == 0 and p["title"] == "FL Studio 2025"
 
 
 def test_diag_keeps_the_last_failures(fl):

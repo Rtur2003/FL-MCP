@@ -170,6 +170,10 @@ def _accepted(u32: Any, hwnd: int) -> bool | None:
 def confirm(allow_cursor_fallback: bool = False) -> bool:
     """Accept Item 1 of the open menu via Return / cursor-less click before touching the cursor."""
     u32 = _user32()
+    if u32 is None and sys.platform.startswith("linux"):
+        from fl_mcp import desk_linux
+
+        return desk_linux.answer_menu(accept=True)
     hwnd = wait_window()
     if u32 is None or not hwnd:
         return False
@@ -199,6 +203,10 @@ def confirm(allow_cursor_fallback: bool = False) -> bool:
 def dismiss(allow_cursor_fallback: bool = False) -> bool:
     """Close the open menu without choosing anything; avoids stealing the cursor by default."""
     u32 = _user32()
+    if u32 is None and sys.platform.startswith("linux"):
+        from fl_mcp import desk_linux
+
+        return desk_linux.answer_menu(accept=False)
     hwnd = window()
     if u32 is None or not hwnd:
         return True

@@ -11,12 +11,14 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
-from fl_mcp import paths
+from fl_mcp import paths, wine
 
 DEVICE = "device_FLMCP.py"
 PYSCRIPT = "FL MCP.pyscript"
 DEFAULT_PORT = "FL MCP"
 SCRIPT_LABEL = "FL MCP"  # matches '# name=FL MCP' in device_FLMCP.py
+
+ALSA_SEQ = Path("/dev/snd/seq")
 
 _WINREG: Any = None
 
@@ -127,7 +129,7 @@ def is_fl_running() -> bool:
             return res.returncode == 0
         except (OSError, subprocess.SubprocessError):
             return False
-    return False
+    return wine.active() and bool(wine.running())
 
 
 def is_loopmidi_running() -> bool:
@@ -170,19 +172,27 @@ def _configure_loopmidi(port: str = DEFAULT_PORT, *, autostart: bool = True) -> 
         pass
 
 
+def _other_loopmidi_ports(port: str) -> list[str]:
+    """The ports the user keeps in loopMIDI besides `port`."""
+    out: list[str] = []
+    try:
+        reg = _winreg()
+        with reg.OpenKey(reg.HKEY_CURRENT_USER, r"Software\Tobias Erichsen\loopMIDI\Ports") as key:
+            while True:
+                out.append(str(reg.EnumValue(key, len(out))[0]))
+    except OSError:
+        return [name for name in out if name != port]
+
+
 def _mido_port_present(port: str = DEFAULT_PORT) -> tuple[bool, list[str], list[str]]:
-    from fl_mcp.bridge import match_port
+    from fl_mcp.bridge import find_port
 
     try:
         import mido
 
         ins = list(mido.get_input_names())
         outs = list(mido.get_output_names())
-        ok = bool(
-            (match_port(ins, port) or (sys.platform == "darwin" and match_port(ins, "iac")))
-            and (match_port(outs, port) or (sys.platform == "darwin" and match_port(outs, "iac")))
-        )
-        return ok, ins, outs
+        return bool(find_port(ins, port) and find_port(outs, port)), ins, outs
     except Exception:
         return False, [], []
 
@@ -197,13 +207,16 @@ def ensure_loopmidi(
     """Ensure loopMIDI is configured, installed (optional winget), and exposing `port` live."""
     if sys.platform != "win32":
         ok, ins, outs = _mido_port_present(port)
-        return {
+        res = {
             "ok": ok,
             "platform": sys.platform,
             "port_found": ok,
             "inputs": ins,
             "outputs": outs,
         }
+        if wine.active() and not ok:
+            res["error"] = " ".join(check_linux_midi(port)["issues"])
+        return res
 
     _configure_loopmidi(port, autostart=autostart)
     exe = find_loopmidi()
@@ -240,9 +253,12 @@ def ensure_loopmidi(
     ok, ins, outs = _mido_port_present(port)
     restarted = False
     started = False
+    others: list[str] = []
     if exe is not None and not ok:
         was_running = is_loopmidi_running()
-        if was_running and restart_if_missing_port:
+        # closing loopMIDI cuts every program that is using one of its ports
+        others = _other_loopmidi_ports(port) if was_running else []
+        if was_running and restart_if_missing_port and not others:
             subprocess.run(
                 ["taskkill", "/F", "/IM", "loopMIDI.exe"],
                 capture_output=True,
@@ -289,6 +305,9 @@ def ensure_loopmidi(
             else (
                 "loopMIDI not installed; install TobiasErichsen.loopMIDI or click Auto-Setup"
                 if exe is None
+                else f"loopMIDI is open with other ports ({', '.join(others)}): add the port "
+                f"'{port}' in its window, or close loopMIDI and run this again"
+                if others
                 else f"loopMIDI running/installed at {exe}, but '{port}' did not appear"
             )
         ),
@@ -362,6 +381,48 @@ def check_macos_iac() -> dict[str, Any]:
     }
 
 
+def name_in_wine(name: str) -> str:
+    """What FL Studio's MIDI settings call an ALSA port that is listed as 'client:port 14:0'."""
+    m = re.fullmatch(r"(.*?):(.*?)(?: \d+:\d+)?", name)
+    if m is None:
+        return name
+    whole = f"{m[1]} - {m[2]}"  # Wine keeps 31 characters; a longer name is the port's alone
+    return whole if len(whole.encode()) < 32 else m[2][:31]
+
+
+def check_linux_midi(port: str = DEFAULT_PORT) -> dict[str, Any]:
+    """The ALSA port that links this server to FL Studio under Wine, or how to get one."""
+    from fl_mcp.bridge import find_port
+
+    ok, ins, outs = _mido_port_present(port)
+    found = find_port(ins, port) if ok else None
+    issues = []
+    if not ok:
+        if not ALSA_SEQ.exists():
+            fix = "sudo modprobe -a snd-seq snd-seq-dummy"
+        elif not os.access(ALSA_SEQ, os.R_OK | os.W_OK):
+            fix = f"this user may not open {ALSA_SEQ}: sudo usermod -aG audio $USER, log in again"
+        else:
+            fix = "sudo modprobe snd-seq-dummy"
+        issues.append(
+            f"No MIDI port that links two programs (ALSA's 'Midi Through'): {fix}. To have it "
+            "after every start: echo snd-seq-dummy | sudo tee /etc/modules-load.d/fl-mcp.conf"
+        )
+        if any("virmidi" in name.lower() for name in (*ins, *outs)):
+            issues.append(
+                "The VirMIDI ports of snd-virmidi do not replace it: they link a program to a "
+                "device file, not to another program"
+            )
+    return {
+        "port_found": ok,
+        "port": found,
+        "fl_name": name_in_wine(found) if found else None,
+        "inputs": ins,
+        "outputs": outs,
+        "issues": issues,
+    }
+
+
 def _reg_values(reg: Any, subkey: str) -> dict[str, Any]:
     out: dict[str, Any] = {}
     try:
@@ -387,47 +448,10 @@ def _reg_subkeys(reg: Any, subkey: str) -> list[str]:
     return out
 
 
-def diagnose_fl_midi(port: str = DEFAULT_PORT) -> dict[str, Any]:
-    """Read-only diagnostic of FL Studio's persisted MIDI Input/Output/Controller bindings."""
-    if sys.platform != "win32":
-        if sys.platform == "darwin":
-            iac = check_macos_iac()
-            return {
-                "platform": "darwin",
-                "configured": iac["port_found"],
-                "iac": iac,
-                "issues": (
-                    []
-                    if iac["port_found"]
-                    else [
-                        "Enable IAC Driver (Audio MIDI Setup > MIDI Studio > IAC Driver > Online) "
-                        "or run persistent `fl-mcp service start` for CoreMIDI virtual port."
-                    ]
-                ),
-            }
-        ok, ins, outs = _mido_port_present(port)
-        return {
-            "platform": sys.platform,
-            "configured": ok,
-            "inputs": ins,
-            "outputs": outs,
-            "issues": [] if ok else [f"No virtual MIDI port '{port}' (check ALSA snd-virmidi)."],
-        }
-
-    reg = _winreg()
-    keys = paths.fl_registry_version_keys()
-    if not keys:
-        return {
-            "platform": "win32",
-            "fl_keys": [],
-            "configured": False,
-            "issues": ["No HKCU\\Software\\Image-Line\\FL Studio <N> key found (launch FL once)."],
-        }
-    active = keys[0]
-    base = rf"Software\Image-Line\{active}"
-    gen = _reg_values(reg, rf"{base}\General")
-    in_vals = _reg_values(reg, rf"{base}\Devices\MIDI input\{port}")
-    out_vals = _reg_values(reg, rf"{base}\Devices\MIDI output\{port}")
+def _f10_issues(
+    port: str, gen: dict[str, Any], in_vals: dict[str, Any], out_vals: dict[str, Any]
+) -> list[str]:
+    """What is wrong with FL Studio's saved MIDI settings for a port."""
     issues: list[str] = []
     if str(gen.get("Enable MIDI input", "")) != "1":
         issues.append("FL Studio global 'Enable MIDI input' is off")
@@ -449,6 +473,75 @@ def diagnose_fl_midi(port: str = DEFAULT_PORT) -> dict[str, Any]:
         issues.append(
             f"MIDI port numbers mismatch or unassigned (input={in_port!r}, output={out_port!r})"
         )
+    return issues
+
+
+def _diagnose_wine_midi(port: str) -> dict[str, Any]:
+    midi, base = check_linux_midi(port), wine.prefix()
+    issues = midi["issues"]
+    out = {"platform": sys.platform, "prefix": str(base) if base else None, **midi}
+    if base is None:
+        issues.append(str(wine.status()["problem"]))
+        return {**out, "configured": False}
+    keys, known = wine.fl_keys(base), wine.registry(base)
+    if not keys:
+        issues.append(f"FL Studio has no settings in {base} yet: start it once")
+    elif name := midi["fl_name"]:
+        root = rf"Software\Image-Line\{keys[0]}"
+        out["fl_key"] = keys[0]
+        issues += _f10_issues(
+            name,
+            known.get(rf"{root}\General", {}),
+            known.get(rf"{root}\Devices\MIDI input\{name}", {}),
+            known.get(rf"{root}\Devices\MIDI output\{name}", {}),
+        )
+    return {**out, "configured": not issues}
+
+
+def diagnose_fl_midi(port: str = DEFAULT_PORT) -> dict[str, Any]:
+    """Read-only diagnostic of FL Studio's persisted MIDI Input/Output/Controller bindings."""
+    if sys.platform != "win32":
+        if sys.platform == "darwin":
+            iac = check_macos_iac()
+            return {
+                "platform": "darwin",
+                "configured": iac["port_found"],
+                "iac": iac,
+                "issues": (
+                    []
+                    if iac["port_found"]
+                    else [
+                        "Enable IAC Driver (Audio MIDI Setup > MIDI Studio > IAC Driver > Online) "
+                        "or run persistent `fl-mcp service start` for CoreMIDI virtual port."
+                    ]
+                ),
+            }
+        if wine.active():
+            return _diagnose_wine_midi(port)
+        ok, ins, outs = _mido_port_present(port)
+        return {
+            "platform": sys.platform,
+            "configured": ok,
+            "inputs": ins,
+            "outputs": outs,
+            "issues": [] if ok else [f"No virtual MIDI port '{port}'."],
+        }
+
+    reg = _winreg()
+    keys = paths.fl_registry_version_keys()
+    if not keys:
+        return {
+            "platform": "win32",
+            "fl_keys": [],
+            "configured": False,
+            "issues": ["No HKCU\\Software\\Image-Line\\FL Studio <N> key found (launch FL once)."],
+        }
+    active = keys[0]
+    base = rf"Software\Image-Line\{active}"
+    gen = _reg_values(reg, rf"{base}\General")
+    in_vals = _reg_values(reg, rf"{base}\Devices\MIDI input\{port}")
+    out_vals = _reg_values(reg, rf"{base}\Devices\MIDI output\{port}")
+    issues = _f10_issues(port, gen, in_vals, out_vals)
     return {
         "platform": "win32",
         "fl_key": active,
@@ -563,7 +656,7 @@ def bake_piano_roll_script(
         else:
             return None
         if notes_dir is not None:
-            resolved = json.dumps(str(Path(notes_dir).expanduser().resolve()))
+            resolved = json.dumps(wine.for_fl(Path(notes_dir).expanduser().resolve()))
             updated = re.sub(
                 r"^DIR\s*=.*$",
                 lambda _m: f"DIR = {resolved}",
@@ -573,7 +666,7 @@ def bake_piano_roll_script(
             )
         script_dst.write_text(updated, encoding="utf-8")
         return script_dst
-    except OSError:
+    except (OSError, wine.WineError):
         return None
 
 
@@ -583,28 +676,30 @@ def targets(fl_dir: str | Path | None = None) -> tuple[Path, Path]:
     return settings / "Hardware" / "FLMCP" / DEVICE, settings / "Piano roll scripts" / PYSCRIPT
 
 
-def install(
-    fl_dir: str | Path | None = None,
-    notes_dir: str | Path | None = None,
-    port: str = DEFAULT_PORT,
-) -> list[Path]:
+def install(fl_dir: str | Path | None = None, notes_dir: str | Path | None = None) -> list[Path]:
     """Copy the controller script and the piano roll script into FL Studio's user data folder."""
     root = Path(fl_dir).expanduser() if fl_dir else paths.fl_user_dir()
     if not (root / "Settings").is_dir():
+        why = wine.status().get("problem") if wine.active() and not fl_dir else None
         raise SystemExit(
             f"FL Studio user data folder not found: {root}\n"
             "Start FL Studio once, or pass --fl-dir <folder that contains Settings>."
+            + (f"\n{why}" if why else "")
         )
     source = resources.files("fl_mcp").joinpath("fl")
     device_dst, script_dst = targets(root)
+    folder = Path(notes_dir).expanduser().resolve() if notes_dir else paths.notes_dir(root)
+    try:
+        seen_by_fl = wine.for_fl(folder)
+    except wine.WineError as exc:
+        raise SystemExit(str(exc)) from None
     device_dst.parent.mkdir(parents=True, exist_ok=True)
     script_dst.parent.mkdir(parents=True, exist_ok=True)
-    folder = Path(notes_dir).expanduser().resolve() if notes_dir else paths.notes_dir(root)
     shutil.copyfile(str(source.joinpath(DEVICE)), device_dst)
     text = source.joinpath(PYSCRIPT).read_text(encoding="utf-8")
-    script_dst.write_text(text.replace('"@DIR@"', json.dumps(str(folder))), encoding="utf-8")
+    text = text.replace('"@DIR@"', json.dumps(seen_by_fl))
+    script_dst.write_text(text, encoding="utf-8")
     folder.mkdir(parents=True, exist_ok=True)
-    _configure_loopmidi(port)
     return [device_dst, script_dst]
 
 
@@ -642,7 +737,7 @@ def onboard(
 
     # 2. FL Studio scripts
     try:
-        installed = install(fl_dir, notes_dir, port=port)
+        installed = install(fl_dir, notes_dir)
         report["steps"]["scripts"] = {"ok": True, "files": [str(p) for p in installed]}
     except SystemExit as exc:
         report["ok"] = False

@@ -132,7 +132,7 @@ SyncFL documents WAV inspection and editing, which is why its chop row reads "pa
   input of the Fruity Limiter on the ducked track through a preset file and keeps the
   limiter's settings; the result was read on FL's own meter (a hat peaked 7.4 dB lower while
   the kick played, 7.3 dB on the master's linear peak).
-- **Playbooks a tool-only client can read.** 17 procedures reach any client through
+- **Playbooks a tool-only client can read.** 18 procedures reach any client through
   `fl_api module=guide`, and a test fails when one names a tool, action or parameter that does
   not exist.
 
@@ -148,14 +148,18 @@ Each of these is a real gap, listed so nobody has to find it out the hard way.
 - **A native bridge** (origami's plugin for FL Studio 2026; fl-native-bridge's engine calls for
   one FL 26.1.7 build): channels from a file path, playlist clips moved, trimmed and split,
   automation points edited and arrangements switched, all in the open project. FL-MCP writes
-  clips, automation and channels into a new `.flp`, and loads plugins into the open project
-  through FL's browser; it does not edit playlist clips or automation points in place.
+  channels into a new `.flp`, and loads plugins into the open project through FL's browser. It
+  edits clips and automation points of the open project by saving, editing the file and loading
+  it again (`fl_produce action=edit`): that is tied to no build, but takes seconds, stops
+  playback and starts FL's undo history again, which a native bridge does not.
 - **Calibrated third-party plugins** (SyncFL: 50 profiles, 4,872 named controls for FabFilter,
-  Auto-Tune, Soundtoys, Serum). FL-MCP converts units for FL's own plugins and addresses
-  third-party parameters by name without a calibration table.
-- **Stem separation** (origami `fl.separate`) and **humming to MIDI** (geezoria `voice`).
-- **A plugin atlas** (PostFader `atlas_search`, `atlas_recommend`) and resumable production runs.
-- **Linux through Wine** (giang17's fork).
+  Auto-Tune, Soundtoys, Serum). FL-MCP ships no profiles: it reads a parameter's scale from
+  the plugin's own value texts the first time it is set, so a control the plugin calls
+  "Param 12", or one without a value text, stays without a meaning.
+- **Resumable production runs** (PostFader).
+- **Linux through Wine on a real computer** (giang17's fork, used by its author with FL Studio 2026
+  on Wine 11). FL-MCP has the paths, MIDI, render and X11 control for it, covered by tests on a
+  pretend system only.
 
 ## Reading the numbers
 

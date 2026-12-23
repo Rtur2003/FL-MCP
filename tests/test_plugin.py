@@ -87,7 +87,7 @@ def test_the_mcp_config_only_uses_declared_options_and_real_env_names():
     used = set()
     for name, value in server_config["env"].items():
         used |= set(re.findall(r"\$\{user_config\.(\w+)\}", value))
-        assert name in {"FL_MCP_LICENSE", "FL_MCP_DESKTOP", "FL_MCP_PORT"}
+        assert name in {"FL_MCP_DESKTOP", "FL_MCP_PORT"}  # free: it asks for no licence
     assert used <= set(plugin["userConfig"]) and server_config["command"] == "uvx"
     assert server_config["args"][-1] == "fl-mcp"
 
@@ -251,7 +251,7 @@ def test_the_tables_come_from_the_real_data():
     assert "| house (House) | 120-124-128 | minor |" in produce and "hicaz_trap" in produce
     assert "dubstep -6" in guides.body("mix") and "lofi -13" in guides.body("mix")
     plugins = guides.body("plugins")
-    assert "**kick**" in plugins and "Fruity Kick" in plugins and "Sytrus" in plugins
+    assert "**kick**" in plugins and "Fruit Kick" in plugins and "Sytrus" in plugins
 
 
 def test_unknown_guides_are_refused():
@@ -281,7 +281,7 @@ async def test_prompts_carry_the_task_and_the_guides():
         assert names == [
             "make_beat", "mix_check", "master", "fix_connection", "load_plugin", "drum_groove",
             "bassline", "arrange_song", "design_sound", "seat_vocal", "match_reference", "deliver",
-            "review_project", "careful_edit",
+            "review_project", "careful_edit", "continue_project",
         ]  # fmt: skip
         beat = await client.get_prompt("make_beat", {"genre": "house", "mood": "dark"})
         text = beat.messages[0].content.text
@@ -310,6 +310,7 @@ async def test_prompts_carry_the_task_and_the_guides():
             ("deliver", {"formats": "wav, stems"}, "Export the open", "# Export and deliver"),
             ("review_project", {}, "Review the open FL Studio project", "# Review a project"),
             ("careful_edit", {"request": "rename"}, "Do this in the open", "# Edit a real"),
+            ("continue_project", {}, "Go on with the open", "# Go on where"),
         ):  # fmt: skip
             text = (await client.get_prompt(name, args)).messages[0].content.text
             assert text.startswith(opening) and heading in text, name

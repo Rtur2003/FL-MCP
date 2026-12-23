@@ -11,7 +11,8 @@ fl_mcp.server --- produce / mixing / chain / music / flp / library / audio / sel
    |  JSON framed in MIDI CC messages                |  files             |  keys, mouse, pixels
    v                                                 v                    v
 virtual MIDI port                               .flp, .mid, .wav      desktop backend
-(loopMIDI on Windows, IAC on macOS)             FL command line       (opt-in, FL windows only)
+(loopMIDI on Windows, IAC on macOS,             FL command line       (opt-in, FL windows only)
+ Midi Through on Linux)                         (Windows, Wine)
    |                                                 |                    |
    v                                                 v                    v
 device_FLMCP.py (controller script, embedded Python)         FL Studio
@@ -29,14 +30,16 @@ The scripting API is the main door. Because it is limited, there are more (the *
 | Transport | 7-bit MIDI CC messages, no SysEx, so there is no buffer limit to hit. Requests on MIDI channel 15, answers on 16, so one loopback port serves both directions. |
 | Frame | `BEGIN(id)`, `DATA(byte)...`, `SUM_A`, `SUM_B` (Fletcher-style checksum modulo 127). A bad checksum is answered with `bad frame` and the server retries with the same id. |
 | Exactly once | The script caches its last answer by `(frame id, checksum)`, so a retried request is answered from the cache instead of running twice. |
+| Several clients | Every AI client starts a server process of its own. A request holds a lock on `~/.fl-mcp/midi-<port>.lock` from its first byte to its answer (`locks.py`), and a second file is the queue, so a busy client cannot pass one that waits. The locked file also hands on the last frame id and the end of the echo pause. A process that ends lets go by itself; one that holds the port for 20 s is named in the error. |
 | Size | A request is at most 16384 bytes. Batches (`produce`, `fl_call`) are cut below 12000 bytes. |
 | Long payloads | A MIDI frame costs about 0.08 ms per byte in each direction, so anything over 96 bytes travels as a file in the script's folder (`flmcp_in.json`, `flmcp_out.json`) and the frame carries only its length and CRC-32. The frame still orders and acknowledges every request. The server uses a folder only if it holds `device_FLMCP.py` (or equals `FL_MCP_BOX`); a file that is missing or does not match is answered with `again`, which sends the same answer over MIDI. `FL_MCP_BOX=0` keeps everything on MIDI. |
 | Pacing | FL reads its own answer back from the loopback port. A request that arrives while it does is dropped, so the server waits 3 ms plus 0.12 ms per answer byte sent over MIDI (60 ms at most) before the next one. |
-| Handshake | The first call is a `ping`; the server refuses a script older than the version it needs and tells the user to run `fl-mcp install`. |
+| Handshake | The first call is a `ping`; the server refuses a script older than the version it needs, or one with another `PROTO`, and says which side to update. A later script with the same `PROTO` serves an older server. |
+| Contract | Frames, commands, their fields and the tool schemas are frozen in `src/fl_mcp/data/contract.json` and versioned; `tests/test_contract.py` compares them with the code (see [CONTRACT.md](CONTRACT.md)). |
 
 ## The controller script
 
-`src/fl_mcp/fl/device_FLMCP.py` runs inside FL on FL's embedded Python, so it avoids newer syntax. It understands 22 operations (`SCRIPT_VERSION = 7`): `ping status list set tr steps param roll call gain eq peaks markers note grid batch ui probe diag summary clip link`. Dynamic insert/slot bounds query `mixer.getTrackCount()` (supporting up to 500 inserts) and 10–25 FX slots per track.
+`src/fl_mcp/fl/device_FLMCP.py` runs inside FL on FL's embedded Python, so it avoids newer syntax. It understands 25 commands; `src/fl_mcp/data/contract.json` lists them with the fields each one reads. Dynamic insert/slot bounds query `mixer.getTrackCount()` (supporting up to 500 inserts) and 10–25 FX slots per track.
 
 - **Allowlist.** `call` reaches the allowlisted FL API modules `transport mixer channels patterns playlist plugins ui general arrangement` (`link` exposes curated `device.{findEventID,linkToLastTweaked,getLinkedParamName,forwardMIDICC}` and `plugins.getPadInfo`); arguments named like `midi.NAME` resolve to constants. There is no `exec`, `eval`, file or network access.
 - **Rounding.** Floats in an answer are rounded to four places to keep frames short. A `call` with `"x": 1` returns them to nine, for a caller that will write a value back: FL holds a fader in steps of 1/16000 and a plugin parameter finer than four places, so a rounded reading written back is not a restore. Rollback does not depend on this: the journal lives in the script and keeps exact values.
@@ -53,12 +56,22 @@ The scripting API is the main door. Because it is limited, there are more (the *
 | Missing in the API | Route used |
 |---|---|
 | Create channels, patterns, playlist clips | A written `.flp` built on a template (`flp.py`), including cloned **sampler channels** that point at real files; the user (or `fl_desk macro=open`) opens it |
+| Edit playlist clips and automation points of the open project | FL saves, `clips.py` edits the file, FL loads it again (`roundtrip.py`, see below) |
 | Load a plugin or sample | FL's own browser driven from inside FL (`uiload.py`: select the target track, focus the browser, go to the top, walk to the first item named like the query, select it, then read the plugin inventory before and after; the next same-named item is tried when nothing appeared); the desktop tier as the fallback |
 | Write notes to a pattern | Drums: the step sequencer. Melody and chords: the piano roll script reads `~/.fl-mcp/inbox.json`; `fl_desk macro=script` runs it with FL's "run last script" shortcut and checks `state.json` for the queued serial. Everything: a MIDI file |
 | Render or export audio | FL's command line (`FL64.exe /R /E<fmt> project.flp`, `render.py`), or File > Export through the desktop tier for the project that is open (`desk.export`) |
 | Measure the mix | `audio.py` on the rendered file (BS.1770 loudness, true peak, spectrum, stereo); mixer peak meters during playback for levels |
 | Know what is installed | `library.py` reads FL's plugin database and walks the sample folders, then measures samples (duration, decay, brightness, low end) |
-| Anything on screen | `desk.py` with a Windows (user32/GDI) or macOS (System Events) backend |
+| Anything on screen | `desk.py` with a Windows (user32/GDI), macOS (CoreGraphics, System Events, Vision) or Linux (X11 through xdotool) backend |
+
+## FL Studio under Wine
+
+The server is a Linux program and FL Studio a Windows one, so `wine.py` stands between them.
+
+- **Prefix.** `prefixes()` lists `WINEPREFIX`, `~/.wine`, Lutris, Bottles and `~/Games`; the one with FL Studio is used, and of several the one an FL process runs in (`/proc/<pid>/environ`). `FL_MCP_WINEPREFIX` allows no other.
+- **File names.** `for_fl` gives the name FL knows a file by, `from_fl` the file behind such a name. Both read the drive links in `dosdevices`, longest match first, and ask `winepath` only when no link helps, because that starts Wine. A file no drive leads to is refused. Every name written into a project, the piano roll script or a command line goes through `for_fl`; every name read from a project, FL's plugin database or the bridge goes through `from_fl`. On Windows and macOS both return what they were given.
+- **Registry.** Wine keeps it as text (`user.reg`). The user data folder and the MIDI settings are read from there; nothing is written.
+- **Starting FL.** `command()` uses the Wine a prefix belongs to (`bottle.yml`, Lutris' `*.yml`), since another version would convert the prefix. A render runs in a session of its own under `xvfb-run` when that is there, and is ended with everything it started. Wine passes only the last byte of an exit code on, so FL's crash code 0x0EEDFADE arrives as 0xDE.
 
 ## Production pipeline
 
@@ -70,7 +83,7 @@ The scripting API is the main door. Because it is limited, there are more (the *
    - `export_flp`: `flp.py` patches the template (see below).
    - `queue`: one part to the piano roll through the inbox file.
 4. `mixing.balance` plays the project, measures peaks per track and moves faders until each role is near its target; it reports faders that hit their limit instead of hiding it.
-5. `chain.py` compares the plugins on a track with what its role wants (`data/plugins.json`: kinds, order, recipes) and, with `apply`, sets starting values by *meaning*: `plugins_kb.match_intents` finds the threshold, ratio, attack, release, ceiling, wet and so on of any plugin by name words and by the unit in its value text, so it works on plugins it has never seen.
+5. `atlas.py` searches the installed plugins by what they do: it reads FL's plugin database (`.nfo` files), keeps the list in `cache/plugins.json` with the state of every folder it came from, and describes each plugin from `data/atlas.json`, its own category, its folder, the tables of `knobs.py` or its name. `chain.py` compares the plugins on a track with what its role wants (`data/plugins.json`: kinds, order, recipes) and, with `apply`, sets starting values by *meaning*: `plugins_kb.match_intents` finds the threshold, ratio, attack, release, ceiling, wet and so on of any plugin by name words and by the unit in its value text, so it works on plugins it has never seen. `knobs.py` makes the values land, here and in `fl_param`: it reads what a parameter shows at 17 positions and, where the texts do not lie on a line or a logarithm between their neighbours, at more, keeps the raw texts per plugin and parameter, interpolates them backwards and corrects against the text that comes back. A sweep is one request that also puts the knob back; the value is read again after it, and every other parameter is compared with a reading from before. A plugin that answers one request late is recognised by reading its first position twice.
 6. `fl_audio` closes the loop: `render.py` or `desk.export` produces audio, `audio.report` measures it and turns the numbers into plain advice against the genre's loudness target. `mastering.py` automates the last step: it finds the limiter on the master, picks its dB gain (or threshold) parameter by meaning, and moves it by the loudness error, measuring after each change.
 
 ### Anti-monotony
@@ -85,9 +98,32 @@ Patch operations: set tempo, replace a pattern's notes and name, clone a pattern
 
 Risk, stated plainly: FL does not publish this format, and FL Studio itself is the only complete judge of a file. The module is verified against real FL 20.8.4 and FL 2025 `.flp`/`.fst` files and an independent parser, but a project written for a newer FL version should be opened and checked once by a person.
 
+### Editing the open project
+
+`clips.py` edits the playlist and the automation clips of a parsed project and nothing else: it changes the records it was asked to change, keeps every other byte, and `untouched()` proves that afterwards from the bytes of both files (only playlists, point lists, and the events of new automation channels and their links may differ).
+
+`roundtrip.py` does that to the project FL has open. The order is the safety:
+
+1. One FL window, whose title names the project, not recording, not in read-only or draft mode. The plan is tried on the file first, so a plan that cannot work never makes FL save.
+2. FL saves, and the file must change on disk and parse within 30 s. A dialog in the way, or another project with the same name, ends here.
+3. That file goes to `backups/` (written beside, hashed, moved into place; the last 30 of a project are kept).
+4. The edit is made in memory, checked with `untouched()`, written beside the project, read back, and swapped in with one `os.replace`, unless somebody else wrote the project meanwhile.
+5. FL Studio is started with the project. It hands the file to the window that is open and ends; the change feed must then report a project load under the right title.
+6. FL saves again, and `clips.state()` of that file must equal the edited one. If FL dropped something, the project from before the edit goes back and is loaded.
+
+When FL cannot be given the file at all, the saved project is put back. When FL does not report the load, the answer says `loaded: false` with the undo call instead of guessing.
+
 ## Audio analysis
 
 `audio.py` follows ITU-R BS.1770-4 and EBU Tech 3342: K-weighting (the two standard biquads, computed for any sample rate from the standard's analogue prototype and verified against its 48 kHz coefficients), 400 ms momentary blocks every 100 ms (75 % overlap) and 3 s short-term blocks every second, absolute (-70 LUFS) and relative (-10 LU) gating, loudness range from the 10th to the 95th percentile with a -20 LU relative gate, and true peak on a 4x oversampled signal. Spectrum bands, stereo correlation, mid/side level, low-end side level, mono compatibility, DC and clipping are measured on the same file. `advise` turns the numbers into sentences a model can act on. numpy, scipy and soundfile are an optional extra; without them `fl_audio` says so.
+
+`masking.py` answers which stem hides which. Each stem's spectrum (85 ms frames, half overlapped, at most 800 per file, picked at random from equal slices with a fixed seed) goes through the outer and middle ear and a bank of auditory filters whose lower side widens with the level of the whole mix. `_beside()` is the partial loudness of a sound beside a masker, `_alone()` its loudness by itself; the difference is what is hidden. The mix is judged at 83 dB SPL whatever the level of the files, each ear hears its own channel, and frames more than 20 dB under a stem's own level do not count for it. `_regions()` groups the bands around each peak of the lost loudness into a collision of about an octave. `_plan()` takes the collisions worst first, tries a cut in either stem where its power does the hiding, and keeps the one that lowers the index more. The index is 1 minus the geometric mean of what is heard of each stem, so the stem that is hidden most counts most. The cuts are applied inside the model, so the answer states the result to expect; the filter curve is the one Fruity Parametric EQ 2 has.
+
+`sections.py` compares a mix with a reference part by part. `_profile()` reads the level in half-octave bands, the K-weighted loudness and the mid and side power every 50 ms. `_split()` divides the song into level stretches at half-second steps by optimal partitioning: each further section has to explain more of the change than it costs, and lasts at least 6 s. `_place()` then moves each boundary to the best 50 ms step. Silence of a second or more is cut out first, and a last stretch that only dies away is left out. `_names()` goes by energy: the division into two levels gives verse and chorus, and short parts far under both are intro, outro or break. Sections of one kind are measured together as one piece of audio with the functions of `audio.py`. Band differences are taken against the middle band, so one band too many does not make the others look weak. The loudest section is the anchor: its loudness move is the limiter, and the others get a `level` move relative to it.
+
+`hum.py` turns one voice into notes in two passes over the same 12 ms frames. `_pitch()` finds the cheapest path through the difference function of YIN at every 20 cents, plus the pitch map of Basic Pitch when that model is there; a jump costs more than it can gain in a few frames, which removes octave errors. `_cut()` then finds the cheapest staircase through that line: a new note has a price, an onset the model hears or a dip in level lowers it, and distance from the note counts up to 1.5 semitones, so slides are cheap. An onset inside a vibrato is ignored unless the level dips with it. The first note is beat 0, moved by the circular mean of what all notes say about the grid.
+
+`separate.py` runs the separation model on 343,980 samples at a time with a quarter of overlap and triangular fades, as Demucs does, and writes each finished stretch to disk, so memory does not grow with the song. One job runs at a time in a thread; a call waits 45 s for it and otherwise answers with the progress. `rest_db` is the level of what the four stems together miss of the mix.
 
 ## The desktop tier
 
@@ -105,11 +141,15 @@ Risk, stated plainly: FL does not publish this format, and FL Studio itself is t
 
 ## Guides, prompts and the plugin
 
-The knowledge a model needs lives in 17 markdown playbooks in `src/fl_mcp/data/guides`, each with a title, a one-line description and a line that says when to use it. `guides.py` fills their tables from the live data (genre profiles, loudness targets, instruments), ranks them against a question (`find`), and serves them four ways: the tool call `fl_api module=guide` for clients that only know tools, MCP resources, MCP prompts, and the plugin's skills. `scripts/build_plugin.py` wraps the same files as the skills of the Claude Code plugin (`plugin/`), writes the manifest from the package version, and `--check` (run by a test) fails if a committed file differs. Another test checks that every `fl_*` tool, every `argument=` and every `action=` or `kind=` value a guide mentions exists, so a guide cannot describe a tool that is gone.
+The knowledge a model needs lives in 18 markdown playbooks in `src/fl_mcp/data/guides`, each with a title, a one-line description and a line that says when to use it. `guides.py` fills their tables from the live data (genre profiles, loudness targets, instruments), ranks them against a question (`find`), and serves them four ways: the tool call `fl_api module=guide` for clients that only know tools, MCP resources, MCP prompts, and the plugin's skills. `scripts/build_plugin.py` wraps the same files as the skills of the Claude Code plugin (`plugin/`), writes the manifest from the package version, and `--check` (run by a test) fails if a committed file differs. Another test checks that every `fl_*` tool, every `argument=` and every `action=` or `kind=` value a guide mentions exists, so a guide cannot describe a tool that is gone.
 
 ## Draft mode
 
 `draft.py` keeps a queue in `draft.json` under the data folder, so every client of one machine sees the same staged edits. While draft mode is on, a tool that would write raises `Staged` before it reaches the bridge and the call is queued with its arguments; reads, playback and measurements run as usual. `fl_transport action=apply` sets a checkpoint, replays the queue through the same tool functions and stops at the first failure, leaving the rest queued. Screen input (`fl_desk`) cannot be staged and is refused while draft mode is on. The Studio window reads and edits the same queue. The file is shared by every server process and the Studio window, so each read-modify-write holds a lock file (`draft.lock`), and `apply` first claims the queue: a second `apply` is refused until the first ends, and a claim older than five minutes is taken for a crash. A call that fails in any way stops the run and stays staged with the ones after it.
+
+## The notebook
+
+`notebook.py` keeps one markdown file per project under `context/` in the data folder: `project-<name>.md` with a plan (`- [ ]` and `- [x]` lines) and dated notes, and `studio.md` for what holds in every project. The name comes from the title of FL's window, because the API does not name the file; a project that was never saved has none. Where windows cannot be read (macOS) it is the title in the project info. A name with other characters than letters, digits and single spaces gets a short hash in the file name, so that `Beat in F` and `Beat in F#` do not meet. FL's *Save new version* counts the name up (`Song_2`, `Song_3`), so a version without a notebook reads the one of the version before it and copies it with the first write; numbers from 60 up are taken for a tempo, and names counted from `_1` for different songs. `fl_status` carries one short line when there is a notebook, and `fl_transport action=note` reads and writes it. All lines of a call are taken in or none, under a lock file, and what a person wrote around the lists stays as it is. A file that is not UTF-8 is shown but not written. Ticking takes the beginning of a step, planning only its whole text, so a new step is never mistaken for an old one. A ticked step also sets a mark in the undo journal, unless draft mode is on.
 
 ## Tool arguments
 
@@ -118,6 +158,10 @@ The knowledge a model needs lives in 17 markdown playbooks in `src/fl_mcp/data/g
 ## Listening
 
 `listen.py` records the system's loopback of an output device through the optional `soundcard` package while the project plays, then measures the samples with the functions a render is measured with (`audio.py`). It is a different route from a render: nothing is written by FL, and what is heard is the whole device at the volume the system gives FL Studio. The capture is kept as `listen/last.wav` so `compare` and `masking` can take it.
+
+The Studio's live view reads the same loopback without an end (`live.py`). `Feed` holds the recorder in a thread of its own and `Meter` takes in a tenth of a second at a time: BS.1770 filters whose state carries over, a histogram of the 0.4 s windows for the integrated loudness's gate, and 31 third-octave filters, the ones up to 4 kHz at a quarter of the rate. `GET /api/live` sends each reading as a server-sent event. Every read extends a lease of 3 s, and the device is let go when the lease runs out, so a page that vanishes needs no sign-off.
+
+The mixer strips move by `Tracks` in the same module, which asks the controller script for the left and right value of up to 24 tracks over the bridge (`GET /api/meters`, server-sent events like the live view). One thread serves every open page and ends three seconds after the last one. It gives up on an answer after half a second a try and leaves the port free for three times as long as a request took, so it takes about a quarter of the bridge at most. These requests are not written to the traffic log unless they fail.
 
 `apart()` hears mixer tracks one at a time. It does not use FL's solo: taking a solo off unmutes every track, whatever was muted before, and a solo keeps the target of a route at level 0 audible, so a track that only keys a compressor would bring the compressed track along. It mutes every other insert in use with plain API calls, keeps the track's buses and its sources (routes that carry audio, followed both ways), starts each capture from the same song position and writes all mutes back in a `finally`. An insert counts as in use when the mixer list holds it or a channel plays into it. `collisions()` compares band levels across the captures: a band counts for a track when it is within 12 dB of that track's strongest band, and two tracks collide in it when they are within 9 dB of each other.
 
@@ -129,9 +173,13 @@ With `cut`, `plan_cuts()` turns each track's worst collision into one move on th
 
 `depth()` measures the result. It reads the source's peak, the target's peak and the song position in one request about twenty-five times a second while the bars play, mutes the source with a plain API call, jumps back to where it started and reads again. A muted track keys nothing, so the second pass is the target without the duck. Readings of the two passes are paired by song position; the dip is the median difference where the source was within 6 dB of its loudest reading.
 
+## The Studio's web server
+
+The Studio window, its JSON interface and the HTTP MCP endpoint are one server on `127.0.0.1` (`service_daemon.py`; `dashboard.py` holds a smaller one on the standard library). A browser lets the page of any website send requests there too, so `localonly.py` looks at each request first: the `Host` must be this computer (another name means a domain was pointed at 127.0.0.1), and an `Origin` must be the server's own. Programs send no `Origin` and are answered. The rule covers `/mcp` and `/sse` too, in place of the MCP library's own check. Names in `FL_MCP_ALLOWED_HOSTS` are answered as well, for a proxy or a tunnel in front of the server. A server started with `--host 0.0.0.0` also answers to any IP address and to this computer's name; it has no password, so do that only on a network you trust.
+
 ## Self-test and setup
 
-`fl-mcp selftest` runs `selftest.py` against the FL that is running: link and script version, status, every list, a small write and put-back of one mixer volume and the tempo, a rollback, the change feed (the writes of the checks before it must not come back as edits made by hand), a plugin parameter solved to its own displayed text and restored, presets, windows, the browser, draft mode, the playbooks, a third of a second recorded from the output device, and what the audio, render and desktop layers have. The result is a JSON report. `fl-mcp setup` installs the scripts, checks the MIDI port and prints the client text from `clients.py`.
+`fl-mcp selftest` runs `selftest.py` against the FL that is running: link and script version, status, every list, a small write and put-back of one mixer volume and the tempo, a rollback, the change feed (the writes of the checks before it must not come back as edits made by hand), the mixer's fader and EQ curves on an unused insert, the scale of the track meter while something plays, a plugin parameter solved to its own displayed text and restored, presets, windows, the browser, draft mode, the playbooks, a third of a second recorded from the output device, and what the audio, render and desktop layers have. The result is a JSON report. `fl-mcp setup` installs the scripts, checks the MIDI port and prints the client text from `clients.py`.
 
 ## Testing
 
@@ -143,6 +191,7 @@ With `cut`, `plan_cuts()` turns each track's worst collision into one move on th
 | MCP surface | In-memory client against the server: schemas stay flat, descriptions short, results plain JSON. |
 | Music | Properties (no overlapping one-shots, notes in key, section structure, seeds reproduce), MIDI files re-read with mido. |
 | `.flp` | Byte-exact round trip, every truncation fails cleanly, real files and an independent parser when available. |
+| Clip and automation edits | Every edit on generated projects with a byte proof that nothing else moved; the round trip against a fake FL that saves and loads real files, and that fails at each step in turn. |
 | Credits | Random sequences of grants, holds, settlements and expiries must keep the books balanced; mutations of the ledger are caught. |
 | Plugins | Parameter lookup, real-unit solving (including failures that restore the value), presets, the interface and browser ops, against a fake with several plugin families. |
 | Sounds | Library scan, role ranking and kit selection on generated audio; generated `.flp` sampler channels re-read by an independent parser (when available) and checked against a real FL 20.8.4 file. |

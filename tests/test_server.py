@@ -1,10 +1,12 @@
 """MCP surface: schemas every model can read, and the tools end to end against the FL fake."""
 
 import json
+import math
 import re
 
 import pytest
 from mcp import Client
+from mcp.server.mcpserver.exceptions import ToolError
 
 from fl_mcp import server
 from tests.names import NAMES, NtOs
@@ -181,6 +183,54 @@ async def test_param_by_name_real_units_settings_and_presets(wired):
 
 
 @pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("fl_param", {"target": "mixer", "index": 10, "slot": 0, "param": "0", "value": math.nan}),
+        ("fl_set", {"kind": "mixer", "index": 1, "volume": math.inf}),
+        ("fl_notes", {"delete": [[60, math.nan]]}),
+    ],
+)
+async def test_what_is_no_number_is_refused(tool, args):
+    """JSON has no NaN, but Python's reader takes one, and a client can send it."""
+    model = server._tool(getattr(server, tool)).fn_metadata.arg_model
+    with pytest.raises(ValueError, match="finite number"):
+        model.model_validate(args)
+    for note in ([60, math.nan, 1], [60, 0, math.inf]):
+        with pytest.raises(ToolError, match="start must be"):
+            server._note(note)
+
+
+async def test_a_plugin_that_shows_a_new_value_late_is_read_again(wired, monkeypatch):
+    """Seen in FL: the call that writes a parameter still answers with the value before it."""
+    f, waiting = wired.fake, []
+    f.tracks[12]["slots"] = {0: "Slow"}
+    f.params[("m", 12, 0)] = [["Size", 0.5, "pct"], ["Mix", 0.2, "pct"]]
+    plugins = wired.script.plugins
+    write, call, sent = plugins.setParamValue, server.bridge.call, []
+
+    def next_request(req, *a, **kw):
+        while waiting:
+            write(*waiting.pop(0))
+        sent.append(req)
+        return call(req, *a, **kw)
+
+    monkeypatch.setattr(plugins, "setParamValue", lambda *a: waiting.append(a))
+    monkeypatch.setattr(server.bridge, "call", next_request)
+    base = {"target": "mixer", "index": 12, "slot": 0}
+    r = await run("fl_param", {**base, "param": "Size", "value": 0.8})
+    assert r["param"] == [0, "Size", 0.8, "80%", 1] and "note" not in r
+    r = await run("fl_param", {**base, "settings": "Size=0.4, Mix=0.9"})
+    assert [row[2:4] for row in r["params"]] == [[0.4, "40%"], [0.9, "90%"]]
+    r = await run("fl_param", {**base, "param": "Size", "real": "70%"})
+    assert r["param"][3:] == ["70%", 1] and r["learned"] == ["Size"]
+
+    monkeypatch.setattr(plugins, "setParamValue", write)
+    sent.clear()
+    await run("fl_param", {**base, "param": "Size", "value": 0.8})
+    assert len(sent) == 1  # a plugin that answers at once costs no second request
+
+
+@pytest.mark.parametrize(
     ("args", "message"),
     [
         ({"settings": "Gain"}, "should look like Name=value"),
@@ -242,7 +292,7 @@ async def test_fl_ui_windows_keys_and_browser(wired):
 
 async def test_call(wired):
     out = await run("fl_call", {"calls": '[["mixer.getTrackName", 10], ["ui.getProgTitle"]]'})
-    assert out == ["Drums", "My Song - FL Studio"]
+    assert out == ["Drums", "FL Studio 2025"]
     assert await run("fl_call", {"calls": '["transport.isPlaying"]'}) == [False]
     for bad in ("nope", "[]", "[[1]]", "{}", json.dumps([["transport.stop"]] * 101)):
         assert "calls must be" in await run("fl_call", {"calls": bad}, expect_error=True)
@@ -268,6 +318,8 @@ async def test_notes_are_queued_for_the_piano_roll_script(wired):
         ([[128, 0, 1]], "midi_note"),
         ([[60.5, 0, 1]], "midi_note"),
         ([[60, -1, 1]], "start must be"),
+        ([[60, None, 1]], "each note is"),
+        ([["C4", 0, 1]], "each note is"),
         ([[60, 0, 0]], "length > 0"),
         ([[60, 0, 1, 0]], "velocity"),
         ([], "pass notes"),
@@ -572,9 +624,9 @@ async def test_notes_point_at_the_macro_when_the_desk_is_on(screen, wired):
 async def test_without_a_supported_system_the_tool_explains(monkeypatch, tmp_path):
     monkeypatch.setenv("FL_MCP_DIR", str(tmp_path))
     desk.use(None)
-    monkeypatch.setattr(desk.sys, "platform", "linux")
+    monkeypatch.setattr(desk.sys, "platform", "freebsd14")
     error = (await desk_call({"action": "status"}, True)).content[0].text
-    assert "Windows and macOS" in error
+    assert "Windows, macOS and Linux" in error
 
 
 async def test_fl_audio_master_needs_the_desk_and_a_limiter(wired, monkeypatch, tmp_path):
@@ -665,11 +717,15 @@ async def test_command_line_render_refuses_when_parallel_unavailable(wired, monk
 
 
 async def test_status_include_bar_beat_transform_steps_param_cat_and_profiles(wired, monkeypatch):
-    from fl_mcp import telemetry
+    from fl_mcp import paths
 
     # 1. 3-layer Producer Context & 1-call fl_status(include="summary,probe,log,memory")
-    telemetry.save_memory_note("studio", "Prefer 128 BPM house in F#m.", layer="studio")
-    telemetry.save_memory_note("arrangement", "Keep verse chords sparse.", layer="memory")
+    for path, text in (
+        (paths.context_dir() / "studio.md", "Prefer 128 BPM house in F#m."),
+        (paths.memory_dir() / "arrangement.md", "Keep verse chords sparse."),
+    ):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
     st = await run("fl_status", {"include": "summary,probe,log,memory"})
     assert "summary" in st and "channels" in st["summary"]
     assert st["probe"]["has"]["ui.navigateBrowser"] is True

@@ -23,9 +23,14 @@ Someone's unfinished song is open. Every change must be one they can see, check 
 - `fl_transport action=rollback`: back to the last checkpoint. `rollback value=<n>`: back to just before entry `n`.
 - `fl_transport action=redo` after a rollback brings the edits back.
 - Rollback restores what FL's own undo does not: names, colours, mutes, solo, record arm, a channel's mixer track, step grids and the mixer's own EQ bands.
+- `fl_produce action=edit` (playlist clips, automation points) saves the project and loads it again, so it is not in the journal and FL's undo starts anew. Its answer names a backup in `~/.fl-mcp/backups` and the call that puts it back: `action=edit plan=restore`.
 - Put a value back with a rollback, not by writing what you read: readings come back rounded to four places, so a fader or an EQ band written back from a reading lands a hair off (a band read at 1500.31 Hz came back at 1500.66 Hz). The journal holds the exact value.
 
 Limits to tell the user about: notes written through the piano roll script are undone by FL's undo, not by the journal; a track that never had a colour comes back in FL's default colour, drawn a shade darker; files written to disk (renders, new projects) stay; FL keeps 100 undo steps, and a rollback is refused rather than guessed when edits made by hand have pushed an entry out.
+
+## Plugin knobs
+
+The first real value on a plugin parameter moves that knob through its range to read its scale, then puts it back; what moved along is put back too and named in `moved`. It is refused while FL records, and is normally silent while FL is stopped. On a finished project read the scales first with `fl_param view=learn param=<name>`, or write 0-1 values. If the answer says a knob did not go back, set the value it names before anything else.
 
 ## Draft mode: nothing changes until it is approved
 
@@ -44,7 +49,7 @@ The Studio window shows the same queue with Apply and Discard. Use draft mode wh
 
 ## Things that need the user's say-so
 
-- `fl_transport action=save` and `action=savenew`: they write the user's file.
+- `fl_transport action=save` and `action=savenew`, and `fl_produce action=edit` with a plan: they write the user's file. FL keeps 100 files in its Backup folder, for all projects together, and every save over a file adds one there and deletes the oldest. Save when a stage is done, not after every edit.
 - Any dialog that discards, overwrites or deletes. Show the screenshot and ask.
 - `fl_ui action=key` and `fl_call`: they can delete or change things the journal does not see. Say what the call does before making it.
 - Changing the tempo of a project that holds audio clips.

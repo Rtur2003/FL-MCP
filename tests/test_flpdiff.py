@@ -120,6 +120,22 @@ def test_renaming_an_insert_offline_reaches_the_insert_that_was_asked_for():
     )  # the new name sits just before its own block, where FL puts it
 
 
+def test_audit_names_clips_fl_plays_as_silence(tmp_path):
+    def mute_first_track(p):
+        at = next(i for i, e in enumerate(p.events) if e.id == flp.PLAYLIST) + 1
+        p.events.insert(at, flp.Event(flp.TRACK_DATA, b"\x01" + bytes(65)))
+
+    path = _write(tmp_path, "a.flp", _edit(template(), mute_first_track))
+    found = [f["what"] for f in flpdiff.audit(path)["findings"] if f["level"] == "warn"]
+    assert "clips on muted playlist tracks stay silent: 1" in found
+
+
+def test_stereo_separation_reads_as_it_was_set(tmp_path):
+    a = _write(tmp_path, "a.flp", template())
+    b = _write(tmp_path, "b.flp", _edit(template(), lambda p: p.set_mixer_stereo(2, -0.5)))
+    assert flpdiff.diff(a, b)["mixer"] == {"changed": [{"i": 2, "what": {"stereo": [0.0, -0.5]}}]}
+
+
 def test_mixer_level_change_is_reported_per_insert(tmp_path):
     a = _write(tmp_path, "a.flp", template())
     b = _write(tmp_path, "b.flp", _edit(template(), lambda p: p.set_mixer_fader(2, raw=6400)))

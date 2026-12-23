@@ -54,4 +54,4 @@ Notes are queued. They reach FL when the user runs Tools > Scripting > FL MCP in
 
 ## Checks before you say it is done
 
-`fl_steps channel=<i>` for each drum (read back the `view`), `fl_transport action=play`, then `fl_mix action=meter seconds=4`: kick near -8 dBFS, snare near -10, hats near -20. Tell the user which patterns hold what.
+`fl_steps channel=<i>` for each drum (read back the `view`), `fl_transport action=play`, then `fl_mix action=meter seconds=4`: kick near -8 dBFS, snare near -10, hats near -20. A drum that plays only once or twice in those seconds can read up to 5 dB low: `fl_mix action=listen targets="<the drum tracks>"` reads each one alone at its real peak. Tell the user which patterns hold what.

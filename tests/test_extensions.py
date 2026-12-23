@@ -8,7 +8,9 @@ import shutil
 import struct
 import subprocess
 import sys
+import threading
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -80,8 +82,10 @@ def _make_fst(path, plugin="Fruity DX10", name="Pluck", sf2_path=None):
     return path
 
 
-def test_desk_win_dpi_aware_closes_station_and_desktop_handles():
+def test_desk_win_dpi_aware_closes_station_and_desktop_handles(monkeypatch):
     calls = []
+    # a thread attaches once: another test may have made the real backend in this one before
+    monkeypatch.setattr(desk_win, "_DESKTOP_TLS", threading.local())
 
     class FakeUser32:
         def OpenWindowStationW(self, name, inherit, access):  # noqa: N802
@@ -322,7 +326,7 @@ async def test_library_produce_and_server_extensions(tmp_path, monkeypatch):
     assert res["samples"] == 1
     assert res["soundfonts"] == 1
     assert res["presets"] >= 2
-    assert set(library.list_plugins("sytrus")[0].keys()) == {"name", "kind", "format", "installed"}
+    assert {"name", "kind", "format", "installed"} == set(library.load()["plugins"][0])
     assert library.find_preset("MyPluck") == user_pre / "MyPluck.fst"
     assert library.find_soundfont("warmsub") == sf2_file
 
@@ -460,6 +464,34 @@ async def test_plugin_io_view_and_wrapper_controls(fl, monkeypatch, tmp_path):
         await server.fl_param(target="mixer", index=10, slot=0, param="fl:mix", real="50 Hz")
 
 
+def test_a_second_install_keeps_the_first_backup(tmp_path):
+    cfg = tmp_path / ".cursor" / "mcp.json"
+    cfg.parent.mkdir()
+    mine = json.dumps({"mcpServers": {"fl-studio": {"url": "http://x", "headers": {"X": "keep"}}}})
+    cfg.write_text(mine, encoding="utf-8")
+    kept = []
+    for port in (8765, 8766, 8767):
+        url = f"http://127.0.0.1:{port}/mcp"
+        res = clients.install_client("cursor", project=tmp_path, transport="http", url=url)
+        kept.append(Path(res["backup"]))
+    assert [b.name for b in kept] == ["mcp.json.bak", "mcp.json.bak2", "mcp.json.bak3"]
+    assert kept[0].read_text(encoding="utf-8") == mine
+    cfg.write_text(mine, encoding="utf-8")
+    again = clients.install_client("cursor", project=tmp_path, transport="http", url="http://y/mcp")
+    assert again["backup"] == str(kept[0])  # already kept
+
+
+def test_a_config_with_comments_is_left_alone_and_the_entry_shown(tmp_path):
+    cfg = tmp_path / ".vscode" / "mcp.json"
+    cfg.parent.mkdir()
+    mine = '{\n  // my servers\n  "servers": {}\n}\n'
+    cfg.write_text(mine, encoding="utf-8")
+    with pytest.raises(ValueError, match="not plain JSON .line 2.*add this to it.*fl-studio") as e:
+        clients.install_client("vscode", project=tmp_path)
+    assert str(cfg) in str(e.value)
+    assert cfg.read_text(encoding="utf-8") == mine and not Path(f"{cfg}.bak").exists()
+
+
 def test_clients_install_json_toml_backup_and_cli(monkeypatch, tmp_path):
     monkeypatch.setattr(shutil, "which", lambda name: None)
 
@@ -514,7 +546,7 @@ def test_clients_install_json_toml_backup_and_cli(monkeypatch, tmp_path):
     # Malformed config refuses cleanly without overwriting
     bad_cfg = tmp_path / "bad.json"
     bad_cfg.write_text("{not-json", encoding="utf-8")
-    with pytest.raises(json.JSONDecodeError):
+    with pytest.raises(ValueError, match="not plain JSON"):
         clients.install_client("gemini", path=bad_cfg)
     assert bad_cfg.read_text(encoding="utf-8") == "{not-json"
 

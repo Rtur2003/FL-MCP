@@ -399,7 +399,7 @@ def test_build_from_score_and_set_insert(tmp_path: Path):
         ev.data for ev in reloaded.events[rv_idx : rv_idx + 5] if ev.id == PLUGIN_PARAMS
     )
     rv_vals = struct.unpack("<16i", rv_params[:64])
-    assert rv_vals[8] >= 100
+    assert rv_vals[13] >= 128 and rv_vals[11] == 0
 
 
 # ---- 6. Per-Section LUFS Arc & Stem Balance Table (audio.py + MCP fl_audio)

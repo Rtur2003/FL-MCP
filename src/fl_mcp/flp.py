@@ -7,15 +7,18 @@ only by cloning structure that FL Studio itself wrote into the template. Format 
 the public reverse-engineering work (see NOTICE); no code from it is included.
 """
 
+import contextlib
 import math
 import re
 import struct
+import wave
 import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from fl_mcp import wine
 from fl_mcp.music.plan import Plan
 
 PPQS = (24, 48, 72, 96, 120, 144, 168, 192, 384, 768, 960)
@@ -23,10 +26,15 @@ TEMPO, VERSION = 156, 199
 NEW_CHAN, CHAN_TYPE, CHAN_NAME, PLUGIN_NAME, SAMPLE_PATH = 64, 21, 203, 201, 196
 INSERT_NAME = 204
 INSERT_OUTPUT, INSERT_FLAGS = 147, 236  # last and first event of a mixer insert's block
+INSERT_ROUTES = 235  # one byte per target insert: 1 = this insert plays into it
+SLOT_END = 98  # closes one of the ten effect slots of an insert; the effect's events precede it
 PLUGIN_FLAGS, PLUGIN_PARAMS = 212, 213
 CHAN_ROUTE, CHAN_ROUTE_16, CHAN_COLOR, CHAN_LEVELS = 22, 104, 128, 219  # insert, RGB, pan/vol
 NEW_PAT, PAT_NAME, PAT_COLOR, AUTOMATION_DATA, NOTES, INIT_EVENTS = 65, 193, 150, 223, 224, 225
-NEW_ARR, PLAYLIST = 99, 233
+NEW_ARR, ARR_NAME, CURRENT_ARR, PLAYLIST = 99, 241, 100, 233
+CHAN_ENABLED, CHAN_PARAMS, TRACK_DATA = 0, 215, 238
+CLIP_GAIN_AT = 52  # in a playlist record of FL 21 and newer
+CLIP_FLAGS_AT, CLIP_PLAYS, CLIP_MUTED = 18, 0x40, 0x2000  # of ten values rendered, this bit mutes
 TIME_MARKER_POS, TIME_MARKER_NAME, TIME_MARKER_NUM, TIME_MARKER_DEN = 148, 205, 33, 34
 REC_TEMPO = 0x40000005
 SONG_MODE = 9  # 1 = song mode (the playlist plays), 0 = pattern mode (one pattern plays)
@@ -36,18 +44,95 @@ AUTOMATION_PATTERN = "Automation"
 INSERT_PARAMS = {"vol": 0x1FC0, "pan": 0x1FC1, "stereo": 0x1FC2}
 CHANNEL_PARAMS = {"vol": 0, "pan": 1, "cutoff": 2, "res": 3}
 MAX_AUTOMATION_EVENTS = 200_000
+REEVERB2_NAME = "Fruity Reeverb 2"
 REEVERB2_FIELDS = {
-    "highcut": 2,
-    "lowcut": 3,
+    "lowcut": 1,  # Hz
+    "highcut": 2,  # 100 Hz
+    "predelay": 3,  # 1/192 of half a second, or of a beat when the state's tempo byte is set
     "size": 4,
     "diffusion": 5,
-    "decay": 6,
-    "predelay": 7,
-    "wet": 8,
-    "mod": 12,
+    "decay": 6,  # 0.1 s
+    "damping": 7,  # 100 Hz
+    "bass": 8,  # %
+    "crossover": 9,  # Hz
+    "stereo": 10,  # -64 wide to 64 mono
+    "dry": 11,  # 128 = 100 %, as are the next two
+    "early": 12,
+    "wet": 13,
+    "mod_speed": 14,
+    "mod": 15,  # 2048 = 100 %
 }
+REEVERB2_DEFAULTS = struct.pack(
+    "<16i", 10001, 150, 80, 8, 50, 100, 20, 80, 100, 500, 0, 0, 64, 128, 684, 0
+) + bytes(2)
 FSC_FORMAT = 16
 FST_FORMAT = 48
+# The Sampler settings (215) FL Studio writes for a new Sampler channel.
+SAMPLER_DEFAULTS = bytes.fromhex(
+    "ffffffff0000000000000001ffffffff3c0000000000803f0000803f0000803f0000803f0000803f0000"
+    "000001000000ffffffff000400003000000000000000a705000000000000000100000000000000000000"
+    "0000000000000000010000000000000000000000000000000000000002000000feffffffffffffff0000"
+    "00000000000000000000000000000000f03f0000000000000000ffffffff00010000000000000000e03f"
+)
+# Fruity Parametric EQ 2 (state version 8, 88 int32 and two bytes): for bands 1-7 the gains in
+# 0.01 dB, frequencies, widths, types and slopes, then the main level; then the same again for the
+# spare state, then the view.
+EQ2_NAME, EQ2_BANDS = "Fruity Parametric EQ 2", 7
+_EQ2_FLAT = (
+    *(0, 0, 0, 0, 0, 0, 0),
+    *(10923, 18204, 25486, 32768, 40050, 47332, 54613),
+    *(40124, 25412, 25412, 25412, 25412, 25412, 40124),
+    *(5, 6, 6, 6, 6, 6, 7),
+    *(0, 0, 0, 0, 0, 0, 0),
+    0,
+)
+_EQ2_VIEW = (1, 0, 513, 256, 512, 0, 8339968, 65536, 0, 196608, 65536, 131072, 131072, 131072, 0)
+EQ2_TYPES = {"low_pass": 1, "high_pass": 3, "low_shelf": 5, "peak": 6, "high_shelf": 7}
+EQ2_SLOPES = {12: 0, 24: -1, 36: -2, 48: -3}  # dB per octave
+COMP_NAME = "Fruity Compressor"
+COMP_KNEES = {"hard": 0, "medium": 1, "vintage": 2, "soft": 3}
+# The same for the channel of an audio clip, without a stretch or a fade.
+AUDIO_CLIP_DEFAULTS = bytes.fromhex(
+    "8c0000000000000001000000ffffffff3c0000000000803f0000803f0000803f0000803f0000803f0000"
+    "00000300000000000000000400003000000000000100a705000000000000000100000000000000000001"
+    "0000000000000000010000000000000000000000000000000000000002000000feffffffffffffff0000"
+    "00000000000000000000000000000000f03f0000000000000000ffffffff01010000000000000000e03f"
+)
+_ENVELOPES = [  # pan, volume, cutoff, resonance, pitch
+    struct.pack(
+        "<17i", on, 0, 100, 20000, 20000, 30000, 50, 20000, 0, 100, 20000, 0, 32950, 0, 0, 0, end
+    )
+    for on, end in [(0, 0), (4, -101), (0, 0), (0, 0), (0, 0)]
+]
+# Every event of a channel that shapes its sound, as FL writes it into a new one: on, no filter,
+# echo, arpeggio or portamento, default level, envelopes off. In order where an id comes twice.
+_NEW_CHANNEL = {
+    key: [bytes.fromhex(v) if isinstance(v, str) else v for v in values]
+    for key, values in {
+        CHAN_ENABLED: ["01"],
+        20: ["00"],
+        69: ["8000"],
+        70: ["0000"],
+        71: ["0004"],
+        74: ["0000"],
+        75: ["0000"],
+        76: ["0000"],
+        83: ["0000"],
+        85: ["0008"],
+        86: ["0001"],
+        89: ["0000"],
+        97: ["8000"],
+        131: ["00008000"],
+        132: ["00000000"],
+        138: ["80008000"],
+        209: ["0000000000190000000000000400000090000000"],
+        218: _ENVELOPES,
+        CHAN_LEVELS: ["001900001027000000000000000100000000000000000000"],
+        221: ["00000000f401000000"],
+        228: ["64" + "00" * 15, "3c" + "00" * 15],
+        229: ["000000000032" + "00" * 14],
+    }.items()
+}
 _FL24_PL_TAIL = bytes.fromhex("00000000000000000000f03f0000000000000000")
 _FL26_PL_TAIL = bytes.fromhex("00000000000000000000f03f00000000ffffffff0000000000000000")
 PATTERN_EVENTS = {
@@ -84,7 +169,6 @@ PATTERN_EVENTS = {
 NOTE = struct.Struct("<IHHIHH8B")  # position, flags, channel iid, length, key, group, 8 bytes
 PL_BASE = 20480
 CHANNEL_KINDS = {0: "sampler", 1: "hybrid", 2: "plugin", 3: "layer", 4: "audio", 5: "automation"}
-OLD_ITEM = struct.Struct("<IHHIHH2sH4sff")  # 32 bytes (FL 20 and older)
 
 
 class FlpError(ValueError):
@@ -126,6 +210,11 @@ class Channel:
     iid: int
     name: str
     kind: str
+
+
+# The wrapper (212) of a channel as FL writes it. Without the generator bit, 0x10, FL drops the
+# channel's name and colour.
+CHANNEL_WRAPPER = bytes(8) + b"\xff" * 4 + bytes(4) + b"\x50" + bytes(35)
 
 
 def _text(data: bytes) -> str:
@@ -257,7 +346,7 @@ def patch_soundfont_blob(blob: bytes, sf2_path: str, *, release: int | None = No
         vpos = _SF2_HEADER_BYTES
     else:
         vpos, _path_start, path_end = span
-    encoded = sf2_path.encode("utf-8")
+    encoded = wine.for_fl(sf2_path).encode("utf-8")
     patched = blob[:vpos] + _encode_varint(len(encoded)) + encoded + blob[path_end:]
     if release is not None:
         patched = set_soundfont_release(patched, release)
@@ -455,7 +544,9 @@ class Flp:
         *,
         updates: list[tuple[int, bytes, int | None]] | None = None,
         drop_ids: set[int] | None = None,
+        fresh: bool = False,
     ) -> int:
+        """`fresh` leaves the seed's own sound behind: its switch, level, filter and envelopes."""
         limit = self._max_insert()
         if not 0 <= insert <= limit:
             raise FlpError(f"insert must be 0-{limit}")
@@ -466,6 +557,12 @@ class Flp:
             for e in self.events[start:stop]
             if not drop_ids or e.id not in drop_ids
         ]
+        if fresh:
+            for eid, values in _NEW_CHANNEL.items():
+                mine = [e for e in block if e.id == eid]
+                for e, data in zip(mine, values, strict=False):
+                    if len(e.data) == len(data):
+                        e.data, e.raw = data, None
         iid = max(spans, default=-1) + 1
         block[0] = Event(NEW_CHAN, struct.pack("<H", iid))
 
@@ -542,7 +639,7 @@ class Flp:
             color,
             volume,
             pan,
-            updates=[(SAMPLE_PATH, _utf16(sample), 170)],
+            updates=[(SAMPLE_PATH, _utf16(wine.for_fl(sample)), 170)],
         )
 
     def add_plugin_from_fst(
@@ -819,37 +916,6 @@ class Flp:
         old = [ev.data[k : k + size] for k in range(0, len(ev.data), size)]
         if not old and size in (60, 80, 88) and not synthesize:
             raise FlpError("the template playlist needs one clip to build on")
-        if old:
-            seed = old[0]
-        elif size in (60, 80, 88):
-            head = struct.pack(
-                "<IHHIHH2sH4s",
-                0,
-                PL_BASE,
-                PL_BASE,
-                0,
-                0,
-                0,
-                bytes([120, 0]),
-                64,
-                bytes([64, 100, 128, 128]),
-            )
-            tail = _FL24_PL_TAIL if size == 80 else (_FL26_PL_TAIL if size == 88 else b"")
-            seed = head + b"\xff" * 8 + struct.pack("<I", 1) + b"\x00" * 24 + tail
-        else:
-            seed = OLD_ITEM.pack(
-                0,
-                PL_BASE,
-                PL_BASE,
-                0,
-                0,
-                0,
-                bytes([120, 0]),
-                64,
-                bytes([64, 100, 128, 128]),
-                -1.0,
-                -1.0,
-            )
         start = 0
         if mode == "append" and old:
             start = max(
@@ -858,24 +924,97 @@ class Flp:
             start = -(-start // (4 * self.ppq)) * 4 * self.ppq  # next bar line
         elif mode not in ("append", "replace", "merge"):
             raise FlpError("playlist mode must be append, merge or replace")
-        new = []
-        for idx, (pos, iid, length, track) in enumerate(items, start=1):
-            if not 1 <= track <= 500:
-                raise FlpError("playlist track must be 1-500")
-            rec = bytearray(seed)
-            struct.pack_into("<IHHI", rec, 0, start + pos, PL_BASE, PL_BASE + iid, length)
-            struct.pack_into("<HH", rec, 12, 500 - track, 0)
-            if not old and size >= 60:
-                struct.pack_into("<I", rec, 32, idx)
-            new.append(bytes(rec))
-        merged = (old if mode in ("append", "merge") else []) + new
-        merged.sort(
-            key=lambda r: (struct.unpack_from("<I", r)[0], -struct.unpack_from("<H", r, 12)[0])
-        )
-        ev.data, ev.raw = b"".join(merged), None
+        kept = old if mode in ("append", "merge") else []
+        first = self._next_clip_number(kept, size)
+        # What a newer FL adds to a record is kept by cloning a pattern clip it wrote. The first
+        # record is often an audio or automation clip, cut and faded, so only a whole one will do.
+        seed = next((r for r in old if _is_whole_pattern(r)), None)
+        new = [
+            _clip_record(size, start + pos, PL_BASE + iid, length, track, first + k, seed=seed)
+            for k, (pos, iid, length, track) in enumerate(items)
+        ]
+        self._write_clips(ev, kept + new)
         if new:
             self.set_song_mode(True)
         return len(new)
+
+    @staticmethod
+    def _next_clip_number(records: list[bytes], size: int) -> int:
+        if size < 60:
+            return 1
+        return max((struct.unpack_from("<I", r, 32)[0] for r in records), default=0) + 1
+
+    @staticmethod
+    def _write_clips(ev: Event, records: list[bytes]) -> None:
+        records.sort(
+            key=lambda r: (struct.unpack_from("<I", r)[0], -struct.unpack_from("<H", r, 12)[0])
+        )
+        ev.data, ev.raw = b"".join(records), None
+
+    def add_audio_clip(
+        self,
+        sample: str,
+        position: int,
+        length: int,
+        track: int,
+        *,
+        name: str | None = None,
+        insert: int = 0,
+        color: tuple[int, int, int] | None = None,
+        volume: float | None = None,
+        pan: float | None = None,
+        gain_db: float = 0.0,
+        offset_s: float = 0.0,
+        seconds: float | None = None,
+        arrangement: int = 0,
+    ) -> int:
+        """Place `sample` in the playlist as an audio clip (ticks); returns its channel id.
+
+        The clip plays the file at its own speed from `offset_s` seconds in, and stops after
+        `length` ticks. FL keeps that cut in milliseconds, so set the tempo first, and pass
+        `seconds` (how long `length` lasts) when the tempo changes under the clip. `gain_db` is
+        the clip's gain, which projects of FL 20 and older do not have."""
+        ev = self._playlist_event(arrangement)
+        size = self._record_size(ev.data)
+        if position < 0 or length < 1 or not 0 <= offset_s < math.inf:
+            raise FlpError("an audio clip needs position >= 0, length >= 1 (ticks), offset_s >= 0")
+        if seconds is not None and not 0 < seconds < math.inf:
+            raise FlpError("seconds is how long the audio clip lasts and must be above 0")
+        if not math.isfinite(gain_db):
+            raise FlpError("the gain of an audio clip must be a number in dB")
+        begin = 1000.0 * offset_s
+        if seconds is None:
+            seconds = length * 60.0 / (self.ppq * self.tempo)
+        span = (begin, begin + 1000.0 * seconds)
+        gain = 10 ** (max(-60.0, min(12.0, float(gain_db))) / 20)
+        if size < 60 and abs(gain_db) > 0.005:
+            raise FlpError("clip gain needs a project saved by FL Studio 21 or newer")
+        _clip_record(size, position, 0, length, track, 1)  # a bad track fails before any change
+        seeds = [c.iid for c in self.channels() if c.kind in ("audio", "sampler")]
+        if not seeds:
+            raise FlpError(
+                "the template needs one Sampler channel (it can be empty) to build audio clips"
+            )
+        iid = self._clone_channel_block(
+            seeds[0],
+            name or Path(sample.replace("\\", "/")).stem,
+            insert,
+            color,
+            volume,
+            pan,
+            updates=[
+                (CHAN_TYPE, b"\x04", None),
+                (CHAN_PARAMS, AUDIO_CLIP_DEFAULTS, None),
+                (SAMPLE_PATH, _utf16(wine.for_fl(sample)), 170),
+            ],
+            fresh=True,
+        )
+        old = [ev.data[k : k + size] for k in range(0, len(ev.data), size)]
+        number = self._next_clip_number(old, size)
+        rec = _clip_record(size, position, iid, length, track, number, gain, span)
+        self._write_clips(ev, [*old, rec])
+        self.set_song_mode(True)
+        return iid
 
     def _version_major(self) -> int:
         head = self.version.split(".")[0]
@@ -1036,8 +1175,9 @@ class Flp:
     ) -> int:
         """Patch/append FLP_InitEvents (id=225, 12-byte <IIi) records keyed by (insert, param_lo).
 
-        param_lo: 0x1fc0=fader (12800=0 dB), 0x1fc1=pan (-6400..6400), 0x1fc2=stereo sep,
-        0x2000+dst=send level to insert dst (0..12800).
+        param_lo: 0x1fc0=fader (12800=0 dB), 0x1fc1=pan (-6400..6400), 0x1fc2=stereo sep
+        (64=mono, -64=side doubled, see `stereo_raw`), 0x2000+dst=send level to insert dst
+        (0..12800).
         """
         ev = self.first(INIT_EVENTS)
         if ev is None:
@@ -1083,11 +1223,11 @@ class Flp:
 
     def set_mixer_stereo(self, insert: int, separation: float) -> int:
         """Set offline mixer stereo separation (-1.0 merged .. +1.0 separated) in InitEvents."""
-        raw = max(-6400, min(6400, int(round(float(separation) * 6400))))
-        return self.patch_init_events({(insert, 0x1FC2): raw})
+        return self.patch_init_events({(insert, 0x1FC2): stereo_raw(separation)})
 
     def set_mixer_send(self, src_insert: int, dst_insert: int, level: float) -> int:
         """Set offline mixer send level (0.0..1.0 -> 0..12800) from src_insert to dst_insert."""
+        self._route(int(src_insert), int(dst_insert))
         raw = max(0, min(12800, int(round(max(0.0, min(1.0, float(level))) * 12800))))
         return self.patch_init_events({(src_insert, 0x2000 + int(dst_insert)): raw})
 
@@ -1101,7 +1241,9 @@ class Flp:
         stereo: float | None = None,
         sends: dict[int, float] | None = None,
     ) -> dict[str, Any]:
-        """Configure a mixer insert offline (name, fader dB, pan, stereo sep, sends) in 1 call."""
+        """Configure a mixer insert offline (name, fader dB, pan, stereo sep, sends) in 1 call.
+
+        `sends` is `{target insert: level}`, level 0 to 1 on FL's fader curve, 1 = 0 dB."""
         updates: dict[tuple[int, int], int] = {}
         if gain_db is not None:
             raw_v = max(0, min(16000, int(round(12800 * fader_position(gain_db)))))
@@ -1109,67 +1251,158 @@ class Flp:
         if pan is not None:
             updates[(insert, 0x1FC1)] = max(-6400, min(6400, int(round(float(pan) * 6400))))
         if stereo is not None:
-            updates[(insert, 0x1FC2)] = max(-6400, min(6400, int(round(float(stereo) * 6400))))
+            updates[(insert, 0x1FC2)] = stereo_raw(stereo)
         for dst, lvl in (sends or {}).items():
+            self._route(insert, int(dst))
             raw_s = max(0, min(12800, int(round(max(0.0, min(1.0, float(lvl))) * 12800))))
             updates[(insert, 0x2000 + int(dst))] = raw_s
         renamed = self.rename_insert(insert, name) if name is not None else False
         patched = self.patch_init_events(updates) if updates else 0
         return {"insert": insert, "renamed": renamed, "patched_init_events": patched}
 
+    def _route(self, insert: int, target: int) -> None:
+        """Open the route from one insert to another; FL ignores a send level without it."""
+        blocks = [i for i, e in enumerate(self.events) if e.id == INSERT_FLAGS]
+        if not blocks:  # every project FL saves has them
+            return
+        if not (0 <= insert < len(blocks) and 0 <= target < len(blocks)):
+            raise FlpError(
+                f"cannot send mixer insert {insert} to {target}: the project has the inserts "
+                f"0..{len(blocks) - 1}"
+            )
+        if insert == 0 or insert == target:
+            why = "to itself" if insert else "anywhere: it is the master"
+            raise FlpError(f"cannot send mixer insert {insert} {why}")
+        for i in range(blocks[insert], len(self.events)):
+            ev = self.events[i]
+            if ev.id == INSERT_ROUTES:
+                routes = bytearray(ev.data.ljust(target + 1, b"\x00"))
+                routes[target] = 1
+                ev.data, ev.raw = bytes(routes), None
+                return
+            if ev.id in (INSERT_OUTPUT, 165):
+                routes = bytearray(target + 1)
+                routes[0] = routes[target] = 1
+                self.events.insert(i, Event(INSERT_ROUTES, bytes(routes)))
+                return
+
+    def _insert_effect(
+        self, insert: int, name: str
+    ) -> tuple[Event | None, int, tuple[int, int] | None]:
+        """(state event, slot) of the effect `name` on an insert, and (event index, slot) of the
+        first free slot."""
+        blocks = [i for i, e in enumerate(self.events) if e.id == INSERT_FLAGS]
+        if not 0 <= insert < len(blocks):
+            raise FlpError(f"mixer insert {insert} is not in the project (0..{len(blocks) - 1})")
+        free: tuple[int, int] | None = None
+        begin = blocks[insert] + 1
+        for i in range(begin, len(self.events)):
+            if self.events[i].id == INSERT_OUTPUT:
+                break
+            if self.events[i].id != SLOT_END:
+                continue
+            slot = struct.unpack("<H", self.events[i].data)[0]
+            held = {e.id: e for e in self.events[begin:i]}
+            begin = i + 1
+            if PLUGIN_NAME not in held:
+                free = free or (i, slot)
+            elif _text(held[PLUGIN_NAME].data) == name and PLUGIN_PARAMS in held:
+                return held[PLUGIN_PARAMS], slot, free
+        return None, -1, free
+
+    def set_insert_effect(self, insert: int, name: str, state: bytes) -> int:
+        """Give a mixer insert the effect `name` with the plugin state `state`; returns its slot.
+
+        An effect of that name that is already on the insert is changed, otherwise the first free
+        slot takes it."""
+        held, slot, free = self._insert_effect(insert, name)
+        if held is not None:
+            held.data, held.raw = state, None
+            return slot
+        if free is None:
+            raise FlpError(f"mixer insert {insert} has no free effect slot for {name}")
+        at, slot = free
+        self.events[at:at] = [
+            Event(PLUGIN_NAME, _utf16(name)),
+            Event(PLUGIN_FLAGS, struct.pack("<5I", insert, slot, 2, 0, 0x140) + bytes(32)),
+            Event(155, bytes(4)),
+            Event(CHAN_COLOR, bytes.fromhex("48515600")),
+            *([Event(41, b"\x00")] if self._version_major() >= 21 else []),
+            Event(PLUGIN_PARAMS, state),
+        ]
+        return slot
+
+    def set_insert_eq(self, insert: int, bands: list[dict[str, Any]]) -> int:
+        """A Fruity Parametric EQ 2 on a mixer insert; see `eq2_state` for the bands."""
+        return self.set_insert_effect(insert, EQ2_NAME, eq2_state(bands))
+
+    def set_insert_compressor(self, insert: int, **settings: Any) -> int:
+        """A Fruity Compressor on a mixer insert; see `compressor_state` for the settings."""
+        return self.set_insert_effect(insert, COMP_NAME, compressor_state(**settings))
+
     def patch_fruity_reeverb2(
         self,
         *,
+        insert: int | None = None,
         occurrence: int = 0,
         highcut_hz: float | None = None,
         lowcut_hz: float | None = None,
         size: float | None = None,
         diffusion: int | None = None,
         decay_s: float | None = None,
-        predelay_ms: int | None = None,
-        wet: int | None = None,
-        mod: int | None = None,
+        predelay_ms: float | None = None,
+        damping_hz: float | None = None,
+        wet: float | None = None,
+        mod: float | None = None,
         send_bus: bool = False,
     ) -> list[int] | None:
-        """Patch Fruity Reeverb 2 binary state (event 213, 16x int32 + tail) offline.
+        """Set a Fruity Reeverb 2 offline; returns its raw state, None when there is none.
 
-        When `send_bus=True`, `wet` is clamped to `100..125` (default `115`) so a dedicated
-        reverb send bus never loses its wet return.
+        With `insert` it is the one on that mixer insert, which gets one if it has none; without,
+        the one at `occurrence` in the project. `size`, `diffusion`, `wet` and `mod` are in % (a
+        size up to 1 is a share). When `send_bus=True` the dry signal is off and `wet` stays in
+        100..125 (default 115), so a reverb send never loses its return or doubles the dry sound.
         """
-        seen = 0
-        for i, ev in enumerate(self.events):
-            if ev.id == PLUGIN_NAME and "reeverb 2" in _text(ev.data).lower():
-                for j in range(i, min(len(self.events), i + 10)):
-                    pe = self.events[j]
-                    if pe.id == PLUGIN_PARAMS and len(pe.data) >= 64:
-                        if seen < occurrence:
-                            seen += 1
-                            break
-                        tail = pe.data[64:]
-                        vals = list(struct.unpack("<16i", pe.data[:64]))
-                        eff_wet = wet
-                        if send_bus:
-                            eff_wet = max(100, min(125, 115 if eff_wet is None else int(eff_wet)))
-                        elif eff_wet is not None:
-                            eff_wet = max(0, min(125, int(eff_wet)))
-                        updates = {
-                            "highcut": (
-                                None if highcut_hz is None else int(round(highcut_hz / 100.0))
-                            ),
-                            "lowcut": None if lowcut_hz is None else int(round(lowcut_hz / 10.0)),
-                            "size": None if size is None else int(round(size * 100)),
-                            "diffusion": None if diffusion is None else int(diffusion),
-                            "decay": None if decay_s is None else int(round(decay_s * 10)),
-                            "predelay": None if predelay_ms is None else int(predelay_ms),
-                            "wet": eff_wet,
-                            "mod": None if mod is None else int(mod),
-                        }
-                        for key, v in updates.items():
-                            if v is not None:
-                                vals[REEVERB2_FIELDS[key]] = v
-                        pe.data, pe.raw = struct.pack("<16i", *vals) + tail, None
-                        return vals
-        return None
+        if insert is not None:
+            ev = self._insert_effect(insert, REEVERB2_NAME)[0]
+            if ev is None:
+                self.set_insert_effect(insert, REEVERB2_NAME, REEVERB2_DEFAULTS)
+                ev = self._insert_effect(insert, REEVERB2_NAME)[0]
+        else:
+            found = []
+            for i, e in enumerate(self.events):
+                if e.id == PLUGIN_NAME and "reeverb 2" in _text(e.data).lower():
+                    states = (x for x in self.events[i : i + 10] if x.id == PLUGIN_PARAMS)
+                    found += [x for x in states if len(x.data) >= 56][:1]
+            ev = found[occurrence] if occurrence < len(found) else None
+        if ev is None:
+            return None
+        count = min(16, len(ev.data) // 4)
+        vals = list(struct.unpack_from(f"<{count}i", ev.data))
+        tail = bytearray(ev.data[4 * count :])
+        if send_bus:
+            wet = max(100, min(125, 115 if wet is None else wet))
+        if size is not None and size <= 1:
+            size *= 100
+        updates = {
+            "lowcut": lowcut_hz,
+            "highcut": None if highcut_hz is None else highcut_hz / 100,
+            "predelay": None if predelay_ms is None else predelay_ms * 192 / 500,
+            "size": size,
+            "diffusion": diffusion,
+            "decay": None if decay_s is None else decay_s * 10,
+            "damping": None if damping_hz is None else damping_hz / 100,
+            "dry": 0 if send_bus else None,
+            "wet": None if wet is None else max(0, min(125, wet)) * 1.28,
+            "mod": None if mod is None else mod * 20.48,
+        }
+        for key, value in updates.items():
+            if value is not None and REEVERB2_FIELDS[key] < count:
+                vals[REEVERB2_FIELDS[key]] = round(value)
+        if predelay_ms is not None and tail:
+            tail[0] = 0
+        ev.data, ev.raw = struct.pack(f"<{count}i", *vals) + bytes(tail), None
+        return vals
 
     def add_sampler_from_donor(
         self,
@@ -1204,7 +1437,7 @@ class Flp:
             block.append(Event(eid, data))
 
         _put(CHAN_NAME, _utf16(name))
-        _put(SAMPLE_PATH, _utf16(str(Path(sample))))
+        _put(SAMPLE_PATH, _utf16(wine.for_fl(Path(sample))))
         if insert > 255 or any(e.id == CHAN_ROUTE_16 for e in block):
             block[:] = [e for e in block if e.id != CHAN_ROUTE]
             _put(CHAN_ROUTE_16, struct.pack("<H", insert))
@@ -1256,6 +1489,135 @@ class Flp:
         else:
             target_pat = self.set_automation({REC_TEMPO: lane}, arrangement=arrangement)["pattern"]
         return {"base_bpm": ordered[0][1], "points": len(ordered), "pattern": target_pat}
+
+    def _hidden_arrangement(self) -> Event | None:
+        """The first arrangement when none has number 0, which is the one FL opens."""
+        arrs = [ev for ev in self.events if ev.id == NEW_ARR]
+        if self.first(CURRENT_ARR) is not None or any(not any(ev.data) for ev in arrs):
+            return None
+        return arrs[0] if arrs else None
+
+    def _blank_samplers(self) -> dict[int, Event]:
+        """Channels whose Sampler settings are all zero: FL plays them as silence."""
+        out: dict[int, Event] = {}
+        for iid, (s, e) in self._channel_spans().items():
+            for ev in self.events[s:e]:
+                if ev.id == CHAN_PARAMS and not any(ev.data):
+                    out[iid] = ev
+        return out
+
+    def mend(self) -> list[str]:
+        """Put right what makes FL open a hand-written template as silence or drop the names in it;
+        what was done.
+
+        FL Studio never writes any of these faults (101 saved projects), but the starter templates
+        of earlier FL-MCP versions have them. A project FL saved comes back unchanged."""
+        done = []
+        arr = self._hidden_arrangement()
+        if arr is not None:
+            arr.data, arr.raw = struct.pack("<H", 0), None
+            at = next(i for i, ev in enumerate(self.events) if ev is arr) + 1
+            if at < len(self.events) and self.events[at].id == CHAN_NAME:
+                self.events[at] = Event(ARR_NAME, self.events[at].data)
+            done.append("the arrangement got number 0, the one FL opens")
+        blank = self._blank_samplers()
+        for ev in blank.values():
+            ev.data, ev.raw = SAMPLER_DEFAULTS, None
+        if blank:
+            done.append(f"{len(blank)} Sampler channels with blank settings got FL's defaults")
+        bare = [
+            ev
+            for s, e in self._channel_spans().values()
+            for ev in self.events[s:e]
+            if ev.id == PLUGIN_FLAGS and not any(ev.data)
+        ]
+        for ev in bare:
+            ev.data, ev.raw = CHANNEL_WRAPPER, None
+        if bare:
+            done.append(f"{len(bare)} channels keep their names and colours in FL")
+        stray, in_mixer = [], False
+        for k in range(self._first_arrangement(), len(self.events)):
+            eid = self.events[k].id
+            in_mixer = eid == INSERT_FLAGS or (in_mixer and eid != INSERT_OUTPUT)
+            if eid == CHAN_NAME and not in_mixer:
+                stray.append(k)
+        for k in reversed(stray):
+            del self.events[k]
+        if stray:
+            done.append("a name that belongs to nothing is gone: FL gave it to the last channel")
+        if not any(ev.id == INSERT_FLAGS for ev in self.events):
+            self._add_mixer()
+            done.append("the mixer got its inserts, so names, sends and effects reach FL")
+        return done
+
+    def _add_mixer(self) -> None:
+        """Write the empty mixer FL saves with every project: 126 inserts and the current one."""
+        blocks = []
+        for n in range(127):
+            plays = 0 < n < 126  # into the master
+            blocks += [
+                Event(INSERT_FLAGS, struct.pack("<III", 0, 0x4C if plays else 0x0C, 0)),
+                *(Event(SLOT_END, struct.pack("<H", slot)) for slot in range(10)),
+                Event(INSERT_ROUTES, bytes([plays])),
+                Event(165, bytes(4)),
+                Event(154, b"\xff" * 4),
+                Event(INSERT_OUTPUT, b"\xff" * 4 if n else bytes(4)),
+            ]
+        at = next((k for k, ev in enumerate(self.events) if ev.id == INIT_EVENTS), None)
+        at = self._first_arrangement() if at is None else at
+        self.events[at:at] = blocks
+
+    def muted_tracks(self, arrangement: int = 0) -> set[int]:
+        """Playlist tracks that are switched off."""
+        start, stop = self._arrangement_bounds(arrangement)
+        return {
+            struct.unpack_from("<I", ev.data)[0]
+            for ev in self.events[start:stop]
+            if ev.id == TRACK_DATA and len(ev.data) > 12 and not ev.data[12]
+        }
+
+    def silence_causes(self) -> list[str]:
+        """What in the file makes FL play part of it, or all of it, as silence."""
+        out = []
+        if self._hidden_arrangement() is not None:
+            out.append("no arrangement has number 0: FL opens an empty playlist")
+        blank = self._blank_samplers()
+        if blank:
+            out.append(f"{len(blank)} Sampler channels have blank settings and play silence")
+        if self.first(PLAYLIST) is None:
+            return out
+        items = self.playlist_items()
+        muted = sorted(self.muted_tracks() & {it["track"] for it in items})
+        if muted:
+            out.append(f"clips on muted playlist tracks stay silent: {', '.join(map(str, muted))}")
+        data = self._playlist_event(0).data
+        size = self._record_size(data)
+        audio = {c.iid for c in self.channels() if c.kind == "audio"}
+        gone = sum(
+            struct.unpack_from("<H", data, k + 6)[0] in audio
+            and struct.unpack_from("<f", data, k + CLIP_GAIN_AT)[0] == 0
+            for k in (range(0, len(data), size) if size >= 60 else ())
+        )
+        if gone:
+            out.append(f"{gone} audio clips have a gain of 0 and play silence")
+        off = sum(
+            bool(struct.unpack_from("<H", data, k + CLIP_FLAGS_AT)[0] & CLIP_MUTED)
+            for k in range(0, len(data), size)
+        )
+        if off:
+            out.append(f"{off} playlist clips are muted and stay silent")
+        return out
+
+    def set_channel_enabled(self, iid: int, on: bool) -> None:
+        """Switch a channel on or off (the green light in the Channel Rack)."""
+        spans = self._channel_spans()
+        if iid not in spans:
+            raise FlpError(f"channel id {iid} not found")
+        s, e = spans[iid]
+        ev = next((x for x in self.events[s:e] if x.id == CHAN_ENABLED), None)
+        if ev is None:
+            raise FlpError(f"channel {iid} has no on/off event to change")
+        ev.data, ev.raw = bytes([1 if on else 0]), None
 
     def set_song_mode(self, song: bool = True) -> None:
         """Song mode plays the playlist; in pattern mode FL plays and renders one pattern only."""
@@ -1440,6 +1802,7 @@ class Flp:
             warnings.append(
                 f"'end' marker at tick {end_m['position']} extends past arrangement end {max_tick}"
             )
+        warnings += self.silence_causes()
         empty_pats = [pid for pid, pinfo in pats.items() if pinfo["notes"] == 0 and pinfo["name"]]
         if len(pats) > 0 and len(empty_pats) == len(pats):
             warnings.append("all patterns have 0 notes")
@@ -1492,6 +1855,51 @@ def _clamp(value: float, lo: int, hi: int) -> int:
     return max(lo, min(hi, int(round(value))))
 
 
+def _clip_record(
+    size: int,
+    position: int,
+    item: int,
+    length: int,
+    track: int,
+    number: int,
+    gain: float = 1.0,
+    span: tuple[float, float] | None = None,
+    seed: bytes | None = None,
+) -> bytes:
+    """One playlist record as FL writes it for an unmuted clip without fades.
+
+    `item` is a channel id for an audio clip and PL_BASE + the pattern id for a pattern; `span`
+    is the part of the sample an audio clip plays, in ms (None = all of it, also past the end of
+    the clip). The layouts are the most common ones in 50 projects FL 10 to 25 saved. With a gain
+    of 0 an audio clip is silent. With a `seed` record everything after the track is its, but
+    for the flags (a clip can be muted or selected) and the number, which FL gives only once."""
+    if not 1 <= track <= 500:
+        raise FlpError("playlist track must be 1-500")
+    part = b"\xff" * 8 if item >= PL_BASE else struct.pack("<ff", *(span or (-1.0, -1.0)))
+    rec = struct.pack("<IHHIHH", position, PL_BASE, item, length, 500 - track, 0)
+    if seed is not None:
+        flags = struct.pack("<H", CLIP_PLAYS)
+        rec += seed[len(rec) : CLIP_FLAGS_AT] + flags + seed[CLIP_FLAGS_AT + 2 :]
+        return rec if size < 60 else rec[:32] + struct.pack("<I", number) + rec[36:]
+    rec += bytes([120, 0, 64, 0, 64, 100, 128, 128]) + part
+    if size >= 60:
+        rec += struct.pack("<I16xf4x", number, gain)
+    return rec + {80: _FL24_PL_TAIL, 88: _FL26_PL_TAIL}.get(size, b"")
+
+
+def _is_whole_pattern(record: bytes) -> bool:
+    whole = (b"\xff" * 8, struct.pack("<ff", -1.0, -1.0))
+    return struct.unpack_from("<H", record, 6)[0] >= PL_BASE and record[24:32] in whole
+
+
+def stereo_raw(separation: float) -> int:
+    """FL's raw stereo separation for -1.0 (mono) .. 1.0 (the side signal doubled).
+
+    FL counts the other way round: 64 is mono, 0 leaves the sound alone and -64 doubles the
+    side. It does not stop at -64: -512 made the side nine times as loud in a render."""
+    return _clamp(-float(separation) * 64, -64, 64)
+
+
 def automation_target(
     target: str, channels: dict[str, int] | None = None
 ) -> tuple[int, Callable[[float], int]]:
@@ -1516,6 +1924,8 @@ def automation_target(
             rid = ((0x7000 + insert * 0x40) << 16) | INSERT_PARAMS[param.lower()]
             if param.lower() == "vol":
                 return rid, lambda v: _clamp(12800 * fader_position(v), 0, 16000)
+            if param.lower() == "stereo":
+                return rid, stereo_raw
             return rid, lambda v: _clamp(v * 6400, -6400, 6400)
         if kind == "channel":
             name, _, param = rest.rpartition(":")
@@ -1552,6 +1962,79 @@ def describe_automation_id(rid: int) -> str:
         if name:
             return f"channel:{hi}:{name}"
     return f"raw:0x{rid:08x}"
+
+
+def _within(what: str, value: Any, low: float, high: float) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        number = math.nan
+    if not low <= number <= high:
+        raise FlpError(f"{what} must be a number from {low:g} to {high:g}, not {value!r}")
+    return number
+
+
+def eq2_state(bands: list[dict[str, Any]]) -> bytes:
+    """The state of a Fruity Parametric EQ 2 with up to seven bands.
+
+    A band is `{"hz", "db", "type", "octaves", "slope"}`. `type` is peak (default), low_shelf,
+    high_shelf, low_pass or high_pass; `octaves` is a peak's width at half its gain (default 1);
+    `slope` is a pass filter's 12, 24, 36 or 48 dB per octave (default 12), -3 dB at `hz`."""
+    if not isinstance(bands, list) or not 1 <= len(bands) <= EQ2_BANDS:
+        raise FlpError(f"an EQ takes a list of 1 to {EQ2_BANDS} bands")
+    v = list(_EQ2_FLAT)
+    for n, band in enumerate(bands):
+        known = {"hz", "db", "type", "octaves", "slope"}
+        if not isinstance(band, dict) or "hz" not in band or set(band) - known:
+            raise FlpError(f"EQ band {n + 1} needs 'hz' and takes only {', '.join(sorted(known))}")
+        kind = str(band.get("type") or "peak")
+        if kind not in EQ2_TYPES:
+            raise FlpError(f"EQ band type must be one of {', '.join(EQ2_TYPES)}, not '{kind}'")
+        slope = band.get("slope") or 12
+        if slope not in EQ2_SLOPES:
+            raise FlpError("EQ slope must be 12, 24, 36 or 48 (dB per octave)")
+        hz = _within("EQ hz", band["hz"], 20, 20000)
+        width = 36000  # for a pass filter this is the one without a bump at the corner
+        if kind == "peak":
+            octaves = _within("EQ octaves", band.get("octaves") or 1, 0.1, 5)
+            width = round((octaves - 0.1) / 4.9 * 65536)
+        cut = kind.endswith("_pass")
+        if cut and band.get("db"):
+            raise FlpError(f"a {kind} band has no db")
+        if not cut and band.get("db") is None:
+            raise FlpError(f"EQ band {n + 1} ({kind}) needs 'db', from -18 to 18")
+        v[n] = 0 if cut else round(100 * _within("EQ db", band.get("db"), -18, 18))
+        v[7 + n] = round(65536 * math.log2(hz / 20) / math.log2(1000))
+        v[14 + n] = width
+        v[21 + n] = EQ2_TYPES[kind]
+        v[28 + n] = EQ2_SLOPES[slope] if cut else 0
+    return struct.pack("<88i", 8, *v, *v, *_EQ2_VIEW) + bytes(2)
+
+
+def compressor_state(
+    *,
+    threshold_db: float,
+    ratio: float,
+    attack_ms: float = 10,
+    release_ms: float = 100,
+    gain_db: float = 0,
+    knee: str = "medium",
+) -> bytes:
+    """The state of a Fruity Compressor. `gain_db` is its make-up gain."""
+    if knee not in COMP_KNEES:
+        raise FlpError(f"compressor knee must be one of {', '.join(COMP_KNEES)}")
+    return struct.pack(
+        "<9i",
+        3,
+        round(10 * _within("compressor threshold_db", threshold_db, -60, 0)),
+        round(10 * _within("compressor ratio", ratio, 1, 30)),
+        round(10 * _within("compressor gain_db", gain_db, -30, 30)),
+        round(10 * _within("compressor attack_ms", attack_ms, 0, 400)),
+        round(_within("compressor release_ms", release_ms, 1, 4000)),
+        COMP_KNEES[knee],
+        1,
+        0,
+    )
 
 
 def automation_lanes(
@@ -1598,6 +2081,102 @@ def note_record(
     return NOTE.pack(
         position, flags, channel, length, key, 0, 120, 0, 64, 0, 64, velocity, 128, 128
     )
+
+
+def _full_path(path: str) -> str:
+    """FL looks for a relative path in other folders than the server. FL's own %folder% names
+    stay as they are."""
+    if not path or path.startswith("%"):
+        return path
+    return str(wine.from_fl(path).expanduser().absolute())
+
+
+def _sample_seconds(path: str) -> float:
+    try:
+        import soundfile
+
+        return float(soundfile.info(path).duration)
+    except Exception:
+        pass
+    try:
+        with contextlib.closing(wave.open(path, "rb")) as fh:
+            return fh.getnframes() / fh.getframerate()
+    except (OSError, EOFError, wave.Error, ZeroDivisionError):
+        raise FlpError(f"cannot read the length of '{path}': pass length") from None
+
+
+def _seconds_at(tempo: list[tuple[int, float]], tick: float, ppq: int) -> float:
+    """Song time at `tick`, with `tempo` as (tick, bpm) steps from tick 0."""
+    total, (at, bpm) = 0.0, tempo[0]
+    for nxt, new in tempo[1:]:
+        if nxt >= tick:
+            break
+        total, at, bpm = total + (nxt - at) * 60.0 / (ppq * bpm), nxt, new
+    return total + (tick - at) * 60.0 / (ppq * bpm)
+
+
+def _tick_at(tempo: list[tuple[int, float]], seconds: float, ppq: int) -> float:
+    """The inverse of `_seconds_at`."""
+    at, bpm = tempo[0]
+    for nxt, new in tempo[1:]:
+        span = (nxt - at) * 60.0 / (ppq * bpm)
+        if span >= seconds:
+            break
+        seconds, at, bpm = seconds - span, nxt, new
+    return at + seconds * ppq * bpm / 60.0
+
+
+def _add_score_audio(
+    flp: Flp,
+    specs: list[dict[str, Any]],
+    ticks_per_unit: float,
+    tempo: list[tuple[int, float]],
+) -> list[dict]:
+    """Place the `audio` files of a score as audio clips, one playlist track per mixer insert."""
+    muted, used = flp.muted_tracks(), {it["track"] for it in flp.playlist_items()}
+    tracks: dict[int, int] = {}
+    placed = []
+    for spec in specs:
+        path = _full_path(str(spec.get("wav") or spec.get("sample") or ""))
+        if not path:
+            raise FlpError("an audio clip needs 'wav': the path of the file")
+        if not path.startswith("%") and not Path(path).is_file():
+            raise FlpError(f"no audio file at '{path}'")
+        insert = int(spec.get("insert", 0))
+        offset = float(spec.get("offset_s") or 0.0)
+        start = int(round(float(spec.get("start") or 0.0) * ticks_per_unit))
+        begin = _seconds_at(tempo, start, flp.ppq)
+        try:
+            lasts = _sample_seconds(path)
+        except FlpError:
+            if spec.get("length") is None:
+                raise
+            lasts = math.inf  # a format only FL reads
+        if offset >= lasts:
+            raise FlpError(f"offset_s {offset:g} is past the end of '{path}' ({lasts:.2f} s)")
+        if spec.get("length") is not None:
+            ticks = int(round(float(spec["length"]) * ticks_per_unit))
+        else:
+            ticks = int(round(_tick_at(tempo, begin + lasts - offset, flp.ppq))) - start
+        if insert not in tracks:
+            free = (t for t in range(2, 501) if t not in used and t not in muted)
+            tracks[insert] = next(free, 500)
+            used.add(tracks[insert])
+        track = int(spec.get("track") or tracks[insert])
+        iid = flp.add_audio_clip(
+            path,
+            start,
+            ticks,
+            track,
+            name=spec.get("name"),
+            insert=insert,
+            pan=spec.get("pan"),
+            gain_db=float(spec.get("gain_db") or 0.0),
+            offset_s=offset,
+            seconds=_seconds_at(tempo, start + ticks, flp.ppq) - begin,
+        )
+        placed.append({"channel": iid, "track": track, "ticks": [start, start + ticks]})
+    return placed
 
 
 def _find_soundfont_fst() -> Path | None:
@@ -1668,6 +2247,7 @@ def build(
     from fl_mcp.produce import GROUP_COLORS, detect_roles
 
     flp = Flp.open(template)
+    mended = flp.mend()
     chans = flp.channels()
     found, unmatched = detect_roles([c.name for c in chans])
     iids = {r: chans[i].iid for r, i in found.items()}
@@ -1758,6 +2338,7 @@ def build(
         "unmatched_channels": unmatched,
         "created": created,
         "tempo": plan.bpm,
+        **({"mended": mended} if mended else {}),
     }
 
 
@@ -1785,12 +2366,15 @@ def build_from_score(
       - `sections`: list of `[pos, name]`
       - `time_unit`: `'seconds'` (default) or `'beats'`
       - `channels`: list of channel dicts (`name`, `kind`: `'sf2'|'wav'|'sampler'`, `sf2`/`wav`,
-        `insert`, `level_db`, `pan`, `color`, `sf2_release`, `events`: `[[start, dur, midi, vel]]`,
+        `insert`, `level_db`, `pan`, `color`, `enabled`, `sf2_release`,
+        `events`: `[[start, dur, midi, vel]]`,
         optional `mode` (an `articulation.MODES` name; applies acoustic physics), `pre_ms`, `lo`,
         `hi`, `min_ring`, `audit_mel` (melody-vs-chord audit))
       - `chords`: optional `[[t0_sec, t1_sec, "Am7"], ...]` (pedal / let-ring boundaries + audit)
       - `chord_bounds`: optional extra chord-change times in seconds
-      - `inserts`: optional dict `{insert_idx: {name, gain_db, pan, stereo, sends}}`
+      - `audio`: optional files placed as audio clips: `{wav, start, length, offset_s, insert,
+        name, pan, gain_db, track}` (start and length in the score's time unit)
+      - `inserts`: optional dict `{insert_idx: {name, gain_db, pan, stereo, sends, eq, comp}}`
       - `hall`: optional dict for `patch_fruity_reeverb2(..., send_bus=True)`
       - `automation`: optional list of `{target, points: [[time, value]], curve}` in the score's
         time unit (see `automation_target` for targets and units)
@@ -1803,6 +2387,7 @@ def build_from_score(
     )
 
     flp = Flp.open(template)
+    mended = flp.mend()
     bpm = float(score.get("tempo") or 120.0)
     flp.set_tempo(bpm)
     ppq = flp.ppq
@@ -1810,8 +2395,9 @@ def build_from_score(
     ticks_per_unit = (ppq * (bpm / 60.0)) if unit == "seconds" else float(ppq)
 
     ch_specs: list[dict[str, Any]] = list(score.get("channels") or [])
-    if not ch_specs:
-        raise FlpError("score needs at least one channel in 'channels'")
+    audio_specs: list[dict[str, Any]] = list(score.get("audio") or [])
+    if not ch_specs and not audio_specs:
+        raise FlpError("score needs at least one channel in 'channels' or one file in 'audio'")
 
     # Optional ensemble harmony solver (E20) when working in seconds
     raw_by_ch = {
@@ -1885,7 +2471,7 @@ def build_from_score(
             default_db = 20.0 * math.log10((11.0 ** (10000.0 / 12800.0) - 1.0) / 10.0)
             vol = max(0.0, min(1.0, fader_position(default_db + float(spec["level_db"]))))
         if kind in ("wav", "sampler"):
-            sample_path = str(spec.get("wav") or spec.get("sample") or "")
+            sample_path = _full_path(str(spec.get("wav") or spec.get("sample") or ""))
             if not sample_path:
                 raise FlpError(f"channel '{label}' (kind={kind}) needs 'wav' or 'sample' path")
             if has_local_sampler:
@@ -1914,6 +2500,8 @@ def build_from_score(
                         struct.pack_into("<I", buf, 4, round(vol * 12800))
                         ev.data, ev.raw = bytes(buf), None
         ch_iids[key] = iid
+        if spec.get("enabled") is False:
+            flp.set_channel_enabled(iid, False)
         flp.rename_insert(insert, label)
 
     # Apply offline mixer inserts & optional send-bus Reeverb 2
@@ -1927,19 +2515,36 @@ def build_from_score(
                 stereo=ins_cfg.get("stereo"),
                 sends=ins_cfg.get("sends"),
             )
+            if ins_cfg.get("eq"):
+                flp.set_insert_eq(int(ins_k), ins_cfg["eq"])
+            if ins_cfg.get("comp"):
+                try:
+                    flp.set_insert_compressor(int(ins_k), **ins_cfg["comp"])
+                except TypeError:
+                    raise FlpError(
+                        f"comp of insert {ins_k} needs threshold_db and ratio, and takes "
+                        "attack_ms, release_ms, gain_db and knee"
+                    ) from None
     if isinstance(score.get("hall"), dict):
         h = score["hall"]
-        flp.patch_fruity_reeverb2(
+        made = flp.patch_fruity_reeverb2(
+            insert=None if h.get("insert") is None else int(h["insert"]),
             highcut_hz=h.get("highcut_hz", h.get("highcut")),
             lowcut_hz=h.get("lowcut_hz", h.get("lowcut")),
             size=h.get("size"),
             diffusion=h.get("diffusion"),
             decay_s=h.get("decay_s", h.get("decay")),
             predelay_ms=h.get("predelay_ms", h.get("predelay")),
+            damping_hz=h.get("damping_hz"),
             wet=h.get("wet"),
             mod=h.get("mod"),
             send_bus=bool(h.get("send_bus", True)),
         )
+        if made is None:
+            raise FlpError(
+                "the template has no Fruity Reeverb 2 for 'hall': add 'insert', the mixer insert "
+                "that gets one"
+            )
 
     # Slice notes by sections (or build one master section if none provided)
     raw_secs = score.get("sections") or [[0.0, "Main"]]
@@ -1971,21 +2576,30 @@ def build_from_score(
             clips.append((s_start_tk, pat_iid, s_len_tk, 1))
         flp.add_marker(s_start_tk, s_name)
 
-    if clips:
+    if clips or audio_specs:
         flp.set_playlist(clips, mode="replace", synthesize=True)
 
     for ts_item in score.get("time_signatures") or []:
         t_pos, num, den = ts_item[:3]
         flp.set_time_signature(int(num), int(den), ticks=int(round(float(t_pos) * ticks_per_unit)))
 
+    tempo = [(0, bpm)]
     if score.get("tempo_map"):
         pts = [(int(round(float(p[0]) * ticks_per_unit)), float(p[1])) for p in score["tempo_map"]]
         flp.set_tempo_map(pts)
-
-    end_tk = max((c[0] + c[2] for c in clips), default=int(round(max_end_unit * ticks_per_unit)))
-    auto_report: dict[str, Any] | None = None
+        pts.sort()
+        tempo = [(0, pts[0][1]), *pts]
+    lanes: dict[int, list[tuple[int, int]]] = {}
     if score.get("automation"):
         lanes = automation_lanes(list(score["automation"]), ticks_per_unit, ppq, ch_iids)
+        if REC_TEMPO in lanes:
+            tempo = [tempo[0], *((t, v / 1000.0) for t, v in lanes[REC_TEMPO])]
+    audio_clips = _add_score_audio(flp, audio_specs, ticks_per_unit, tempo)
+
+    ends = [c[0] + c[2] for c in clips] + [c["ticks"][1] for c in audio_clips]
+    end_tk = max(ends, default=int(round(max_end_unit * ticks_per_unit)))
+    auto_report: dict[str, Any] | None = None
+    if lanes:
         # an event on or after the end tick adds a bar to the song
         auto_report = flp.set_automation(
             {rid: [(min(t, end_tk - 1), v) for t, v in pts] for rid, pts in lanes.items()}
@@ -2002,9 +2616,11 @@ def build_from_score(
         "channels": ch_iids,
         "sections": len(sec_list),
         "clips": len(clips),
+        **({"audio": audio_clips} if audio_clips else {}),
         "end_ticks": end_tk,
         "harmony_audit": harmony_audit,
         "articulation": physics,
         "melody_audit": melody_audit,
         "automation": auto_report,
+        **({"mended": mended} if mended else {}),
     }

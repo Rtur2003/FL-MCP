@@ -26,9 +26,11 @@ def _libs() -> tuple[Any, Any, Any]:
         import soundfile
         from scipy import signal
     except ImportError:
+        from fl_mcp import clients
+
         raise ValueError(
             "audio analysis needs numpy, scipy and soundfile: install fl-mcp with the audio "
-            "extra (uv tool install 'fl-mcp[audio]')"
+            f"extra ({clients.install_command('audio')})"
         ) from None
     return numpy, signal, soundfile
 
@@ -573,6 +575,11 @@ def _estimate_key(np: Any, mono: Any, fs: int) -> tuple[str, float, list[float]]
             break
         mag = np.abs(np.fft.rfft(seg * hann))[mask]
         np.add.at(chroma, midi_bins, mag * mag)
+    return _key_of(np, chroma)
+
+
+def _key_of(np: Any, chroma: Any) -> tuple[str, float, list[float]]:
+    """The key whose profile the twelve pitch classes fit best."""
     total = float(chroma.sum())
     if total <= 1e-12:
         return "C major", 0.0, [0.0] * 12
@@ -609,10 +616,9 @@ def _ort_session(model_path: Path) -> Any | None:
     return sess
 
 
-def _basic_pitch_notes(
-    np: Any, signal: Any, mono: Any, fs: int, bpm: float, max_notes: int = 128
-) -> list[list[float]] | None:
-    """Run Spotify Basic Pitch (nmp.onnx) with 30-frame overlap and onset-gated note splitting."""
+def _basic_pitch_frames(np: Any, signal: Any, mono: Any, fs: int) -> tuple[Any, ...] | None:
+    """Spotify Basic Pitch (nmp.onnx) with 30-frame overlap: the time of each frame, and per frame
+    the notes and onsets of 88 keys and the pitch in 264 thirds of a semitone."""
     from fl_mcp import paths
 
     sess = _ort_session(paths.models_dir() / "basic_pitch.onnx")
@@ -635,19 +641,17 @@ def _basic_pitch_notes(
         # Pad half-overlap at start so frame 0 aligns cleanly to t=0 without edge dropout
         y_pad = np.pad(y, (overlap_samples // 2, win_samples))
         in_name = sess.get_inputs()[0].name
-        note_chunks: list[Any] = []
-        onset_chunks: list[Any] = []
-        chunk_times: list[Any] = []
+        kept: list[tuple[Any, ...]] = []
         frame_sec = hop_samples / float(target_sr)
 
         for start in range(0, orig_len + overlap_samples // 2, step_samples):
             chunk = y_pad[start : start + win_samples]
             if len(chunk) < win_samples:
                 chunk = np.pad(chunk, (0, win_samples - len(chunk)))
-            outs = sess.run(None, {in_name: chunk.reshape(1, win_samples, 1)})
-            # out[0] = onsets (1, 172, 88), out[1] = note activations (1, 172, 88)
-            onset_mat = outs[0][0]
-            note_mat = outs[1][0] if len(outs) > 1 and outs[1].shape[-1] == 88 else outs[0][0]
+            # onsets (1, 172, 88), notes (1, 172, 88), pitch (1, 172, 264)
+            onset_mat, note_mat, contour_mat = (
+                out[0] for out in sess.run(None, {in_name: chunk.reshape(1, win_samples, 1)})[:3]
+            )
             n_f = note_mat.shape[0]
             lo = half_overlap
             hi = max(lo + 1, n_f - half_overlap)
@@ -656,94 +660,108 @@ def _basic_pitch_notes(
             times = t0_s + (np.arange(lo, hi, dtype="float64") * frame_sec)
             valid = (times >= 0.0) & (times <= orig_len / float(target_sr))
             if valid.any():
-                note_chunks.append(note_mat[lo:hi][valid])
-                onset_chunks.append(onset_mat[lo:hi][valid])
-                chunk_times.append(times[valid])
-        if not note_chunks:
+                kept.append((times, *(m[lo:hi] for m in (note_mat, onset_mat, contour_mat))))
+                kept[-1] = tuple(v[valid] for v in kept[-1])
+        if not kept:
             return None
-        full_notes = np.concatenate(note_chunks, axis=0)
-        full_onsets = np.concatenate(onset_chunks, axis=0)
-        full_times = np.concatenate(chunk_times, axis=0)
-        beats_per_sec = max(0.5, bpm / 60.0)
-        notes: list[list[float]] = []
-        n_t = len(full_times)
-        for p_idx in range(88):
-            col = full_notes[:, p_idx]
-            ons = full_onsets[:, p_idx]
-            active = col >= 0.45
-            if not active.any():
+        return tuple(np.concatenate(part, axis=0) for part in zip(*kept, strict=True))
+    except Exception:
+        return None
+
+
+def _basic_pitch_notes(
+    np: Any, signal: Any, mono: Any, fs: int, bpm: float, max_notes: int = 128
+) -> list[list[float]] | None:
+    """Notes from Basic Pitch: onset-gated splitting of each key's activity."""
+    frames = _basic_pitch_frames(np, signal, mono, fs)
+    if frames is None:
+        return None
+    full_times, full_notes, full_onsets, _ = frames
+    frame_sec = 256 / 22050.0
+    beats_per_sec = max(0.5, bpm / 60.0)
+    notes: list[list[float]] = []
+    n_t = len(full_times)
+    for p_idx in range(88):
+        col = full_notes[:, p_idx]
+        ons = full_onsets[:, p_idx]
+        active = col >= 0.45
+        if not active.any():
+            continue
+        i = 0
+        while i < n_t:
+            if not active[i]:
+                i += 1
                 continue
-            i = 0
-            while i < n_t:
-                if not active[i]:
-                    i += 1
-                    continue
-                j = i + 1
-                while j < n_t and active[j]:
-                    # Split repeated same-pitch notes when a fresh local onset peak arrives
-                    if (
-                        j - i >= 3
-                        and ons[j] >= 0.50
-                        and ons[j] >= ons[j - 1]
-                        and (j + 1 >= n_t or ons[j] >= ons[j + 1])
-                    ):
-                        break
-                    j += 1
-                t_start = float(full_times[i])
-                t_end = float(full_times[min(j - 1, n_t - 1)]) + frame_sec
-                dur_s = t_end - t_start
-                if dur_s >= 0.045:
-                    midi = 21 + p_idx
-                    start_b = round((t_start * beats_per_sec) * 4.0) / 4.0
-                    dur_b = max(0.25, round((dur_s * beats_per_sec) * 4.0) / 4.0)
-                    pk_prob = float(np.max(col[i:j]))
-                    vel = max(35, min(127, round(45 + 82 * min(1.0, pk_prob))))
-                    notes.append([int(midi), float(start_b), float(dur_b), int(vel)])
-                i = j
-        notes.sort(key=lambda item: (item[1], item[0]))
-        return notes[:max_notes]
+            j = i + 1
+            while j < n_t and active[j]:
+                # Split repeated same-pitch notes when a fresh local onset peak arrives
+                if (
+                    j - i >= 3
+                    and ons[j] >= 0.50
+                    and ons[j] >= ons[j - 1]
+                    and (j + 1 >= n_t or ons[j] >= ons[j + 1])
+                ):
+                    break
+                j += 1
+            t_start = float(full_times[i])
+            t_end = float(full_times[min(j - 1, n_t - 1)]) + frame_sec
+            dur_s = t_end - t_start
+            if dur_s >= 0.045:
+                midi = 21 + p_idx
+                start_b = round((t_start * beats_per_sec) * 4.0) / 4.0
+                dur_b = max(0.25, round((dur_s * beats_per_sec) * 4.0) / 4.0)
+                pk_prob = float(np.max(col[i:j]))
+                vel = max(35, min(127, round(45 + 82 * min(1.0, pk_prob))))
+                notes.append([int(midi), float(start_b), float(dur_b), int(vel)])
+            i = j
+    notes.sort(key=lambda item: (item[1], item[0]))
+    return notes[:max_notes]
+
+
+def _vad_probabilities(np: Any, signal: Any, mono: Any, fs: int) -> Any | None:
+    """Silero VAD (silero_vad.onnx) at 16 kHz: how likely each 32 ms are a voice."""
+    from fl_mcp import paths
+
+    sess = _ort_session(paths.models_dir() / "silero_vad.onnx")
+    if sess is None:
+        return None
+    try:
+        target_sr, win, before = 16000, 512, 64
+        y16 = _resample_1d(np, signal, mono, fs, target_sr).astype("float32")
+        # Each window goes in behind the last 64 samples of the one before it; without them the
+        # model answers 0 for any voice.
+        y16 = np.pad(y16[: len(y16) // win * win], (before, 0))
+        state = np.zeros((2, 1, 128), dtype="float32")
+        sr_arr = np.array(target_sr, dtype="int64")
+        probs: list[float] = []
+        for at in range(0, len(y16) - before, win):
+            chunk = y16[at : at + before + win].reshape(1, before + win)
+            out, state = sess.run(None, {"input": chunk, "state": state, "sr": sr_arr})
+            probs.append(float(out.squeeze()))
+        return np.array(probs, dtype="float32")
     except Exception:
         return None
 
 
 def _vad_active_mask(np: Any, signal: Any, mono: Any, fs: int) -> tuple[Any | None, float | None]:
-    """Run Silero VAD (silero_vad.onnx) at 16 kHz to isolate voiced/vocal regions."""
-    from fl_mcp import paths
-
-    sess = _ort_session(paths.models_dir() / "silero_vad.onnx")
-    if sess is None:
+    """The voiced parts of `mono` by Silero VAD, and their share of the whole."""
+    prob_arr = _vad_probabilities(np, signal, mono, fs)
+    if prob_arr is None or len(prob_arr) < 4:
         return None, None
-    try:
-        target_sr = 16000
-        win = 512
-        y16 = _resample_1d(np, signal, mono, fs, target_sr).astype("float32")
-        n_win = len(y16) // win
-        if n_win < 4:
-            return None, None
-        state = np.zeros((2, 1, 128), dtype="float32")
-        sr_arr = np.array(target_sr, dtype="int64")
-        probs: list[float] = []
-        for idx in range(n_win):
-            chunk = y16[idx * win : (idx + 1) * win].reshape(1, win)
-            out, state = sess.run(None, {"input": chunk, "state": state, "sr": sr_arr})
-            probs.append(float(out.squeeze()))
-        prob_arr = np.array(probs, dtype="float32")
-        active_wins = prob_arr >= 0.45
-        ratio = round(float(active_wins.mean()), 3)
-        if ratio < 0.08:
-            return None, ratio
-        hop_src = max(1, int(round(win * fs / target_sr)))
-        chunks = [
-            mono[idx * hop_src : (idx + 1) * hop_src]
-            for idx, is_act in enumerate(active_wins)
-            if is_act and (idx + 1) * hop_src <= len(mono)
-        ]
-        if not chunks:
-            return None, ratio
-        voiced = np.concatenate(chunks)
-        return (voiced if len(voiced) >= 1024 else None), ratio
-    except Exception:
-        return None, None
+    active_wins = prob_arr >= 0.45
+    ratio = round(float(active_wins.mean()), 3)
+    if ratio < 0.08:
+        return None, ratio
+    hop_src = max(1, int(round(512 * fs / 16000)))
+    chunks = [
+        mono[idx * hop_src : (idx + 1) * hop_src]
+        for idx, is_act in enumerate(active_wins)
+        if is_act and (idx + 1) * hop_src <= len(mono)
+    ]
+    if not chunks:
+        return None, ratio
+    voiced = np.concatenate(chunks)
+    return (voiced if len(voiced) >= 1024 else None), ratio
 
 
 def _qa_integrity_samples(
@@ -1071,15 +1089,25 @@ def section_arc(
     }
 
 
-def stem_balance(stems: str | Path | list[str | Path]) -> dict[str, Any]:
-    """Compute a per-stem loudness & 3-band spectral energy table from split-mixer stems (D4)."""
+def stem_files(stems: str | Path | list[str | Path]) -> list[Path]:
+    """The stems in a folder, or the files of a list."""
     if isinstance(stems, (str, Path)):
         folder = Path(stems).expanduser()
-        files = sorted(
+        if not folder.is_dir():
+            raise ValueError(f"stem folder not found: {folder}")
+        return sorted(
             f for f in folder.iterdir() if f.is_file() and f.suffix.lower() in (".wav", ".flac")
         )
-    else:
-        files = [Path(p).expanduser() for p in stems]
+    return [Path(p).expanduser() for p in stems]
+
+
+def is_master(file: Path) -> bool:
+    return file.stem.lower().endswith("_master") or file.stem.lower() == "master"
+
+
+def stem_balance(stems: str | Path | list[str | Path]) -> dict[str, Any]:
+    """Compute a per-stem loudness & 3-band spectral energy table from split-mixer stems (D4)."""
+    files = stem_files(stems)
     if not files:
         raise ValueError("stem_balance found no audio stem files")
 
@@ -1097,8 +1125,8 @@ def stem_balance(stems: str | Path | list[str | Path]) -> dict[str, Any]:
         mid_sum = lin.get("low_mid", 0.0) + lin.get("mid", 0.0) + lin.get("high_mid", 0.0)
         mid_pct = round(100.0 * mid_sum / tot, 1)
         high_pct = round(100.0 * (lin.get("high", 0.0) + lin.get("air", 0.0)) / tot, 1)
-        is_master = f.stem.lower().endswith("_master") or f.stem.lower() == "master"
-        if is_master and ld["lufs_i"] is not None:
+        master = is_master(f)
+        if master and ld["lufs_i"] is not None:
             master_lufs = float(ld["lufs_i"])
         rows.append(
             {
@@ -1110,7 +1138,7 @@ def stem_balance(stems: str | Path | list[str | Path]) -> dict[str, Any]:
                 "low_pct": low_pct,
                 "mid_pct": mid_pct,
                 "high_pct": high_pct,
-                "is_master": is_master,
+                "is_master": master,
             }
         )
     for row in rows:

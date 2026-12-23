@@ -65,6 +65,14 @@ channels.soloChannel.__signature__ = inspect.Signature(
 )
 
 
+# The stubs v37.0.1 omit getProjectTitle; FL Studio 25.2.5 (API 40) answers it without arguments.
+def getProjectTitle() -> str:
+    return ""
+
+
+general.getProjectTitle = getProjectTitle
+
+
 def _checked(stub, impl, label):
     sig = inspect.signature(stub)
 
@@ -190,14 +198,14 @@ class FakeFL:
             "slots_enabled": True,
         }
 
-    # ---- undo history, as FL keeps it: levels come back, names and colours do not
+    # ---- undo history, as FL keeps it: levels and the tempo come back, names and colours do not
 
     def enable_history(self, cap=100):
         # top is FL's ring index (getUndoHistoryPos): 1..cap-1, one step for every entry added
         self.hist = {"snaps": [self._levels()], "back": 0, "cap": cap, "top": 0}
 
     def _levels(self):
-        return [(t["vol"], t["pan"]) for t in self.tracks]
+        return self.bpm, [(t["vol"], t["pan"]) for t in self.tracks]
 
     def _hist(self):
         if self.hist is None:
@@ -224,7 +232,8 @@ class FakeFL:
         if not 0 <= h["back"] + by <= len(h["snaps"]) - 1:
             return 0
         h["back"] += by
-        for t, (vol, pan) in zip(self.tracks, h["snaps"][self._hist_pos()], strict=True):
+        self.bpm, levels = h["snaps"][self._hist_pos()]
+        for t, (vol, pan) in zip(self.tracks, levels, strict=True):
             t["vol"], t["pan"] = vol, pan
         return 1
 
@@ -336,6 +345,11 @@ class FakeFL:
             return 32000
         return 16 * self.ppq * 4
 
+    project_title = ""  # what the user wrote in the project's info (F11)
+
+    def general_getProjectTitle(self):
+        return self.project_title
+
     def general_getVersion(self):
         return 37
 
@@ -361,6 +375,7 @@ class FakeFL:
         self.rec_events.append((eventId, value, flags))
         if eventId == midi.REC_Tempo:
             self.bpm = value / 1000
+            self._hist_push()  # FL logs a tempo change by itself
             return 0
         slot_ref = self._rec_plug_slot(eventId)
         if slot_ref is not None:
@@ -399,7 +414,7 @@ class FakeFL:
         return "Producer Edition v25.1.6 [build 4000]"
 
     def ui_getProgTitle(self):
-        return "My Song - FL Studio"
+        return "FL Studio 2025"  # the program only, on FL Studio 25.2.5
 
     def ui_showWindow(self, index):
         self.windows.append(index)
@@ -898,7 +913,7 @@ class FakeFL:
 
     def mixer_getTrackPeaks(self, index, mode):
         # FL answers on its meter scale, as measured on 25.2.5: 1.0 is 0 dBFS, K is 3.74
-        assert mode == 2
+        assert mode in (0, 1, 2)
         return math.log1p(math.expm1(3.74) * max(self._peak(index), 0.0)) / 3.74
 
     def mixer_getLastPeakVol(self, section):
@@ -974,6 +989,8 @@ class FakeFL:
     @staticmethod
     def param_text(kind, x):
         """How a plugin shows normalised value x (a few families seen in FL's own plugins)."""
+        if callable(kind):
+            return kind(x)
         if kind == "db":
             return f"{-60 + 60 * x:.1f} dB"
         if kind == "hz":

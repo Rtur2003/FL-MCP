@@ -1,4 +1,5 @@
 import os
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -18,10 +19,46 @@ def no_real_menu(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_real_window(monkeypatch):
+    # an open FL Studio would give its project's name to the fake one
+    monkeypatch.setattr("fl_mcp.capture.fl_windows", lambda: [])
+
+
+@pytest.fixture(autouse=True)
+def isolated_home(monkeypatch, tmp_path_factory):
+    # the traffic log, the snapshot the Studio shows and plans go to ~/.fl-mcp unless a test says
+    # otherwise. Path.home() reads USERPROFILE on Windows and HOME elsewhere.
+    home = str(tmp_path_factory.mktemp("home"))
+    monkeypatch.setenv("HOME", home)
+    monkeypatch.setenv("USERPROFILE", home)
+    monkeypatch.delenv("FL_MCP_DIR", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def no_real_midi(monkeypatch):
+    # with FL Studio open, a test that gets to the port reads and writes the user's project
+    import mido
+
+    def refuse(*args, **kwargs):
+        raise OSError("tests do not open MIDI ports")
+
+    for name in ("open_output", "open_input", "open_ioport"):
+        monkeypatch.setattr(mido, name, refuse)
+    for name in ("get_output_names", "get_input_names", "get_ioport_names"):
+        monkeypatch.setattr(mido, name, lambda: [])
+
+
+@pytest.fixture(autouse=True)
 def isolated_fl_user_dir(monkeypatch, tmp_path_factory):
     # install.targets() resolves the real FL Studio user folder; a test that writes there
     # replaces the controller script FL loads.
     monkeypatch.setenv("FL_MCP_FL_USER_DIR", str(tmp_path_factory.mktemp("fl") / "FL Studio"))
+
+
+@pytest.fixture(autouse=True)
+def nothing_kept_for_the_page(monkeypatch):
+    if "fl_mcp.dashboard" in sys.modules:
+        monkeypatch.setattr("fl_mcp.dashboard._KEPT", {})
 
 
 @pytest.fixture(autouse=True)

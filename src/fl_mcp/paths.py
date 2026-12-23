@@ -1,7 +1,25 @@
 import os
 import re
 import sys
+import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import TypeVar
+
+T = TypeVar("T")
+
+
+def patiently(action: Callable[[], T], wait: float = 1.0) -> T:
+    """Run a file operation, again while Windows refuses it because another program (a second
+    server, the Studio, a virus scanner) has the file open at that moment."""
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            return action()
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.01)
 
 
 def context_dir() -> Path:
@@ -144,6 +162,13 @@ def fl_user_dir() -> Path:
     env_user = os.environ.get("FL_MCP_FL_USER_DIR", "").strip()
     if env_user:
         return Path(env_user).expanduser().resolve()
+    if sys.platform.startswith("linux"):
+        from fl_mcp import wine
+
+        base = wine.prefix()
+        found = wine.user_dirs(base) if base else []
+        if found:
+            return next((p for p in found if (p / "Settings").is_dir()), found[0])
     home = Path(os.environ["HOME"]).expanduser() if "HOME" in os.environ else Path.home()
     default = home / "Documents" / "Image-Line" / "FL Studio"
     if (default / "Settings").is_dir() or default.is_dir() or _is_isolated_home(home):
@@ -156,18 +181,6 @@ def fl_user_dir() -> Path:
     candidates.append(home / "OneDrive" / "Documents" / "Image-Line" / "FL Studio")
     if sys.platform == "darwin":
         candidates.append(home / "Library" / "Application Support" / "Image-Line" / "FL Studio")
-    elif sys.platform != "win32":
-        prefixes = [
-            Path(p).expanduser()
-            for p in (os.environ.get("WINEPREFIX", ""), str(home / ".wine"))
-            if p
-        ]
-        for prefix in prefixes:
-            users_dir = prefix / "drive_c" / "users"
-            if users_dir.is_dir():
-                for u in sorted(users_dir.iterdir()):
-                    if u.is_dir():
-                        candidates.append(u / "Documents" / "Image-Line" / "FL Studio")
     for cand in candidates:
         if (cand / "Settings").is_dir():
             return cand
@@ -185,6 +198,8 @@ def diagnostics() -> dict[str, object]:
         "FL_MCP_DIR",
         "FL_MCP_FL_DIR",
         "FL_MCP_FL_USER_DIR",
+        "FL_MCP_WINEPREFIX",
+        "FL_MCP_WINE",
         "FL_MCP_PORT",
         "FL_MCP_SAMPLES",
         "FL_MCP_TEMPLATES",
@@ -255,5 +270,11 @@ def fl_install_dirs() -> list[Path]:
                         found.append(p)
         found.sort(key=lambda d: not ((d / "FL64.exe").is_file() or (d / "FL.exe").is_file()))
     elif sys.platform == "darwin":
-        found += sorted(Path("/Applications").glob("FL Studio*.app"), reverse=True)
+        apps = Path("/Applications").glob("FL Studio*.app")
+        found += sorted(apps, key=lambda p: fl_version_sort_key(p.name), reverse=True)
+    elif sys.platform.startswith("linux"):
+        from fl_mcp import wine
+
+        base = wine.prefix()
+        found += wine.installs(base) if base else []
     return found

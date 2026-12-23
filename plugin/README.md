@@ -8,8 +8,8 @@ Control FL Studio from Claude: produce tracks fast, mix and master with measurem
 ```
 
 The plugin starts the `fl-mcp` server through `uvx` (install [uv](https://docs.astral.sh/uv/)
-first) and adds 17 skills:
-**setup**, **produce**, **compose**, **sample**, **mix**, **plugins**, **automation**, **drums**, **bass**, **arrange**, **sound**, **vocal**, **reference**, **master**, **deliver**, **review** and **safe**.
+first) and adds 18 skills:
+**setup**, **produce**, **compose**, **sample**, **mix**, **plugins**, **automation**, **drums**, **bass**, **arrange**, **sound**, **vocal**, **reference**, **master**, **deliver**, **review**, **safe** and **handoff**.
 
 It also adds 4 subagents: `mix-engineer`, `producer`, `mastering-engineer` and `project-reviewer`.
 
@@ -19,7 +19,7 @@ The skills are generated from the playbooks packaged with the server
 
 The first start downloads the Python packages (numpy and scipy for the audio tools take a
 minute). Warm the cache once so the client does not time out waiting:
-`uvx --from "fl-mcp[audio] @ git+https://github.com/Rtur2003/FL-MCP" fl-mcp doctor`, or set
+`uvx --python 3.12 --from "fl-mcp[audio] @ https://github.com/Rtur2003/FL-MCP/archive/main.zip" fl-mcp doctor`, or set
 `MCP_TIMEOUT=120000` for Claude Code.
 
 FL Studio itself needs a one-time setup (virtual MIDI port, controller script): run

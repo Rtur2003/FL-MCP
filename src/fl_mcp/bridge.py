@@ -6,6 +6,7 @@ channel 15, responses channel 16, so a loopback port can be shared by both direc
 """
 
 import atexit
+import contextlib
 import json
 import logging
 import os
@@ -17,12 +18,17 @@ import threading
 import time
 import weakref
 import zlib
+from collections.abc import Iterator
 from typing import Any
+
+from fl_mcp import locks, wine
 
 log = logging.getLogger("fl_mcp")
 
 PROTO = 1
-SCRIPT_VERSION = 9  # FL script revision (file transfer, undo journal, change feed)
+SCRIPT_VERSION = 11  # FL script revision (file transfer, undo journal, change feed)
+# semantic version of the link: another PROTO breaks it, a later script revision only adds to it
+PROTOCOL_VERSION = f"{PROTO}.{SCRIPT_VERSION}.0"
 REQ_CH, RES_CH = 14, 15
 BEGIN, DATA, SUM_A, SUM_B = 102, 103, 104, 105
 MAX_REQ = 16384
@@ -32,6 +38,8 @@ BOX_MIN, BOX_MAX = 96, 4_000_000
 # FL hears its own answer again on the loopback port and drops a request that arrives while it
 # is still reading that echo. Measured on FL Studio 2025: the pause it needs grows with the echo.
 ECHO_GAP_MIN, ECHO_GAP_PER_CC, ECHO_GAP_MAX = 0.003, 0.00012, 0.06
+FRAMES_KEPT = 8  # of the answers that nobody waits for
+TURN_S = 20.0  # how long to wait for other processes that use the port
 DEFAULT_PORT = "FL MCP"
 
 
@@ -45,6 +53,20 @@ def _env_float(name: str, default: float) -> float:
 
 class FLError(Exception):
     """Expected failure; the message is meant for the model and the user."""
+
+
+def parse_version(text: str) -> tuple[int, int, int]:
+    m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", text)
+    if m is None:
+        raise ValueError(f"not a version: {text!r}")
+    return int(m[1]), int(m[2]), int(m[3])
+
+
+def compatible(have: str, need: str) -> bool:
+    """Whether what was written for version `need` works with version `have`: the same major
+    version, and nothing `need` relies on is missing."""
+    a, b = parse_version(have), parse_version(need)
+    return a[0] == b[0] and a >= b
 
 
 def dumps(obj: Any) -> bytes:
@@ -106,6 +128,16 @@ def match_port(names: list[str], wanted: str) -> str | None:
     return next((n for n in names if w in n.lower()), None)
 
 
+# the port with which the system itself lets two programs hear each other
+LOOPS = {"darwin": "iac", "linux": "midi through"}
+
+
+def find_port(names: list[str], wanted: str) -> str | None:
+    """The port with the wanted name, else the system's own loop port."""
+    loop = LOOPS.get(sys.platform)
+    return match_port(names, wanted) or (match_port(names, loop) if loop else None)
+
+
 def _disk_script_version() -> int | None:
     try:
         from fl_mcp.install import targets
@@ -117,6 +149,33 @@ def _disk_script_version() -> int | None:
         return int(m.group(1)) if m else None
     except Exception:
         return None
+
+
+def _misfit(info: dict[str, Any]) -> str:
+    """Why the script that answered cannot serve this server, or '' when it can."""
+    proto, ver = info.get("proto"), info.get("ver", 0)
+    try:
+        if compatible(f"{proto}.{ver}.0", PROTOCOL_VERSION):
+            return ""
+    except ValueError:
+        pass  # an answer without the two numbers comes from no script this server knows
+    if isinstance(proto, int) and proto > PROTO:
+        return (
+            f"This FL MCP server is outdated: the script in FL Studio speaks protocol {proto}, "
+            f"the server {PROTO}. Update fl-mcp, or run `fl-mcp install` to put the server's own "
+            "script back, then restart FL Studio."
+        )
+    disk_ver = _disk_script_version()
+    if disk_ver is not None and disk_ver >= SCRIPT_VERSION:
+        return (
+            f"FL MCP script in FL Studio is outdated (v{ver}, need "
+            f"v{SCRIPT_VERSION}); disk already has v{disk_ver} — restart FL "
+            "Studio (or run `fl-mcp install` / close stale hidden FL64.exe)."
+        )
+    return (
+        f"FL MCP script in FL Studio is outdated (v{ver}, need "
+        f"v{SCRIPT_VERSION}): run `fl-mcp install`, then restart FL Studio."
+    )
 
 
 def _fl_window_hint() -> str:
@@ -161,7 +220,8 @@ def _close_weak(ref: "weakref.ReferenceType[Bridge]") -> None:
 
 
 class Bridge:
-    """Thread-safe request/response channel to FL Studio. One request in flight at a time."""
+    """Request/response channel to FL Studio, shared by threads and by other processes: one
+    request in flight at a time."""
 
     echo_gap = True  # False where the answer does not come back to FL (the test loopback)
 
@@ -172,6 +232,7 @@ class Bridge:
         self.box: str | None = None  # the FL script's folder, when it can exchange files
         self._sum = "s"
         self._lock = threading.Lock()
+        self._turn: locks.PortTurn | None = None
         self._frames: queue.Queue[tuple[int, bytes | None]] = queue.Queue()
         self._dec = Decoder()
         self._fid = random.randint(1, 127)
@@ -185,16 +246,14 @@ class Bridge:
     def _open(self) -> None:
         if self._out is not None:
             return
+        self._turn = self._turn or locks.PortTurn(self.port)
         try:
             import mido
 
             outs, ins = mido.get_output_names(), mido.get_input_names()
         except Exception as exc:
             raise FLError(f"MIDI backend unavailable: {exc}") from exc
-        out_name, in_name = match_port(outs, self.port), match_port(ins, self.port)
-        if sys.platform == "darwin":
-            out_name = out_name or match_port(outs, "iac")
-            in_name = in_name or match_port(ins, "iac")
+        out_name, in_name = find_port(outs, self.port), find_port(ins, self.port)
         try:
             if out_name and in_name:
                 self._out = mido.open_output(out_name)
@@ -245,6 +304,9 @@ class Bridge:
     def _on_cc(self, cc: int, value: int) -> None:
         done = self._dec.feed(cc, value)
         if done:
+            if self._frames.qsize() >= FRAMES_KEPT:  # answers to other processes, heard while idle
+                with contextlib.suppress(queue.Empty):
+                    self._frames.get_nowait()
             self._frames.put(done)
 
     # -- requests
@@ -260,7 +322,10 @@ class Bridge:
         box, want = info.get("box"), os.environ.get("FL_MCP_BOX", "").strip()
         self.box = None
         self._sum = "c" if info.get("sum") == "c" else "s"
-        if not isinstance(box, str) or want == "0" or not os.path.isdir(box):
+        if not isinstance(box, str) or want == "0":
+            return
+        box = str(wine.from_fl(box))
+        if not os.path.isdir(box):
             return
         box = os.path.abspath(box)
         named = bool(want) and os.path.normcase(os.path.abspath(want)) == os.path.normcase(box)
@@ -291,7 +356,10 @@ class Bridge:
             pass
         return None
 
-    def call(self, req: dict[str, Any], timeout: float | None = None) -> Any:
+    def call(
+        self, req: dict[str, Any], timeout: float | None = None, *, quiet: bool = False
+    ) -> Any:
+        """FL's answer to a request. A `quiet` one is in the traffic log only when it fails."""
         payload = dumps(req)
         base = {
             "op": str(req.get("o") or "?"),
@@ -307,34 +375,48 @@ class Bridge:
         }
         with self._lock:
             self._open()
-            if self.info is None and req.get("o") != "ping":
-                self.info = self._roundtrip(dumps({"o": "ping"}), timeout)
-                self._use_box(self.info)
-                if self.info.get("proto") != PROTO or self.info.get("ver", 0) < SCRIPT_VERSION:
-                    live_ver = self.info.get("ver", 0)
-                    self.info = None
-                    disk_ver = _disk_script_version()
-                    if disk_ver is not None and disk_ver >= SCRIPT_VERSION:
-                        msg = (
-                            f"FL MCP script in FL Studio is outdated (v{live_ver}, need "
-                            f"v{SCRIPT_VERSION}); disk already has v{disk_ver} — restart FL "
-                            "Studio (or run `fl-mcp install` / close stale hidden FL64.exe)."
-                        )
-                    else:
-                        msg = (
-                            f"FL MCP script in FL Studio is outdated (v{live_ver}, need "
-                            f"v{SCRIPT_VERSION}): run `fl-mcp install`, then restart FL Studio."
-                        )
+            with self._port(base):
+                if self.info is None and req.get("o") != "ping":
+                    self.info = self._roundtrip(dumps({"o": "ping"}), timeout)
+                    self._use_box(self.info)
+                    if msg := _misfit(self.info):
+                        self.info = None
+                        self._log_midi(**base, error=msg)
+                        raise FLError(msg)
+                packed = self._pack(req)
+                if len(packed) > MAX_REQ:
+                    msg = f"request too large ({len(payload)} bytes, max {MAX_REQ}); split it"
                     self._log_midi(**base, error=msg)
                     raise FLError(msg)
-            packed = self._pack(req)
-            if len(packed) > MAX_REQ:
-                msg = f"request too large ({len(payload)} bytes, max {MAX_REQ}); split it"
-                self._log_midi(**base, error=msg)
-                raise FLError(msg)
-            return self._roundtrip(packed, timeout)
+                return self._roundtrip(packed, timeout, quiet)
 
-    def _roundtrip(self, payload: bytes, timeout: float | None) -> Any:
+    @contextlib.contextmanager
+    def _port(self, base: dict[str, Any]) -> Iterator[None]:
+        """Keep other processes off the port for one call, and go on from where they left it."""
+        if self._turn is None:  # the test loopback
+            yield
+            return
+        try:
+            with self._turn(TURN_S) as state:
+                if state is None:
+                    yield
+                    return
+                self._fid = state["frame"] or self._fid
+                quiet = min(state["quiet_until"], time.perf_counter() + ECHO_GAP_MAX)
+                self._cooldown_until = max(self._cooldown_until, quiet)
+                try:
+                    yield
+                finally:
+                    state.update(quiet_until=self._cooldown_until, frame=self._fid)
+        except locks.Held as exc:
+            msg = (
+                f"MIDI port '{self.port}' is busy: another FL-MCP process (id {exc}) has held it "
+                f"for {TURN_S:.0f} s. Try again, or end that process."
+            )
+            self._log_midi(**base, error=msg)
+            raise FLError(msg) from None
+
+    def _roundtrip(self, payload: bytes, timeout: float | None, quiet: bool = False) -> Any:
         wait = timeout or self.timeout
         self._fid = self._fid % 127 + 1
         fid = self._fid
@@ -351,6 +433,8 @@ class Bridge:
             pass
 
         def finish(*, ok: bool, error: str = "", res: Any = None) -> None:
+            if ok and quiet:
+                return
             self._log_midi(
                 op=op,
                 fid=fid,
@@ -405,7 +489,7 @@ class Bridge:
                     if boxed is None:
                         self.box = None  # files stopped working: the rest of the session uses MIDI
                         finish(ok=False, error="file answer unreadable, asking again over MIDI")
-                        return self._roundtrip(dumps({"o": "again"}), timeout)
+                        return self._roundtrip(dumps({"o": "again"}), timeout, quiet)
                     res, rx_bytes = boxed
                 if res.get("ok"):
                     result = res.get("r")

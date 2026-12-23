@@ -22,6 +22,7 @@ from fl_mcp import paths
 RULE_BEGIN = "<!-- BEGIN FL-MCP RULES -->"
 RULE_END = "<!-- END FL-MCP RULES -->"
 _UA = {"User-Agent": "fl-mcp-vault/0.3"}
+TARGETS = ("all", "models", "soundfonts", "samples", "irs", "waveforms", "midi", "fl-files")
 
 _PKG_DIST_MAP = {
     "PIL": "pillow",
@@ -152,6 +153,7 @@ def status() -> dict[str, Any]:
                 "role": m["role"],
                 "license": m["license"],
                 "installed": exists and sz >= 50_000,
+                "optional": bool(m.get("optional")),
                 "bytes": sz,
                 "expected_bytes": m.get("bytes", 0),
                 "path": str(fp),
@@ -191,7 +193,8 @@ def status() -> dict[str, Any]:
         sprite_path.stat().st_size if sprite_path.is_file() else 0
     )
 
-    models_ok = sum(1 for m in models if m["installed"])
+    expected = [m for m in models if not m["optional"]]
+    models_ok = sum(1 for m in expected if m["installed"])
     fw_ok = sum(1 for f in fws if f["installed"])
 
     return {
@@ -272,7 +275,7 @@ def status() -> dict[str, Any]:
         "rules": rules,
         "summary": {
             "models_installed": models_ok,
-            "models_total": len(models),
+            "models_total": len(expected),
             "soundfonts_count": len(sf2_files),
             "samples_count": len(smp_files),
             "irs_count": len(ir_files),
@@ -299,7 +302,7 @@ def status() -> dict[str, Any]:
             + scl_bytes
             + tpl_bytes
             + ui_bytes,
-            "ready": models_ok == len(models) and len(sf2_files) >= 1 and len(smp_files) >= 10,
+            "ready": models_ok == len(expected) and len(sf2_files) >= 1 and len(smp_files) >= 10,
         },
     }
 
@@ -308,6 +311,11 @@ def _default_fetch(url: str, timeout: int = 45) -> bytes:
     req = urllib.request.Request(url, headers=_UA)
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return resp.read()
+
+
+def _check_sha256(item: dict[str, Any], data: bytes) -> None:
+    if item.get("sha256") and _sha256(data) != item["sha256"]:
+        raise ValueError(f"SHA-256 mismatch for {item['filename']}")
 
 
 def _sha256(data: bytes) -> str:
@@ -385,48 +393,45 @@ def _generate_default_midi(midi_dir: Path) -> int:
     return created
 
 
-def _generate_default_fl_resources(adir: Path, data_dir: Path) -> dict[str, int]:
-    """Generate native FL Studio binary .fsc scores, 12-channel .flp templates & .pyscript tools."""
+def _put_shipped(kind: str, suffix: str, own: Path, fl: Path | None, force: bool) -> int:
+    """Copy the files that come with the package to `own` and, where FL Studio is, to `fl`.
+
+    `own` is FL-MCP's folder and gets the current version. In FL's folder a file that differs from
+    what FL-MCP put there was changed by the user: it stays, unless `force`."""
+    own.mkdir(parents=True, exist_ok=True)
+    shipped = _dir_files(_data_path(kind), (suffix,))
+    for src in shipped:
+        data = src.read_bytes()
+        mine = own / src.name
+        before = mine.read_bytes() if mine.is_file() else None
+        if before != data:
+            mine.write_bytes(data)
+        if fl is None:
+            continue
+        theirs = fl / src.name
+        if force or not theirs.is_file() or theirs.read_bytes() == before:
+            fl.mkdir(parents=True, exist_ok=True)
+            theirs.write_bytes(data)
+    return len(shipped)
+
+
+def _generate_default_fl_resources(
+    adir: Path, data_dir: Path, force: bool = False
+) -> dict[str, int]:
+    """Put the scores and piano roll scripts in place and generate a starter `.flp` template."""
     import struct
 
     from fl_mcp import flp
     from fl_mcp.flp import Event
 
+    user = paths.fl_user_dir()
+    fl = user if (user / "Settings").is_dir() else None
     scr_dir = adir / "scores"
-    scr_dir.mkdir(parents=True, exist_ok=True)
-    score_specs = {
-        "Trap_Minor_140.fsc": [[57, 0.0, 2.0, 92], [60, 0.0, 2.0, 88], [64, 0.0, 2.0, 86]],
-        "Drill_Dark_Sliding_142.fsc": [[50, 0.0, 1.5, 96], [53, 0.0, 1.5, 88], [58, 1.5, 0.5, 102]],
-        "House_Piano_Stabs_124.fsc": [
-            [53, 0.0, 0.75, 98],
-            [57, 0.0, 0.75, 94],
-            [60, 0.0, 0.75, 92],
-        ],
-        "MPC60_Swing_58pct.fsc": [
-            [60, (i // 2) * 0.5 + (0.29 if i % 2 else 0.0), 0.2, 96 if i % 2 == 0 else 82]
-            for i in range(16)
-        ],
-        "SP1200_BoomBap_Pocket.fsc": [
-            [60, (i // 2) * 0.5 + (0.305 if i % 2 else 0.0), 0.22, 95 if i % 4 == 0 else 80]
-            for i in range(16)
-        ],
-        "Trap_HiHat_Roll_32nd_Stutter.fsc": [
-            [60, i * 0.125, 0.11, 65 + (i % 4) * 10] for i in range(16)
-        ],
-    }
-    for fname, notes in score_specs.items():
-        dest = scr_dir / fname
-        if not dest.is_file():
-            flp.write_fsc(dest, notes, ppq=96)
-
+    _put_shipped("scores", ".fsc", scr_dir, fl and fl / "Presets" / "Scores" / "FL-MCP", force)
     py_dir = adir / "pyscripts"
-    py_dir.mkdir(parents=True, exist_ok=True)
-    euclid = py_dir / "FL-MCP Euclidean Rhythm.pyscript"
-    if not euclid.is_file():
-        euclid.write_text(
-            '"""FL-MCP Euclidean Rhythm Generator."""\nimport flpianoroll as flp\n',
-            encoding="utf-8",
-        )
+    _put_shipped(
+        "pyscripts", ".pyscript", py_dir, fl and fl / "Settings" / "Piano roll scripts", force
+    )
 
     tpl_dir = data_dir / "templates"
     tpl_dir.mkdir(parents=True, exist_ok=True)
@@ -456,14 +461,14 @@ def _generate_default_fl_resources(adir: Path, data_dir: Path) -> dict[str, int]
             Event(64, struct.pack("<H", 0)),
             Event(21, bytes([0])),
             Event(201, b"\x00\x00"),
-            Event(212, bytes(52)),
+            Event(212, flp.CHANNEL_WRAPPER),
             Event(203, txt("Kick")),
             Event(155, bytes(4)),
             Event(128, bytes([0x5C, 0x65, 0x6A, 0])),
             Event(0, b"\x01"),
             Event(22, bytes([1])),
             Event(219, levels),
-            Event(215, bytes(158)),
+            Event(flp.CHAN_PARAMS, flp.SAMPLER_DEFAULTS),
             Event(143, struct.pack("<I", 10)),
             Event(20, b"\x00"),
             Event(65, struct.pack("<H", 1)),
@@ -472,25 +477,53 @@ def _generate_default_fl_resources(adir: Path, data_dir: Path) -> dict[str, int]
             Event(157, b"\xff\xff\xff\xff"),
             Event(158, b"\xff\xff\xff\xff"),
             Event(164, bytes(4)),
-            Event(99, struct.pack("<H", 1)),
-            Event(203, txt("Arrangement")),
+            Event(flp.NEW_ARR, struct.pack("<H", 0)),
+            Event(flp.ARR_NAME, txt("Arrangement")),
             Event(36, b"\x00"),
             Event(233, item_blob),
         ]
-        body = b"".join(e.encode() for e in ev)
-        tpl_file.write_bytes(
-            b"FLhd"
-            + struct.pack("<IHHH", 6, 0, 1, 96)
-            + b"FLdt"
-            + struct.pack("<I", len(body))
-            + body
-        )
+        starter = flp.Flp(b"FLhd" + struct.pack("<IHHH", 6, 0, 1, 96), ev)
+        starter.mend()  # adds the empty mixer
+        tpl_file.write_bytes(starter.dumps())
 
     return {
         "scores": len(_dir_files(scr_dir, (".fsc",))),
         "pyscripts": len(_dir_files(py_dir, (".pyscript",))),
         "templates": len(_dir_files(tpl_dir, (".flp",))),
     }
+
+
+def _ref(pack: dict[str, Any]) -> str:
+    """The query that reads a repository at the commit the catalog names."""
+    return f"?ref={pack['commit']}" if pack.get("commit") else ""
+
+
+def _licence_note(pack: dict[str, Any]) -> str:
+    return f"{pack['title']}: {pack['license']}"
+
+
+def _fetch_wavs(
+    tasks: list[tuple[str, str, Path]], get_bytes: Any, force: bool
+) -> tuple[list[str], list[str]]:
+    """Fetch `(name, url, destination)` WAV files; returns the names that came and the errors."""
+
+    def one(task: tuple[str, str, Path]) -> tuple[str, str]:
+        name, url, dest = task
+        if dest.is_file() and not force and dest.stat().st_size > 200:
+            return "", ""
+        try:
+            blob = get_bytes(url)
+            if blob[:4] != b"RIFF":
+                raise ValueError("not a WAV file")
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(blob)
+        except Exception as exc:
+            return "", f"{name}: {exc}"
+        return name, ""
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        done = list(pool.map(one, tasks))
+    return [name for name, _ in done if name], [error for _, error in done if error]
 
 
 def download(
@@ -500,23 +533,27 @@ def download(
     fetcher: Any = None,
     rescan_library: bool = True,
 ) -> dict[str, Any]:
-    """Download and verify vault categories (all, models, soundfonts, samples, irs, midi)."""
+    """Download and verify vault categories (see `TARGETS`; `all` is every one of them).
+
+    `notes` in the answer names the licence of each sample source that was read, and says so where
+    a source states none.
+
+    `stems` is the separation model alone. It has 304 MB, so `all` and `models` leave it out."""
     get_bytes = fetcher or _default_fetch
     cat = load_catalog()
-    want = (
-        {target.lower()}
-        if target.lower() != "all"
-        else {"models", "soundfonts", "samples", "irs", "midi", "fl_studio"}
-    )
+    want = {target.lower()} if target.lower() != "all" else set(TARGETS) - {"all"}
     mdir = paths.models_dir()
     adir = paths.assets_dir()
     downloaded: list[str] = []
     skipped: list[str] = []
     errors: list[str] = []
+    notes: list[str] = []
 
-    if "models" in want:
+    if want & {"models", "stems"}:
         mdir.mkdir(parents=True, exist_ok=True)
         for m in cat.get("models", []):
+            if ("stems" if m.get("optional") else "models") not in want:
+                continue
             dest = mdir / m["filename"]
             if dest.is_file() and not force and dest.stat().st_size >= 50_000:
                 skipped.append(m["filename"])
@@ -525,9 +562,10 @@ def download(
             for url in m.get("urls", []):
                 try:
                     data = get_bytes(url)
-                    if m.get("sha256") and _sha256(data) != m["sha256"]:
-                        raise ValueError(f"SHA-256 mismatch for {m['filename']}")
-                    dest.write_bytes(data)
+                    _check_sha256(m, data)
+                    part = dest.with_suffix(".part")
+                    part.write_bytes(data)
+                    part.replace(dest)
                     downloaded.append(m["filename"])
                     ok = True
                     break
@@ -549,8 +587,10 @@ def download(
                     data = get_bytes(url)
                     if data[:4] != b"RIFF":
                         raise ValueError(f"{sf['filename']} missing RIFF header")
+                    _check_sha256(sf, data)
                     dest.write_bytes(data)
                     downloaded.append(sf["filename"])
+                    errors = [e for e in errors if not e.startswith(f"{sf['filename']}:")]
                     break
                 except Exception as exc:
                     errors.append(f"{sf['filename']}: {exc}")
@@ -570,34 +610,21 @@ def download(
                     fdir = smp_dir / f"Dirt-{folder}"
                     fdir.mkdir(parents=True, exist_ok=True)
                     try:
-                        listing = json.loads(get_bytes(f"{base_api}/{folder}").decode("utf-8"))
+                        listing = json.loads(get_bytes(f"{base_api}/{folder}{_ref(pack)}"))
                     except Exception as exc:
                         errors.append(f"Dirt-{folder}: {exc}")
                         continue
                     tasks = []
                     for it in (listing if isinstance(listing, list) else [])[:6]:
-                        name = it.get("name", "")
+                        name = Path(it.get("name", "")).name
                         dl = it.get("download_url")
                         if dl and name.lower().endswith(".wav"):
-                            tasks.append((folder, name, dl, fdir / name))
+                            tasks.append((f"Dirt-{folder}/{name}", dl, fdir / name))
 
-                    def _dl_wav(t: tuple[str, str, str, Path]) -> str | None:
-                        fld, nm, u, d = t
-                        if d.is_file() and not force and d.stat().st_size > 200:
-                            return None
-                        try:
-                            blob = get_bytes(u)
-                            if blob[:4] == b"RIFF":
-                                d.write_bytes(blob)
-                                return f"Dirt-{fld}/{nm}"
-                        except Exception:
-                            return None
-                        return None
-
-                    with ThreadPoolExecutor(max_workers=6) as ex:
-                        for res in ex.map(_dl_wav, tasks):
-                            if res:
-                                downloaded.append(res)
+                    got, failed = _fetch_wavs(tasks, get_bytes, force)
+                    downloaded += got
+                    errors += failed
+                notes.append(_licence_note(pack))
 
     if "irs" in want:
         ir_dir = adir / "irs"
@@ -610,9 +637,9 @@ def download(
                 if not pack.get("repo_api"):
                     continue
                 try:
-                    listing = json.loads(get_bytes(pack["repo_api"]).decode("utf-8"))
-                    for it in (listing if isinstance(listing, list) else [])[:18]:
-                        name = it.get("name", "").replace(" ", "_")
+                    listing = json.loads(get_bytes(pack["repo_api"] + _ref(pack)))
+                    for it in listing if isinstance(listing, list) else []:
+                        name = Path(it.get("name", "")).name.replace(" ", "_")
                         dl = it.get("download_url")
                         if dl and name.lower().endswith(".wav"):
                             dest = ir_dir / name
@@ -622,16 +649,33 @@ def download(
                             if blob[:4] == b"RIFF":
                                 dest.write_bytes(blob)
                                 downloaded.append(name)
+                    notes.append(_licence_note(pack))
                 except Exception as exc:
                     errors.append(f"irs: {exc}")
+
+    if "waveforms" in want:
+        spec = cat["fl_resources"]["waveforms"]
+        tasks = []
+        for folder, count in spec["folders"].items():
+            for n in range(1, count + 1):
+                name = f"{folder.replace('_bw_', '_')}_{n:04d}.wav"
+                dest = adir / "waveforms" / folder / name
+                if force or not dest.is_file():
+                    tasks.append((f"{folder}/{name}", f"{spec['raw']}/{folder}/{name}", dest))
+        if tasks:
+            got, failed = _fetch_wavs(tasks, get_bytes, force)
+            downloaded += got
+            errors += failed
+        else:
+            skipped.append("waveforms")
 
     if "midi" in want:
         midi_dir = adir / "midi"
         count = _generate_default_midi(midi_dir)
         downloaded.append(f"midi_pack ({count} files)")
 
-    if want & {"fl_studio", "scores", "templates", "pyscripts"}:
-        fl_counts = _generate_default_fl_resources(adir, paths.data_dir())
+    if "fl-files" in want:
+        fl_counts = _generate_default_fl_resources(adir, paths.data_dir(), force)
         downloaded.append(
             f"fl_resources (scores={fl_counts['scores']}, "
             f"templates={fl_counts['templates']}, pyscripts={fl_counts['pyscripts']})"
@@ -658,6 +702,7 @@ def download(
         "downloaded": downloaded,
         "skipped": skipped,
         "errors": errors,
+        "notes": notes,
         "library": lib_summary,
         "status": status()["summary"],
     }
@@ -710,7 +755,15 @@ def install_rules(
             "alwaysApply: true\n"
             "---\n\n"
         )
-        act = _upsert_rule_block(p, frontmatter + block)
+        if p.is_file():
+            # up to 0.6.0 every run put the header in once more
+            text = p.read_text(encoding="utf-8")
+            while frontmatter * 2 in text:
+                text = text.replace(frontmatter * 2, frontmatter)
+            p.write_text(text, encoding="utf-8")
+            act = _upsert_rule_block(p, block)
+        else:
+            act = _upsert_rule_block(p, frontmatter + block)
         written.append({"target": "cursor", "path": str(p), "action": act})
 
     return {"ok": True, "workspace": str(root), "written": written}

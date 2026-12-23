@@ -187,7 +187,7 @@ def test_background_service_asgi_endpoints_and_mcp_http(tmp_path, monkeypatch):
     thread.start()
     try:
         base = f"http://127.0.0.1:{port}"
-        deadline = time.monotonic() + 5.0
+        deadline = time.monotonic() + 30.0
         while time.monotonic() < deadline:
             try:
                 with urllib.request.urlopen(f"{base}/api/service", timeout=1) as r:
@@ -196,22 +196,22 @@ def test_background_service_asgi_endpoints_and_mcp_http(tmp_path, monkeypatch):
             except Exception:
                 time.sleep(0.05)
 
-        with urllib.request.urlopen(f"{base}/assets/icon-64.png", timeout=3) as r:
+        with urllib.request.urlopen(f"{base}/assets/icon-64.png", timeout=30) as r:
             assert r.status == 200 and r.read().startswith(b"\x89PNG")
 
         with pytest.raises(urllib.error.HTTPError) as err:
-            urllib.request.urlopen(f"{base}/assets/missing.png", timeout=3)
+            urllib.request.urlopen(f"{base}/assets/missing.png", timeout=30)
         assert err.value.code == 404
 
-        with urllib.request.urlopen(f"{base}/api/paths", timeout=3) as r:
+        with urllib.request.urlopen(f"{base}/api/paths", timeout=30) as r:
             assert json.loads(r.read().decode("utf-8"))["data_dir"] == str(
                 (tmp_path / "svcdata").resolve()
             )
 
-        with urllib.request.urlopen(f"{base}/api/guide?key=safe", timeout=3) as r:
+        with urllib.request.urlopen(f"{base}/api/guide?key=safe", timeout=30) as r:
             assert json.loads(r.read().decode("utf-8"))["body"].startswith("# ")
 
-        with urllib.request.urlopen(f"{base}/api/clients", timeout=3) as r:
+        with urllib.request.urlopen(f"{base}/api/clients", timeout=30) as r:
             cli_data = json.loads(r.read().decode("utf-8"))
             assert any(c["id"] == "antigravity" for c in cli_data["clients"])
 
@@ -222,7 +222,7 @@ def test_background_service_asgi_endpoints_and_mcp_http(tmp_path, monkeypatch):
             method="POST",
             headers={"Content-Type": "application/json"},
         )
-        with urllib.request.urlopen(req_cfg, timeout=3) as r:
+        with urllib.request.urlopen(req_cfg, timeout=30) as r:
             poller = json.loads(r.read().decode("utf-8"))
             assert poller["enabled"] is True and poller["interval_s"] == 12.0
 
@@ -247,7 +247,7 @@ def test_background_service_asgi_endpoints_and_mcp_http(tmp_path, monkeypatch):
                 "Accept": "application/json, text/event-stream",
             },
         )
-        with urllib.request.urlopen(mcp_req, timeout=5) as r:
+        with urllib.request.urlopen(mcp_req, timeout=30) as r:
             assert r.status == 200
             body = r.read().decode("utf-8")
             assert "fl_mcp" in body

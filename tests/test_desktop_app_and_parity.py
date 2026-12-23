@@ -12,7 +12,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from fl_mcp import app as studio_app
-from fl_mcp import clients, server, service_daemon
+from fl_mcp import clients, dashboard, install, server, service_daemon
 from fl_mcp.assets import load_asset
 from fl_mcp.music import theory
 
@@ -47,7 +47,7 @@ def test_cross_platform_icons_and_manifest_assets():
     assert icns[0][:4] == b"icns"
 
     app = service_daemon.create_asgi_app(poll=False)
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1:8765") as client:
         mf = client.get("/manifest.webmanifest")
         assert mf.status_code == 200
         assert "application/manifest+json" in mf.headers["content-type"]
@@ -177,6 +177,11 @@ async def test_competitor_parity_mixer_status_and_piano_roll(fl, monkeypatch, tm
 
     mx = json.loads(await server.fl_set(kind="mixer", index=10, stereo=0.45, arm=True))
     assert mx["stereo"] == 0.45 and mx["arm"] is True
+    # FL's own scale runs the other way: there 1 is mono and -1 doubles the side signal
+    assert fl.fake.tracks[10]["sep"] == -0.45
+    mono = json.loads(await server.fl_set(kind="mixer", index=10, stereo=-1))
+    assert mono["stereo"] == -1 and fl.fake.tracks[10]["sep"] == 1
+    assert json.loads(await server.fl_set(kind="mixer", index=10, pan=0.1))["stereo"] == -1
 
     ch_res = json.loads(await server.fl_notes(chords="Am7@0:4, Fmaj7@4:4"))
     assert ch_res["queued"] == 8
@@ -256,7 +261,7 @@ def test_interactive_studio_action_endpoint(fl, monkeypatch, tmp_path):
     monkeypatch.setenv("FL_MCP_FL_USER_DIR", str(tmp_path / "fl_user"))
     monkeypatch.setattr(server, "bridge", fl.bridge)
     app = service_daemon.create_asgi_app(poll=False)
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1:8765") as client:
         r_desk = client.post(
             "/api/action", json={"action": "desktop_mode", "mode": "stealth"}
         ).json()
@@ -304,6 +309,37 @@ def test_interactive_studio_action_endpoint(fl, monkeypatch, tmp_path):
         assert r_scr["ok"] is True and len(r_scr["installed"]) == 2
 
 
+def test_a_client_is_registered_at_the_services_address_not_the_windows(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(
+        clients, "install_client", lambda name, **kw: seen.update(kw) or {"client": name}
+    )
+    ask = {"action": "install_client", "client": "cursor", "transport": "http"}
+    assert dashboard.dispatch_action(ask, http_port=50123)["ok"] is True
+    assert seen["url"] == "http://127.0.0.1:8765/mcp"
+
+    started = {"running": True, "mcp_url": "http://127.0.0.1:9000/mcp"}
+    monkeypatch.setattr(service_daemon, "start_daemon", lambda: started)
+    dashboard.dispatch_action({**ask, "start_service": True}, http_port=50123)
+    assert seen["url"] == "http://127.0.0.1:9000/mcp"
+
+    def taken():
+        raise RuntimeError("port 8765 is taken")
+
+    seen.clear()
+    monkeypatch.setattr(service_daemon, "start_daemon", taken)
+    res = dashboard.dispatch_action({**ask, "start_service": True}, http_port=50123)
+    assert res["ok"] is False and "port 8765 is taken" in res["error"] and not seen
+    assert dashboard.dispatch_action({**ask, "start_service": True}, http_port=8765)["ok"] is True
+
+
+def test_auto_setup_leaves_desktop_control_as_it_is(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(install, "onboard", lambda **kw: seen.update(kw) or {"ok": True})
+    dashboard.dispatch_action({"action": "onboard"})
+    assert seen["desktop_mode"] is None and seen["auto_install_midi"] is False
+
+
 def test_install_all_and_install_client_action(monkeypatch, tmp_path):
     fake_home = tmp_path / "home"
     fake_appdata = tmp_path / "appdata"
@@ -332,7 +368,7 @@ def test_install_all_and_install_client_action(monkeypatch, tmp_path):
     assert by_id["vscode"]["ok"] is True and by_id["vscode"]["skipped"] is True
 
     app = service_daemon.create_asgi_app(poll=False)
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1:8765") as client:
         r_single = client.post(
             "/api/action",
             json={

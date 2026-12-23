@@ -4,6 +4,7 @@ Writes are small and always put back (a mixer volume, the tempo, one plugin para
 safe to run on a real project. The report is plain JSON: send it when something is off."""
 
 import json
+import math
 import platform
 import sys
 import time
@@ -14,12 +15,14 @@ from typing import Any
 from fl_mcp import (
     __version__,
     audio,
+    clients,
     desk,
     draft,
     guides,
     install,
     library,
     listen,
+    mixing,
     paths,
     render,
     uiload,
@@ -31,6 +34,16 @@ OK, FAIL, SKIP = "ok", "fail", "skip"
 WINDOWS = ("mixer", "channels", "playlist", "roll", "browser")
 LISTS = ("channels", "mixer", "patterns", "playlist", "plugins")
 Call = Callable[[dict[str, Any]], Any]
+
+# positions the mixer's curves are compared at, and how far FL may be from them
+FADERS = (0.05, 0.2, 0.35, 0.5, 0.65, 0.8, 0.9, 1.0)
+BANDS = (0.1, 0.3, 0.5, 0.7, 0.9)
+# FL updates its track meter and its linear peak about every 80 ms, each at its own moment
+SHOWN_S = 0.1
+STALL_S = 0.06  # readings further apart than this may have missed one of them
+METER_S = (4.0, 12.0)  # listen this long, and on until the answer is clear
+METER_TOL_DB = 0.3
+METER_FAINT, METER_LOUD = 0.003, 0.316  # -50 and -10 dBFS: near 0 every scale is the same
 
 
 class Skip(Exception):
@@ -342,6 +355,137 @@ class Run:
             f"(FL reported the last one {lag} ms after the write)"
         )
 
+    def mixer_laws(self) -> str:
+        """The curves this server writes dB and Hz with, against what this FL shows for them.
+
+        The master cannot be searched by reading it back, and projects are written without FL,
+        so both rely on FL's curves as measured on 25.2.5. One request moves the fader and an
+        EQ band of an insert nothing uses and puts them back: nothing of it is heard."""
+        used = {r[0] for r in self.ctx["mixer"]["rows"]}
+        last = self.call({"o": "call", "c": [["mixer.trackCount"]]})[0] - 2
+        i = next((n for n in range(last, 0, -1) if n not in used), None)
+        if i is None:
+            raise Skip("every insert of the mixer is in use")
+        laws = (
+            ("fader", "TrackVolume", (), FADERS, mixing.fader_db, "dB", lambda want: 0.05),
+            ("EQ gain", "EqGain", (1,), BANDS, lambda v: (v - 0.5) * 36, "dB", lambda want: 0.05),
+            (
+                "EQ frequency",
+                "EqFrequency",
+                (1,),
+                BANDS,
+                lambda v: 10 + 159.9 * (101**v - 1),
+                "Hz",
+                lambda want: want * 0.01,
+            ),
+        )
+        read = [[f"mixer.get{fn}", i, *band] for _, fn, band, *_ in laws]
+        was = self.call({"o": "call", "x": 1, "c": read})
+        back = [
+            [f"mixer.set{fn}", i, *band, v] for (_, fn, band, *_), v in zip(laws, was, strict=True)
+        ]
+        moves = [
+            move
+            for _, fn, band, at, *_ in laws
+            for v in at
+            for move in ([f"mixer.set{fn}", i, *band, v], [f"mixer.get{fn}", i, *band, 1])
+        ]
+        try:
+            shown = self.call({"o": "call", "x": 1, "c": moves + back})[1 : len(moves) : 2]
+        except Exception:
+            self.call({"o": "call", "c": back})
+            raise
+        left = self.call({"o": "call", "x": 1, "c": read})
+        if any(not _near(a, b, 1e-6) for a, b in zip(left, was, strict=True)):
+            raise RuntimeError(f"insert {i} was left at {left} (fader, EQ gain, EQ frequency)")
+        parts, off = [], []
+        for name, _, _, at, law, unit, tol in laws:
+            got, shown = shown[: len(at)], shown[len(at) :]
+            diffs = [abs(x - law(v)) for x, v in zip(got, at, strict=True)]
+            worst = max(range(len(at)), key=diffs.__getitem__)
+            want = law(at[worst])
+            if any(d > tol(law(v)) for d, v in zip(diffs, at, strict=True)):
+                off.append(f"{name} at {at[worst]} is {got[worst]:.2f} {unit}, not {want:.2f}")
+            if unit == "Hz":
+                share = max(d / law(v) for d, v in zip(diffs, at, strict=True))
+                parts.append(f"{name} within {share:.3%}")
+            else:
+                parts.append(f"{name} within {max(diffs):.3f} {unit}")
+        if off:
+            raise RuntimeError(
+                f"this FL Studio has other mixer curves than FL-MCP writes with: {'; '.join(off)}. "
+                "Levels and EQ moves on the master and in written projects are off by as much"
+            )
+        return f"on insert {i}: {', '.join(parts)}; put back"
+
+    def meter_scale(self, deep: bool) -> str:
+        """FL's track meter, read by the scale of mixing.amplitude, against its linear peak.
+
+        Both show the peak since their last update, each at its own moment. So a meter value
+        that rose is never above the highest linear peak shown around it, whatever plays, and
+        over enough of them one is equal to it."""
+        status = self.call({"o": "status"})
+        if status.get("rec"):
+            raise Skip("FL Studio is set to record")
+        if not status["play"] and not deep:
+            raise Skip("nothing plays: start playback, or run it with --deep, and it is measured")
+        listen = self._meters if status["play"] else self._meters_of_a_quieter_playback
+        found = _against_linear(listen())
+        if sum(e > METER_TOL_DB for e in found) > 1:  # said only when a second take shows it too
+            found = _against_linear(listen())
+        over = [e for e in found if e > METER_TOL_DB]
+        if len(over) > 1:
+            raise RuntimeError(
+                f"by the scale FL-MCP reads it with, FL's track meter shows up to {max(over):.1f} "
+                "dB more than its linear peak: this FL Studio has another meter scale, so the "
+                "peaks of single tracks are wrong (the master's is not)"
+            )
+        if not found:
+            raise Skip("nothing on the master rose to a peak between -50 and -10 dBFS")
+        if over or max(found) < -METER_TOL_DB:
+            raise Skip(
+                f"{len(found)} meter values were compared and the nearest is {max(found):+.1f} dB "
+                "from the linear peak: too little to tell. Stop at a busier part of the song and "
+                "run it with --deep, which plays 12 dB lower"
+            )
+        return (
+            f"{len(found)} meter values, none above FL's linear peak and the nearest "
+            f"{max(found):+.2f} dB from it"
+        )
+
+    def _meters_of_a_quieter_playback(self) -> list[tuple[float, float, float]]:
+        """Plays from where the song stands, 12 dB lower: more of it is where the scales differ."""
+        read = [["mixer.getTrackVolume", 0], ["transport.getSongPos", 2]]
+        fader, position = self.call({"o": "call", "x": 1, "c": read})
+        try:
+            self.call({"o": "gain", "t": "mixer", "i": 0, "d": -12.0})
+            self.call({"o": "tr", "a": "play"})
+            time.sleep(0.2)
+            return self._meters()
+        finally:
+            self.call({"o": "tr", "a": "stop"})
+            self.call({"o": "set", "k": "mixer", "i": 0, "p": {"volume": fader}})
+            self.call({"o": "call", "c": [["transport.setSongPos", position, 2]]})
+
+    def _meters(self) -> list[tuple[float, float, float]]:
+        """(time, linear peak, meter value) of the master, as often as the bridge answers."""
+        rows: list[tuple[float, float, float]] = []
+        start = time.monotonic()
+        look, end = start + METER_S[0], start + METER_S[1]
+        while (now := time.monotonic()) < end:
+            if now >= look:
+                found = _against_linear(rows)
+                over = sum(e > METER_TOL_DB for e in found)
+                clear = over > 1 or (not over and found and max(found) >= -0.05)
+                if clear or max(r[1] for r in rows) < METER_FAINT:
+                    break
+                look = now + 0.5
+            got = self.call({"o": "peaks", "t": [0]})
+            if not isinstance(got.get("m"), int | float):
+                raise Skip("this FL Studio does not report its linear peak")
+            rows.append((time.monotonic(), float(got["m"]), float(got["p"][0])))
+        return rows
+
     def staging(self) -> str:
         info = draft.brief()
         if not info["draft"]:
@@ -457,7 +601,7 @@ class Run:
 
     def audio_tools(self) -> str:
         if not audio.available():
-            raise Skip("not installed: pip install 'fl-mcp[audio]' (analysis and fl_audio)")
+            raise Skip(f"not installed: {clients.install_command('audio')} (analysis and fl_audio)")
         return "numpy, scipy and soundfile are available"
 
     def renderer(self) -> str:
@@ -476,9 +620,32 @@ class Run:
         return f"{s['backend']} backend; FL window '{s['fl']['title']}'"
 
 
+def _against_linear(rows: list[tuple[float, float, float]]) -> list[float]:
+    """How far, in dB, each meter value is above the highest linear peak shown around it.
+
+    Only values above the one before: the meter falls at its own speed, so after a sound ends it
+    shows more than there is. And only those the readings are complete around."""
+    found = []
+    i, before = 0, math.inf
+    while i < len(rows):
+        shown = rows[i][2]
+        j = i
+        while j + 1 < len(rows) and rows[j + 1][2] == shown:
+            j += 1
+        lo, hi = rows[i][0] - SHOWN_S, rows[j][0] + SHOWN_S
+        if shown > before and rows[0][0] <= lo and rows[-1][0] >= hi:
+            near = [r for r in rows if lo <= r[0] <= hi]
+            top = max(r[1] for r in near)
+            whole = all(b[0] - a[0] <= STALL_S for a, b in zip(near, near[1:], strict=False))
+            if whole and METER_FAINT < top < METER_LOUD:
+                found.append(20 * math.log10(mixing.amplitude(shown) / top))
+        i, before = j + 1, shown
+    return found
+
+
 def run(call: Call, deep: str | None = None) -> dict[str, Any]:
-    """All checks. deep names a plugin to load through the browser and undo again (it changes
-    the project for a moment, so it is opt-in)."""
+    """All checks. deep names a plugin to load through the browser and undo again, and lets the
+    project play for some seconds (it changes the project for a moment, so it is opt-in)."""
     t = Run(call)
     if not t.check("link", t.link):
         for name in (
@@ -490,6 +657,8 @@ def run(call: Call, deep: str | None = None) -> dict[str, Any]:
             "rollback",
             "late reads",
             "change feed",
+            "mixer laws",
+            "meter scale",
             "plugin params",
         ):
             t.results.append({"check": name, "status": SKIP, "detail": "no link to FL", "ms": 0})
@@ -503,6 +672,8 @@ def run(call: Call, deep: str | None = None) -> dict[str, Any]:
         t.check("rollback", t.rollback)
         t.check("late reads", t.late_reads)
         t.check("change feed", t.change_feed)
+        t.check("mixer laws", t.mixer_laws if "mixer" in t.ctx else _skip("lists failed"))
+        t.check("meter scale", lambda: t.meter_scale(bool(deep)))
         t.check("plugin params", t.plugin_params if "plugins" in t.ctx else _skip("lists failed"))
         t.check("plugin real units", t.plugin_units)
         t.check("plugin presets", t.presets)

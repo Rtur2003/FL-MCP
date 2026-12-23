@@ -11,6 +11,7 @@ Serves a dark DAW-styled local web UI on 127.0.0.1 that displays:
 
 from __future__ import annotations
 
+import contextlib
 import importlib.resources
 import importlib.util
 import json
@@ -19,13 +20,25 @@ import os
 import sys
 import threading
 import time
+from collections.abc import Callable, Iterator
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from fl_mcp import __version__, desk, draft, guides, mixing, paths, produce, telemetry
+from fl_mcp import (
+    __version__,
+    desk,
+    draft,
+    guides,
+    localonly,
+    mixing,
+    notebook,
+    paths,
+    produce,
+    telemetry,
+)
 from fl_mcp.bridge import DEFAULT_PORT, Bridge, FLError, match_port
 from fl_mcp.install import targets
 
@@ -57,6 +70,19 @@ def cached_templates(force: bool = False) -> list[dict[str, Any]]:
         _TEMPLATE_CACHE["items"] = items
         _TEMPLATE_CACHE["ts"] = now
     return items
+
+
+_KEPT: dict[Any, tuple[float, Any]] = {}  # replaced, not emptied, when an action has run
+
+
+def _lately(name: Any, seconds: float, make: Callable[[], Any], reuse: bool) -> Any:
+    """What `make` gave within the last `seconds`, or its answer now."""
+    memory = _KEPT
+    if reuse and name in memory and time.monotonic() - memory[name][0] < seconds:
+        return memory[name][1]
+    value = make()
+    memory[name] = (time.monotonic(), value)
+    return value
 
 
 def _active_port() -> str:
@@ -154,10 +180,11 @@ def _hand_edits(b: Any, status: dict[str, Any]) -> dict[str, Any]:
     return {"hand_edits": log[-HAND_EDITS_KEPT:], "feed_epoch": epoch}
 
 
-def session_info() -> dict[str, Any]:
-    """Draft mode with its queue, and the playbooks an AI client can open."""
+def session_info(title: str | None = None) -> dict[str, Any]:
+    """Draft mode with its queue, the project's notebook, and the playbooks a client can open."""
     return {
         **draft.brief(),
+        "notebook": notebook.read(title),
         "playbooks": [
             {"key": t.key, "title": t.title, "when": t.when} for t in guides.TOPICS.values()
         ],
@@ -178,6 +205,7 @@ def poll_fl_once(bridge_factory: Any = Bridge, *, bridge: Any | None = None) -> 
     b = bridge_factory() if owns else bridge
     try:
         status = b.call({"o": "status"})
+        status["title"] = notebook.find_title(status)
         channels = b.call({"o": "list", "k": "channels", "s": 0, "n": 100, "a": 0})
         mixer = b.call({"o": "list", "k": "mixer", "s": 0, "n": 100, "a": 0})
         patterns = b.call({"o": "list", "k": "patterns", "s": 0, "n": 100, "a": 0})
@@ -238,8 +266,10 @@ def build_state(
     kind: str | None = None,
     only_errors: bool = False,
     refresh_templates: bool = False,
+    reuse: bool = False,
 ) -> dict[str, Any]:
-    """Combined payload for `/api/state` and CLI JSON diagnostics."""
+    """Combined payload for `/api/state` and CLI JSON diagnostics. With `reuse` the parts that
+    seldom change and take long are up to 20 s old: the page asks every two seconds."""
     from fl_mcp import app, clients, server, service_daemon, vault
 
     rt = app.detect_runtime()
@@ -257,20 +287,22 @@ def build_state(
             "desktop_mode": desk.mode(),
             "profile": os.environ.get("FL_MCP_PROFILE", "full"),
             "readonly": server._is_readonly(),
-            "tools_count": len(server._tools(desk.enabled())),
+            "tools_count": _lately(
+                ("tools", desk.enabled()), 60, lambda: len(server._tools(desk.enabled())), reuse
+            ),
             "data_dir": str(paths.data_dir()),
             "notes_dir": str(paths.notes_dir()),
         },
         "traffic": telemetry.read_traffic(limit=limit, kind=kind, only_errors=only_errors),
         "studio": snap,
-        "session": session_info(),
+        "session": session_info(proj_title),
         "context": telemetry.load_context_layers(proj_title),
-        "doctor": doctor_info(),
+        "doctor": _lately("doctor", 6, doctor_info, reuse),
         "paths": paths.diagnostics(),
-        "clients": clients.client_statuses(),
+        "clients": _lately("clients", 20, clients.client_statuses, reuse),
         "service": service_daemon.service_status(),
         "templates": cached_templates(force=refresh_templates),
-        "vault": vault.status(),
+        "vault": _lately("vault", 20, vault.status, reuse),
     }
 
 
@@ -295,13 +327,16 @@ def _act_install_client(body: dict[str, Any], http_port: int) -> dict[str, Any]:
     source = str(body.get("source") or "auto").strip()
     proj = Path(str(body["project"])) if body.get("project") else None
     endpoint = str(body.get("url") or body.get("http_url") or "")
-    if transport == "http" and not endpoint and bool(body.get("start_service")):
-        try:
-            svc = service_daemon.start_daemon(port=http_port)
-            endpoint = str(svc.get("mcp_url") or "")
-        except Exception:
-            pass
-    endpoint = endpoint or f"http://127.0.0.1:{http_port}/mcp"
+    if transport == "http" and not endpoint:
+        svc = service_daemon.service_status()
+        if body.get("start_service") and not svc["running"]:
+            try:
+                svc = service_daemon.start_daemon()
+            except Exception as exc:
+                if http_port != service_daemon.DEFAULT_PORT:  # else this window answers there
+                    raise ValueError(f"the background service did not start: {exc}") from exc
+        # the service's address: this window may run on a port that is gone when it closes
+        endpoint = str(svc["mcp_url"])
     if target == "all":
         res: Any = clients.install_all(
             source=source,
@@ -330,14 +365,14 @@ def _act_onboard(body: dict[str, Any], _http_port: int) -> dict[str, Any]:
     res = install.onboard(
         fl_dir=body.get("fl_dir") or None,
         notes_dir=body.get("notes_dir") or None,
-        auto_install_midi=bool(body.get("install_midi", True)),
+        auto_install_midi=bool(body.get("install_midi", False)),
         configure_midi=bool(body.get("configure_midi", True)),
         client=str(body.get("client") or "all"),
         transport=str(body.get("transport") or "http"),
         source=str(body.get("source") or "auto"),
         start_service=bool(body.get("start_service", True)),
         autostart_service=bool(body.get("autostart", False)),
-        desktop_mode=body.get("desktop_mode") or "polite",
+        desktop_mode=body.get("desktop_mode") or None,
         prewarm=bool(body.get("prewarm", False)),
     )
     return {
@@ -556,6 +591,22 @@ def _act_session(
     return {**out, "result": res}
 
 
+def _act_note(body: dict[str, Any], get_bridge: Any) -> dict[str, Any]:
+    """Write to the notebook of the project the page shows; a ticked step sets a checkpoint."""
+    title = (telemetry.read_snapshot().get("status") or {}).get("title")
+    shown, name = body.get("project"), notebook.project(title)
+    if shown not in (None, name):
+        raise ValueError(f"FL Studio has {name or 'an unsaved project'} open now, not {shown}")
+    text = str(body.get("text") or "")
+    res = notebook.write(title, text)
+    if res.get("finished") and not draft.on():
+        try:
+            res["checkpoint"] = get_bridge().call({"o": "undo", "a": "mark"}).get("mark")
+        except Exception as exc:
+            res["warning"] = f"written, but no checkpoint was set: {exc}"
+    return {"ok": True, "action": "note", "result": res}
+
+
 def _act_listen(body: dict[str, Any], get_bridge: Any) -> dict[str, Any]:
     """Play the project for a few seconds and measure what reaches the output device. With
     `tracks`, hear those one at a time; with `cut` as well, cut the bands they crowd."""
@@ -663,6 +714,8 @@ def _edits(action: str, body: dict[str, Any]) -> str | None:
         return "mute the trigger while measuring" if body.get("measure") else "set a sidechain"
     if action == "mix" and body.get("fix"):
         return "fix the mix"
+    if action == "note":
+        return "write notes"
     return None
 
 
@@ -707,6 +760,8 @@ def dispatch_action(
             return _act_bridge(action, body, get_bridge, bridge_factory)
         if action in ("draft_apply", "checkpoint", "rollback"):
             return _act_session(action, body, get_bridge, bridge_factory)
+        if action == "note":
+            return _act_note(body, get_bridge)
         if action == "listen":
             return _act_listen(body, get_bridge)
         if action == "sidechain":
@@ -717,6 +772,8 @@ def dispatch_action(
     except (Exception, SystemExit) as exc:
         return {"ok": False, "action": action, "error": str(exc)}
     finally:
+        global _KEPT
+        _KEPT = {}
         if owns and b is not None:
             try:
                 b.close()
@@ -725,6 +782,10 @@ def dispatch_action(
 
 
 def make_handler(bridge_factory: Any = Bridge) -> type[BaseHTTPRequestHandler]:
+    from fl_mcp import live
+
+    meters = live.Tracks(lambda: contextlib.closing(bridge_factory()))
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
             return
@@ -743,13 +804,37 @@ def make_handler(bridge_factory: Any = Bridge) -> type[BaseHTTPRequestHandler]:
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", cache)
+            for name, value in localonly.PAGE_HEADERS.items():
+                self.send_header(name, value)
             self.end_headers()
             self.wfile.write(body)
+
+        def _stream(self, events: Iterator[str]) -> None:
+            self.close_connection = True
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            with contextlib.suppress(OSError):  # the page was closed
+                for event in events:
+                    self.wfile.write(event.encode("utf-8"))
+
+        def _refused(self) -> bool:
+            bound = str(self.server.server_address[0])
+            refused = localonly.refusal(urlparse(self.path).path, self.headers, bound)
+            if refused is not None:
+                size = self.headers.get("Content-Length") or ""
+                if size.isdigit() and int(size) <= 65536:
+                    self.rfile.read(int(size))  # unread, it would reset the connection
+                self._send_json({"error": refused[1]}, refused[0])
+            return refused is not None
 
         def do_GET(self) -> None:
             from fl_mcp import clients, service_daemon
             from fl_mcp.assets import load_asset
 
+            if self._refused():
+                return
             parsed = urlparse(self.path)
             if parsed.path == "/":
                 self._send_bytes(
@@ -778,7 +863,7 @@ def make_handler(bridge_factory: Any = Bridge) -> type[BaseHTTPRequestHandler]:
                 return
             if parsed.path == "/api/state":
                 refresh = "refresh_templates=1" in parsed.query
-                self._send_json(build_state(refresh_templates=refresh))
+                self._send_json(build_state(refresh_templates=refresh, reuse=not refresh))
                 return
             if parsed.path == "/api/doctor":
                 self._send_json(doctor_info())
@@ -802,6 +887,13 @@ def make_handler(bridge_factory: Any = Bridge) -> type[BaseHTTPRequestHandler]:
 
                 self._send_json(vault.status())
                 return
+            if parsed.path == "/api/live":
+                fresh = "fresh" in parse_qs(parsed.query, keep_blank_values=True)
+                self._stream(live.stream(fresh=fresh))
+                return
+            if parsed.path == "/api/meters":
+                self._stream(live.stream(meters))
+                return
             if parsed.path == "/api/guide":
                 found = guide_payload(parse_qs(parsed.query).get("key", [""])[0])
                 if found:
@@ -820,6 +912,8 @@ def make_handler(bridge_factory: Any = Bridge) -> type[BaseHTTPRequestHandler]:
                 return {}
 
         def do_POST(self) -> None:
+            if self._refused():
+                return
             parsed = urlparse(self.path)
             if parsed.path == "/api/poll":
                 self._send_json(poll_fl_once(bridge_factory))

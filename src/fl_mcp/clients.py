@@ -13,7 +13,12 @@ from typing import Any
 
 NAME = "fl-studio"
 REPO = "https://github.com/Rtur2003/FL-MCP"
-SOURCES = ("auto", "pypi", "git", "local")
+# GitHub packs this itself, so nobody needs Git. The name fl-mcp on PyPI is not ours: a command
+# that names the package alone would run whatever somebody puts there.
+ARCHIVE = f"{REPO}/archive/main.zip"
+# python-rtmidi has no ready-made files for a later Python, and building it takes a compiler
+PYTHON = "3.12"
+SOURCES = ("auto", "git", "local")
 TRANSPORTS = ("stdio", "http")
 DEFAULT_HTTP_URL = "http://127.0.0.1:8765/mcp"
 
@@ -35,8 +40,23 @@ def resolve_uvx() -> str:
     return "uvx"
 
 
+def requirement(extras: str = "audio") -> str:
+    """What to give uv for this package with some of its extras."""
+    return f"fl-mcp{f'[{extras}]' if extras else ''} @ {ARCHIVE}"
+
+
+def install_command(extras: str = "audio") -> str:
+    """The line that installs, or installs again, FL-MCP with these extras."""
+    return f'uv tool install --python {PYTHON} "{requirement(extras)}"'
+
+
+def _in_uv_cache(exe: str) -> bool:
+    """Whether uv made this for one run (`uvx`): its cache is emptied without asking."""
+    return any(re.fullmatch(r"(archive|environments|builds)-v\d+", p) for p in Path(exe).parts)
+
+
 def command(
-    source: str = "pypi", audio: bool = True, *, resolve: bool = False
+    source: str = "auto", audio: bool = True, *, resolve: bool = False
 ) -> tuple[str, list[str]]:
     """The command and arguments that start the server."""
     if source not in SOURCES:
@@ -45,23 +65,19 @@ def command(
         if getattr(sys, "frozen", False):
             return sys.executable, ["--mcp"]
         exe_cli = shutil.which("fl-mcp")
-        if exe_cli:
+        if exe_cli and not _in_uv_cache(exe_cli):
             return exe_cli, []
-        source = "local"
+        source = "git" if _in_uv_cache(sys.executable) else "local"
     if source == "local":  # works from venv, uv tool, or standalone frozen app binary
         if getattr(sys, "frozen", False):
             return sys.executable, ["--mcp"]
         return sys.executable, ["-m", "fl_mcp"]
-    spec = "fl-mcp[audio]" if audio else "fl-mcp"
     uvx = resolve_uvx() if resolve else (shutil.which("uvx") or "uvx")
-    if source == "git":
-        return uvx, ["--from", f"{spec} @ git+{REPO}", "fl-mcp"]
-    return uvx, ["--from", spec, "fl-mcp"] if audio else ["fl-mcp"]
+    return uvx, ["--python", PYTHON, "--from", requirement("audio" if audio else ""), "fl-mcp"]
 
 
 def prewarm_uvx(audio: bool = True, timeout: float = 120.0) -> dict[str, Any]:
     """Pre-install or warm `fl-mcp[audio]` via uv so AI clients never time out on cold start."""
-    spec = "fl-mcp[audio]" if audio else "fl-mcp"
     uv = shutil.which("uv")
     if not uv:
         for cand in (Path.home() / ".local" / "bin" / ("uv.exe" if os.name == "nt" else "uv"),):
@@ -70,9 +86,11 @@ def prewarm_uvx(audio: bool = True, timeout: float = 120.0) -> dict[str, Any]:
                 break
     if not uv:
         return {"ok": False, "skipped": True, "reason": "uv not found on PATH"}
+    spec = requirement("audio" if audio else "")
+    cmd = [uv, "tool", "install", "--upgrade", "--python", PYTHON, spec]
     try:
         res = subprocess.run(
-            [uv, "tool", "install", "--upgrade", spec],
+            cmd,
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -81,7 +99,7 @@ def prewarm_uvx(audio: bool = True, timeout: float = 120.0) -> dict[str, Any]:
         return {
             "ok": res.returncode == 0,
             "method": "uv tool install",
-            "command": [uv, "tool", "install", "--upgrade", spec],
+            "command": cmd,
             "output": (res.stdout or res.stderr or "").strip()[:300],
         }
     except Exception as exc:
@@ -266,7 +284,7 @@ def _validate_transport(transport: str) -> None:
 
 def snippet(
     client: str,
-    source: str = "pypi",
+    source: str = "auto",
     audio: bool = True,
     *,
     transport: str = "stdio",
@@ -297,6 +315,18 @@ def snippet(
         return where, text
     key = _root_key(client)
     return where, json.dumps({key: {NAME: _server_entry(client, cmd, args)}}, indent=2)
+
+
+def _back_up(target: Path) -> Path:
+    """Copy a config beside itself without replacing an earlier copy: .bak, .bak2, .bak3."""
+    for n in range(1, 1000):
+        bak = Path(f"{target}.bak{n if n > 1 else ''}")
+        if not bak.exists():
+            shutil.copy2(target, bak)
+            return bak
+        if bak.read_bytes() == target.read_bytes():
+            return bak
+    raise ValueError(f"too many backups beside {target}")
 
 
 def _merge_json(existing: str, key: str, name: str, entry: dict[str, Any]) -> str:
@@ -371,7 +401,7 @@ def _merge_codex_toml(
 
 def install_client(
     client: str,
-    source: str = "pypi",
+    source: str = "auto",
     audio: bool = True,
     *,
     project: Path | None = None,
@@ -430,15 +460,20 @@ def install_client(
     else:
         key = _root_key(client)
         entry = _server_entry(client, cmd, args, transport=transport, url=endpoint)
-        updated = _merge_json(existing, key, NAME, entry)
+        try:
+            updated = _merge_json(existing, key, NAME, entry)
+        except json.JSONDecodeError as exc:
+            # comments are allowed there, but writing the file back would lose them
+            raise ValueError(
+                f"{target} is not plain JSON (line {exc.lineno}: {exc.msg}) and was left as it "
+                f"is; add this to it: {json.dumps({key: {NAME: entry}})}"
+            ) from exc
     changed = updated != existing
     backup: str | None = None
     if not dry_run and changed:
         target.parent.mkdir(parents=True, exist_ok=True)
         if target.exists():
-            bak = Path(str(target) + ".bak")
-            shutil.copy2(target, bak)
-            backup = str(bak)
+            backup = str(_back_up(target))
         target.write_text(updated, encoding="utf-8")
     return {
         "client": client,
@@ -454,7 +489,7 @@ def install_client(
 
 
 def install_all(
-    source: str = "pypi",
+    source: str = "auto",
     audio: bool = True,
     *,
     project: Path | None = None,

@@ -45,7 +45,7 @@ import plugins
 import transport
 import ui
 
-VERSION = 9
+VERSION = 11
 PROTO = 1
 
 _REC_PLUG_MUTE = getattr(midi, "REC_Plug_Mute", 536878848)
@@ -330,7 +330,7 @@ def _idx(v, lo, hi, what):
 
 def _num(v, lo, hi, what):
     v = float(v)
-    if v < lo or v > hi:
+    if not lo <= v <= hi:  # also when it is not a number at all (NaN)
         raise ValueError("%s %s out of range %s..%s" % (what, v, lo, hi))
     return v
 
@@ -1101,19 +1101,27 @@ def _op_list(r):
 # ---------------------------------------------------------------- set
 
 
+def _check_route(send, level):
+    if send is not None:
+        _idx(send, 0, mixer.trackCount() - 2, "send")
+    if level is not None:
+        if send is None:
+            raise ValueError("level needs send")
+        if not float(level) < 0:  # below 0 takes the route away
+            _num(level, 0, 1, "level")
+
+
 def _route(i, send, level):
     if send is None:
-        if level is not None:
-            raise ValueError("level needs send")
         return
-    dest = _idx(send, 0, mixer.trackCount() - 2, "send")
+    dest = int(send)
     if level is not None and float(level) < 0:
         mixer.setRouteTo(i, dest, False, True)
         _try(mixer.afterRoutingChanged)
         return
     mixer.setRouteTo(i, dest, True, True)
     if level is not None:
-        mixer.setRouteToLevel(i, dest, _num(level, 0, 1, "level"))
+        mixer.setRouteToLevel(i, dest, float(level))
     _try(mixer.afterRoutingChanged)
 
 
@@ -1157,6 +1165,15 @@ _SETTERS = {
         "solo": lambda i, v: _flip(playlist.isTrackSolo(i), v, lambda: playlist.soloTrack(i)),
         "select": lambda i, v: playlist.selectTrack(i) if v else None,
     },
+}
+
+# what a set can refuse, tried on every value before the first one is written
+_CHECKS = {
+    "color": _col,
+    "volume": lambda v: _num(v, 0, 1, "volume"),
+    "pan": lambda v: _num(v, -1, 1, "pan"),
+    "stereo": lambda v: _num(v, -1, 1, "stereo"),
+    "fx": lambda v: _idx(v, 0, _insert_max(), "fx"),
 }
 
 _DEFAULT_NAME = {"mixer": "Insert %d", "pattern": "Pattern %d", "playlist": "Track %d"}
@@ -1229,6 +1246,10 @@ def _op_set(r):
         raise ValueError(
             "not settable on %s: %s (allowed: %s)" % (k, ", ".join(bad), ", ".join(sorted(spec)))
         )
+    for name in props:
+        if name in _CHECKS:
+            _CHECKS[name](props[name])
+    _check_route(send, level)
     _save_undo("FL MCP: set %s %d" % (k, i))
     _keep_old(k, i, props)
     _route(i, send, level)
@@ -1287,6 +1308,7 @@ def _op_status(r):
             "api": _try(general.getVersion),
             "ver": VERSION,
             "title": _try(ui.getProgTitle),
+            "name": _try(lambda: general.getProjectTitle()),
             "metro": bool(_try(general.getUseMetronome)),
             "pat": _try(patterns.patternNumber),
             "ch": _try(channels.selectedChannel, False, 0, True),
@@ -1355,33 +1377,31 @@ def _op_tr(r):
 
 def _op_steps(r):
     c = _idx(r["c"], 0, channels.channelCount(True) - 1, "channel")
+    n = _idx(r.get("n") or 16, 1, 256, "length")
+    off = [_idx(s, 0, 511, "step") for s in r.get("off") or ()]
+    on = [_idx(s, 0, 511, "step") for s in r.get("on") or ()]
+    touched = off + on
+    vel, pit = r.get("vel"), r.get("pit")
+    vel = None if vel is None else _idx(vel, 0, 127, "velocity")
+    pit = None if pit is None else _idx(pit, 0, 127, "pitch")
     p = int(r.get("p") or 0)
     if p > 0 and p != patterns.patternNumber():
         patterns.jumpToPattern(p)
     pat = patterns.patternNumber()
-    n = _idx(r.get("n") or 16, 1, 256, "length")
-    touched = list(r.get("off") or ()) + list(r.get("on") or ())
+    lit = [s for s in range(512) if channels.getGridBit(c, s, True)] if r.get("clear") else []
     if touched or r.get("clear"):  # a read leaves FL's undo history alone
         _save_undo("FL MCP: steps ch %d" % c)
-        _keep_steps(c, (list(range(n)) if r.get("clear") else []) + touched)
-    if r.get("clear"):
-        for s in range(n):
-            if channels.getGridBit(c, s, True):
-                channels.setGridBit(c, s, False, True)
-    for s in r.get("off") or ():
-        channels.setGridBit(c, _idx(s, 0, 511, "step"), False, True)
-    vel, pit = r.get("vel"), r.get("pit")
-    for s in r.get("on") or ():
-        s = _idx(s, 0, 511, "step")
+        _keep_steps(c, lit + touched)
+    for s in lit:
+        channels.setGridBit(c, s, False, True)
+    for s in off:
+        channels.setGridBit(c, s, False, True)
+    for s in on:
         channels.setGridBit(c, s, True, True)
         if vel is not None:
-            channels.setStepParameterByIndex(
-                c, pat, s, midi.pVelocity, _idx(vel, 0, 127, "velocity"), True
-            )
+            channels.setStepParameterByIndex(c, pat, s, midi.pVelocity, vel, True)
         if pit is not None:
-            channels.setStepParameterByIndex(
-                c, pat, s, midi.pPitch, _idx(pit, 0, 127, "pitch"), True
-            )
+            channels.setStepParameterByIndex(c, pat, s, midi.pPitch, pit, True)
     return {
         "pat": pat,
         "ch": c,
@@ -1438,13 +1458,20 @@ def _scan_number(s):
     return None
 
 
+def _infinite(low):
+    """Whether a value text says infinity ('-inf dB'), and not 'Info' or 'Infinite'."""
+    i = low.find("inf")
+    alone = i >= 0 and not low[max(0, i - 1) : i].isalpha() and not low[i + 3 : i + 4].isalpha()
+    return alone or "infinity" in low or "\u221e" in low
+
+
 def _parse_text(text):
     """A plugin's value text as (number, unit): '2.5 kHz' -> (2500.0, 'hz')."""
     s = str(text).strip()
     if not s:
         return None
     low = s.lower()
-    if "inf" in low or "\u221e" in s:
+    if _infinite(low):
         return (-120.0 if "-" in low else 120.0), "db"
     got = _scan_number(s)
     if got is None:
@@ -2200,9 +2227,12 @@ def _op_eq(r):
 
 def _op_peaks(r):
     """Each track's value on FL's meter scale (the host turns it into dBFS) and, as "m", the
-    linear peak of what leaves the master."""
+    linear peak of what leaves the master. With "lr" the left and right value of each instead."""
     ts = [_idx(t, 0, mixer.trackCount() - 2, "track") for t in r["t"][:64]]
-    out = {"p": [round(float(mixer.getTrackPeaks(t, 2)), 4) for t in ts]}
+    if r.get("lr"):
+        out = {"lr": [[round(float(mixer.getTrackPeaks(t, s)), 4) for s in (0, 1)] for t in ts]}
+    else:
+        out = {"p": [round(float(mixer.getTrackPeaks(t, 2)), 4) for t in ts]}
     last = getattr(mixer, "getLastPeakVol", None)
     sides = [_try(last, 0), _try(last, 1)] if last else []
     if sides and all(isinstance(v, (int, float)) for v in sides):

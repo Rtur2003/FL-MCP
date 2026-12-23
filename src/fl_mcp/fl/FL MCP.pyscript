@@ -43,6 +43,15 @@ def _queue_sig(queue):
     return json.dumps(queue, sort_keys=True, separators=(",", ":"))
 
 
+def _amount(extra, *names):
+    """A note property as a number; None when the queue does not set it."""
+    for name in names:
+        if extra.get(name) is not None:
+            val = float(extra[name])
+            return int(val) if val == int(val) and name in ("pitchofs", "repeats") else val
+    return None
+
+
 def _note_spec(item, ppq):
     if isinstance(item, dict):
         pitch = int(item.get("n", item.get("pitch", 60)))
@@ -61,12 +70,12 @@ def _note_spec(item, ppq):
         "color": max(0, min(15, int(extra.get("color", extra.get("c", 0))))) if extra else 0,
         "slide": bool(extra.get("slide", False)) if extra else False,
         "porta": bool(extra.get("porta", False)) if extra else False,
-        "pan": extra.get("pan"),
-        "release": extra.get("release", extra.get("rel")),
-        "fcut": extra.get("fcut"),
-        "fres": extra.get("fres"),
-        "pitchofs": extra.get("pitchofs"),
-        "repeats": extra.get("repeats"),
+        "pan": _amount(extra, "pan"),
+        "release": _amount(extra, "release", "rel"),
+        "fcut": _amount(extra, "fcut"),
+        "fres": _amount(extra, "fres"),
+        "pitchofs": _amount(extra, "pitchofs"),
+        "repeats": _amount(extra, "repeats"),
     }
 
 
@@ -115,6 +124,8 @@ def _run():
         and not (queue.get("notes") and score.noteCount == 0)
     )
     if queue and not already_applied:
+        # read every note first: one that cannot be read must not leave the roll emptied
+        specs = [_note_spec(item, ppq) for item in queue.get("notes") or []]
         if queue.get("replace"):
             score.clearNotes(True)
         for spec in queue.get("delete") or []:
@@ -137,8 +148,7 @@ def _run():
         for i in range(score.noteCount):
             n = score.getNote(i)
             by_pos[(n.number, n.time, getattr(n, "color", 0))] = n
-        for item in queue.get("notes") or []:
-            spec = _note_spec(item, ppq)
+        for spec in specs:
             key = (spec["number"], spec["time"], spec["color"])
             existing = by_pos.get(key)
             if existing is not None:

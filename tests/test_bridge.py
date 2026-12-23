@@ -191,6 +191,18 @@ def test_macos_falls_back_to_the_iac_bus(mido, monkeypatch):
     assert mido.opened == [("out", "IAC Driver Bus 1", False), ("in", "IAC Driver Bus 1", False)]
 
 
+def test_linux_uses_alsas_midi_through_unless_a_port_has_the_name(mido, monkeypatch):
+    loop = "Midi Through:Midi Through Port-0 14:0"
+    mido.outs, mido.ins = [loop], [loop]
+    monkeypatch.setattr(sys, "platform", "linux")
+    Bridge(port="FL MCP")._open()
+    assert mido.opened == [("out", loop, False), ("in", loop, False)]
+    mido.opened.clear()
+    mido.outs, mido.ins = [loop, "FL MCP:FL MCP 128:0"], [loop, "FL MCP:FL MCP 128:0"]
+    Bridge(port="FL MCP")._open()
+    assert mido.opened[0] == ("out", "FL MCP:FL MCP 128:0", False)
+
+
 def test_open_failure_cleans_up_and_explains(mido):
     mido.fail_input = True
     bridge = Bridge(port="FL MCP")
@@ -244,6 +256,15 @@ def test_incoming_messages_are_filtered_and_decoded(mido):
     assert bridge._frames.get_nowait() == (4, b'{"ok":1}') and bridge._frames.empty()
 
 
+def test_answers_to_other_processes_do_not_pile_up(mido):
+    bridge = Bridge(port="FL MCP")
+    for k in range(100):
+        for cc, value in b.encode(k % 127 + 1, b'{"ok":1}'):
+            bridge._on_cc(cc, value)
+    kept = [bridge._frames.get_nowait()[0] for _ in range(bridge._frames.qsize())]
+    assert kept == list(range(100 - b.FRAMES_KEPT + 1, 101))
+
+
 def test_close_never_raises(mido):
     bridge = Bridge(port="FL MCP")
     bridge._open()
@@ -272,6 +293,8 @@ def test_every_answer_starts_an_echo_pause_that_grows_with_its_length(fl, tmp_pa
     fl.bridge.echo_gap = True
     slept: list[float] = []
     monkeypatch.setattr(b.time, "sleep", slept.append)
+    # a stopped clock: on a slow machine the short pause is over before the next call
+    monkeypatch.setattr(b.time, "perf_counter", lambda: 0.0)
     fl.call({"o": "ping"})  # the handshake's answer already makes this call wait
     assert fl.bridge._cooldown_until > 0  # FL hears its own answer again: the next call waits
     events = telemetry.read_traffic(limit=10)["events"]

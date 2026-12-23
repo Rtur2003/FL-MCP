@@ -19,7 +19,7 @@ import tomllib
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
-from fl_mcp import __version__  # noqa: E402
+from fl_mcp import __version__, clients  # noqa: E402
 
 STAMP = (2024, 1, 1, 0, 0, 0)  # fixed, so the same source gives the same bytes
 LONG = (
@@ -28,8 +28,9 @@ LONG = (
     "(drums into the Channel Rack, a MIDI file or a finished .flp with samples); mixing and "
     "mastering by measurement (loudness, true peak, stereo, spectrum); and, opt-in, the screen "
     "and keyboard for what FL's scripting API cannot do. Setup: install loopMIDI (Windows) or "
-    "enable the IAC Driver (macOS), create a port named 'FL MCP', then run `uvx fl-mcp setup` "
-    "once to copy the controller script into FL Studio and `uvx fl-mcp selftest` to check it."
+    "enable the IAC Driver (macOS), create a port named 'FL MCP', then run "
+    f"`uvx --python {clients.PYTHON} --from '{clients.requirement('')}' fl-mcp setup` once to copy "
+    "the controller script into FL Studio, and the same with `selftest` to check it."
 )
 
 
@@ -46,7 +47,17 @@ def tool_list() -> list[dict]:
     return [{"name": t.name, "description": first_sentence(t.description or "")} for t in tools]
 
 
-def manifest() -> dict:
+def manifest(service: str = "") -> dict:
+    """The bundle's manifest. Only a build with a licence service asks for a licence key."""
+    licence = {
+        "license_key": {
+            "type": "string",
+            "title": "Licence key",
+            "description": "Only needed for the credit-based tools; leave empty otherwise.",
+            "sensitive": True,
+            "required": False,
+        }
+    }
     return {
         "manifest_version": "0.4",
         "name": "fl-mcp",
@@ -67,7 +78,7 @@ def manifest() -> dict:
                 "command": "uv",
                 "args": ["run", "--directory", "${__dirname}", "src/server.py"],
                 "env": {
-                    "FL_MCP_LICENSE": "${user_config.license_key}",
+                    **({"FL_MCP_LICENSE": "${user_config.license_key}"} if service else {}),
                     "FL_MCP_DESKTOP": "${user_config.desktop}",
                     "FL_MCP_PORT": "${user_config.port}",
                 },
@@ -76,13 +87,7 @@ def manifest() -> dict:
         "tools": tool_list(),
         "tools_generated": False,
         "user_config": {
-            "license_key": {
-                "type": "string",
-                "title": "Licence key",
-                "description": "Only needed for the credit-based tools; leave empty otherwise.",
-                "sensitive": True,
-                "required": False,
-            },
+            **(licence if service else {}),
             "desktop": {
                 "type": "boolean",
                 "title": "Desktop control",
@@ -125,7 +130,8 @@ def build(out: Path, service: str = "") -> Path:
     out.mkdir(parents=True, exist_ok=True)
     target = out / f"fl-mcp-{__version__}.mcpb"
     files: dict[str, bytes] = {
-        "manifest.json": json.dumps(manifest(), indent=2, ensure_ascii=False).encode() + b"\n",
+        "manifest.json": json.dumps(manifest(service), indent=2, ensure_ascii=False).encode()
+        + b"\n",
         "icon.png": (ROOT / "src" / "fl_mcp" / "assets" / "icon-256.png").read_bytes(),
         "pyproject.toml": bundle_pyproject().encode(),
         "LICENSE": (ROOT / "LICENSE").read_bytes(),

@@ -240,8 +240,12 @@ def _load(
     mode = getattr(desk, "mode", lambda: "foreground" if desk.enabled() else "off")()
     allow_cursor = mode == "foreground"
     _call_popup(dismiss, allow_cursor)  # a menu left open would block every other call
-    if mode == "foreground":
+    # Linux has no way to send keys to a window behind another one
+    borrow = mode == "polite" and sys.platform.startswith("linux")
+    prev = None
+    if mode == "foreground" or borrow:
         try:
+            prev = desk.get().backend.foreground() if borrow else None
             desk.get().focus_fl()
         except Exception:
             pass
@@ -288,6 +292,8 @@ def _load(
                 break
     finally:
         _call_popup(dismiss, allow_cursor)
+        if prev is not None:
+            desk.get()._restore_if_polite(prev)
         if old_fx is not None:
             try:
                 call({"o": "set", "k": "channel", "i": old_fx[0], "p": {"fx": old_fx[1]}})

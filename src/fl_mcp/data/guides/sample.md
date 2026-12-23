@@ -8,7 +8,8 @@ one call. It writes a new WAV under `~/.fl-mcp/exports/chops` and never changes 
 ## Work in this order
 
 1. Find the sound: `fl_library action=find` or `similar`, a stem from
-   `fl_audio(action="render", split_mixer=true)`, or a file the user names.
+   `fl_audio(action="render", split_mixer=true)`, one stem of a finished song from
+   `action="separate"`, or a file the user names.
 2. Read it before cutting: `ops="slice transient"` returns the slice table and the tempo.
    `bpm_source` says where the tempo came from: `given`, `loop length` (the file is a whole
    number of bars) or `estimated`. Pass `bpm` when you know it; every position depends on it.
@@ -210,8 +211,9 @@ file must be prepared before it is loaded, or when the result has to be exact an
 
 ## Limits
 
-- `chop` works on one file of up to ten minutes. It does not separate stems; ask for stems or
-  use FL's own stem extraction first.
+- `chop` works on one file of up to ten minutes. It does not take a mix apart:
+  `fl_audio(action="separate", path=<song>)` writes `drums.wav`, `bass.wav`, `other.wav` and
+  `vocals.wav` first. Their edges carry a little of the other stems, so cut on hits.
 - Tempo detection is only as good as the file. A loop that is not a whole number of bars reports
   `estimated`: check it and pass `bpm`.
 - `pitch` and `stretch` in `stretch` mode use Rubber Band through `pedalboard`; without it a

@@ -1,0 +1,780 @@
+{
+  "schema": {
+    "version": "1.0.0",
+    "max_chars": 16250,
+    "tools": {
+      "fl_status": {
+        "description": "Project snapshot: FL version, title, tempo, transport, current slots. include summary = channels+mixer+patterns+plugins, memory = saved notes.",
+        "inputSchema": {
+          "properties": {
+            "probe": {"default": false, "description": "also this FL's API features", "type": "boolean"},
+            "log": {"default": false, "description": "script errors and traffic", "type": "boolean"},
+            "include": {"description": "'summary,probe,log,memory'", "type": "string"}
+          },
+          "type": "object"
+        },
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        }
+      },
+      "fl_produce": {
+        "description": "make: plan a genre track and deliver steps, tempo, markers, pan, EQ and MIDI. From template (.flp/.zip): flp builds a project, arrange grows a loop into sections and keeps its melodies, score builds a JSON score. queue: a part to the piano roll. diff/audit: compare/check .flp. edit: the open project's playlist clips and automation points; lists them without plan.",
+        "inputSchema": {
+          "properties": {
+            "action": {
+              "default": "make",
+              "enum": [
+                "make",
+                "plan",
+                "apply",
+                "queue",
+                "midi",
+                "flp",
+                "arrange",
+                "score",
+                "inspect",
+                "diff",
+                "audit",
+                "edit",
+                "show",
+                "genres"
+              ],
+              "type": "string"
+            },
+            "genre": {
+              "enum": [
+                "house",
+                "techno",
+                "trance",
+                "dnb",
+                "dubstep",
+                "trap",
+                "hicaz_trap",
+                "boom_bap",
+                "lofi",
+                "pop",
+                "synthwave",
+                "reggaeton"
+              ],
+              "type": "string"
+            },
+            "key": {"description": "'A minor', 'F# dorian'; default random", "type": "string"},
+            "bpm": {"maximum": 220, "minimum": 40, "type": "integer"},
+            "length": {
+              "default": "short",
+              "description": "20, 60 or 90 bars",
+              "enum": ["sketch", "short", "full"],
+              "type": "string"
+            },
+            "mood": {"enum": ["dark", "bright", "chill", "aggressive", "epic"], "type": "string"},
+            "energy": {"default": 0.75, "maximum": 1, "minimum": 0, "type": "number"},
+            "seed": {"minimum": 0, "type": "integer"},
+            "roles": {"description": "only these: 'kick,bass,lead'", "type": "string"},
+            "plan": {
+              "description": "plan id; score: .json path; diff: newer .flp; edit: JSON edits",
+              "type": "string"
+            },
+            "channels": {"description": "'kick=0,bass=3'", "type": "string"},
+            "pattern": {"description": "queue/show: name or index", "type": "string"},
+            "role": {"description": "queue: part to send", "type": "string"},
+            "template": {
+              "description": ".flp path or 'auto'; inspect: 'list', .mid, score .json",
+              "type": "string"
+            },
+            "replace_playlist": {"default": false, "description": "flp: drop the template's clips", "type": "boolean"},
+            "sounds": {"description": "flp: 'auto' (a kit) or 'kick=path; snare=path'", "type": "string"}
+          },
+          "type": "object"
+        },
+        "annotations": {
+          "readOnlyHint": false,
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": false
+        }
+      },
+      "fl_mix": {
+        "description": "meter: peaks, '1->5' duck depth; listen: live LUFS/stereo/spectrum; balance: hit target peaks; doctor: ranked issues; fix: auto pan, HPF/mud EQ, clip gain; bus: route sends; sidechain: key a limiter from another track; chain: check/set compressor/limiter/reverb/delay.",
+        "inputSchema": {
+          "properties": {
+            "action": {
+              "default": "meter",
+              "enum": ["meter", "listen", "balance", "doctor", "chain", "fix", "bus", "sidechain"],
+              "type": "string"
+            },
+            "seconds": {
+              "default": 6.0,
+              "description": "play time",
+              "maximum": 30,
+              "minimum": 1,
+              "type": "number"
+            },
+            "bar": {"description": "start bar", "minimum": 1, "type": "number"},
+            "plan": {"description": "default latest", "type": "string"},
+            "targets": {
+              "description": "balance: '1=-8,2=-9'; bus: '1,2->10@0.35'; sidechain/meter: '1->5'; listen: '1,2,5'",
+              "type": "string"
+            },
+            "track": {"description": "chain/bus: mixer track", "minimum": 0, "type": "integer"},
+            "role": {"description": "chain/bus: role or bus name", "type": "string"},
+            "style": {"description": "doctor/fix: 'acoustic' etc.", "type": "string"},
+            "apply": {
+              "default": false,
+              "description": "chain/sidechain: set starting values",
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        },
+        "annotations": {
+          "readOnlyHint": false,
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": false
+        }
+      },
+      "fl_list": {
+        "description": "List project items. Returns {cols,rows,next,max}.",
+        "inputSchema": {
+          "properties": {
+            "kind": {"enum": ["channels", "mixer", "patterns", "playlist", "plugins"], "type": "string"},
+            "start": {
+              "default": 0,
+              "description": "'next' of the last page",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "count": {"default": 50, "maximum": 200, "minimum": 1, "type": "integer"},
+            "include_unused": {"default": false, "description": "also default/empty items", "type": "boolean"}
+          },
+          "required": ["kind"],
+          "type": "object"
+        },
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        }
+      },
+      "fl_transport": {
+        "description": "Playback and project control. history lists edits made here; rollback undoes to the last checkpoint or before entry n. draft stages edits until apply or discard.",
+        "inputSchema": {
+          "properties": {
+            "action": {
+              "enum": [
+                "play",
+                "pause",
+                "stop",
+                "record",
+                "loop",
+                "metronome",
+                "tempo",
+                "position",
+                "save",
+                "savenew",
+                "undo",
+                "redo",
+                "history",
+                "checkpoint",
+                "rollback",
+                "draft",
+                "apply",
+                "discard",
+                "note"
+              ],
+              "type": "string"
+            },
+            "value": {
+              "description": "tempo: BPM; position: bar; loop: 1 song, 0 pattern; record/metronome/draft: 1 on, 0 off (omit: toggle, draft lists); undo/redo: steps; rollback: entry n",
+              "type": "number"
+            },
+            "text": {
+              "description": "note for later sessions; '[ ] step' plans, '[x]' ticks, '[-]' removes",
+              "type": "string"
+            }
+          },
+          "required": ["action"],
+          "type": "object"
+        },
+        "annotations": {
+          "readOnlyHint": false,
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": false
+        }
+      },
+      "fl_set": {
+        "description": "Change a channel, mixer track, pattern or playlist track. Channels only: fx; mixer only: send, level, stereo, arm.",
+        "inputSchema": {
+          "properties": {
+            "kind": {"enum": ["channel", "mixer", "pattern", "playlist"], "type": "string"},
+            "index": {
+              "description": "channel/mixer 0-based; pattern/track 1-based",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "name": {"type": "string"},
+            "color": {"description": "#RRGGBB", "type": "string"},
+            "volume": {"description": "0-1, 0.8 = 0 dB", "type": "number"},
+            "pan": {"description": "-1 left .. 1 right", "type": "number"},
+            "mute": {"type": "boolean"},
+            "solo": {"type": "boolean"},
+            "fx": {"description": "its mixer track", "type": "integer"},
+            "send": {"description": "track to route to", "type": "integer"},
+            "level": {"description": "send 0-1, -1 unroute", "type": "number"},
+            "stereo": {"description": "1 wide, -1 mono", "type": "number"},
+            "arm": {"type": "boolean"},
+            "select": {"type": "boolean"}
+          },
+          "required": ["kind", "index"],
+          "type": "object"
+        },
+        "annotations": {
+          "readOnlyHint": false,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        }
+      },
+      "fl_steps": {
+        "description": "Step sequencer of one channel. Pass on/off/clear, or grid with swing. Returns active steps and a strip per bar.",
+        "inputSchema": {
+          "properties": {
+            "channel": {"minimum": 0, "type": "integer"},
+            "on": {
+              "description": "0-based, 16 steps per bar",
+              "items": {"type": "integer"},
+              "type": "array"
+            },
+            "off": {"items": {"type": "integer"}, "type": "array"},
+            "clear": {"default": false, "description": "all steps off first", "type": "boolean"},
+            "pattern": {"default": 0, "description": "0 = current", "minimum": 0, "type": "integer"},
+            "velocity": {"maximum": 127, "minimum": 0, "type": "integer"},
+            "pitch": {"description": "MIDI note for 'on'", "maximum": 127, "minimum": 0, "type": "integer"},
+            "length": {
+              "default": 16,
+              "description": "steps to report",
+              "maximum": 256,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "grid": {"description": "velocities 'z.o.|x.z.' (. 0-9 a-z), '*4' tiles", "type": "string"},
+            "swing": {
+              "default": 0,
+              "description": "off-16th swing ticks",
+              "maximum": 48,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": ["channel"],
+          "type": "object"
+        },
+        "annotations": {
+          "readOnlyHint": false,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        }
+      },
+      "fl_notes": {
+        "description": "Piano roll: queue or apply notes and chords, transform groove or scale, delete, clear, read back, or preview live.",
+        "inputSchema": {
+          "properties": {
+            "notes": {
+              "description": "[midi, start, len, vel?, extra?]; 4/4 bar=4; vel 1-127 or 0.0-1.0",
+              "items": {"items": {}, "type": "array"},
+              "type": "array"
+            },
+            "chords": {"description": "'Am7@0:4, G7@1|1:n/8'", "type": "string"},
+            "delete": {
+              "description": "[midi] or [midi,start]",
+              "items": {"items": {"type": "number"}, "type": "array"},
+              "type": "array"
+            },
+            "transform": {
+              "description": "'humanize=10,swing=60,transpose=-2,snap=A minor,legato,ratchet=3'",
+              "type": "string"
+            },
+            "clear": {"enum": ["roll", "queue"], "type": "string"},
+            "replace": {"default": false, "description": "clear old notes first", "type": "boolean"},
+            "channel": {"default": -1, "description": "-1 = current", "minimum": -1, "type": "integer"},
+            "pattern": {"default": 0, "description": "0 = current", "minimum": 0, "type": "integer"},
+            "read": {"default": false, "description": "exported notes/queue", "type": "boolean"},
+            "apply": {"default": false, "description": "run desktop script now", "type": "boolean"},
+            "preview": {"default": false, "description": "play live over MIDI", "type": "boolean"}
+          },
+          "type": "object"
+        },
+        "annotations": {
+          "readOnlyHint": false,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        }
+      },
+      "fl_param": {
+        "description": "Any plugin on a channel or mixer slot: list parameters, view info, presets, io or enum options, set param or settings, load preset. A real value on a new parameter first learns its scale (view=learn: in advance).",
+        "inputSchema": {
+          "properties": {
+            "target": {"enum": ["channel", "mixer"], "type": "string"},
+            "index": {"minimum": 0, "type": "integer"},
+            "slot": {
+              "default": -1,
+              "description": "mixer slot",
+              "maximum": 24,
+              "minimum": -1,
+              "type": "integer"
+            },
+            "view": {
+              "default": "params",
+              "enum": ["params", "info", "presets", "io", "enum", "learn"],
+              "type": "string"
+            },
+            "find": {"default": "", "description": "name filter", "type": "string"},
+            "param": {"description": "name, index, or fl:mix|mute|slots|focus", "type": "string"},
+            "value": {"description": "0-1 for 'param'", "type": "number"},
+            "real": {"description": "'-6 dB', '2.5 kHz', '120 ms', '4:1'", "type": "string"},
+            "settings": {
+              "description": "'Threshold=-18 dB, Ratio=4:1, Gain=0.6' (0-1 or real)",
+              "type": "string"
+            },
+            "preset": {"description": "name, or +1 / -1", "type": "string"},
+            "start": {"default": 0, "minimum": 0, "type": "integer"},
+            "limit": {"default": 40, "maximum": 120, "minimum": 1, "type": "integer"}
+          },
+          "required": ["target", "index"],
+          "type": "object"
+        },
+        "annotations": {
+          "readOnlyHint": false,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        }
+      },
+      "fl_call": {
+        "description": "Raw FL scripting API for what the other tools do not cover (fl_api lists functions). Positional arguments only. Runs in order, returns each result.",
+        "inputSchema": {
+          "properties": {
+            "calls": {
+              "description": "JSON [[\"module.function\", arg...], ...], e.g. [[\"mixer.setTrackVolume\",1,0.8]]. Constants: \"midi.NAME\" (\"midi.A|midi.B\" ORs)",
+              "type": "string"
+            }
+          },
+          "required": ["calls"],
+          "type": "object"
+        },
+        "annotations": {
+          "readOnlyHint": false,
+          "destructiveHint": true,
+          "idempotentHint": false,
+          "openWorldHint": false
+        }
+      },
+      "fl_library": {
+        "description": "Samples and plugins on disk. scan indexes them; find ranks by name and sound; similar by closeness to path; kit picks a genre drum kit; plugins ranks installed plugins by what they do (query='warm tape', role=effect|generator|reverb..).",
+        "inputSchema": {
+          "properties": {
+            "action": {"enum": ["scan", "find", "similar", "kit", "plugins", "info"], "type": "string"},
+            "role": {"description": "kick,snare,hat (CSV ok) bass fx chords pad lead", "type": "string"},
+            "genre": {
+              "enum": [
+                "house",
+                "techno",
+                "trance",
+                "dnb",
+                "dubstep",
+                "trap",
+                "hicaz_trap",
+                "boom_bap",
+                "lofi",
+                "pop",
+                "synthwave",
+                "reggaeton"
+              ],
+              "type": "string"
+            },
+            "query": {"description": "words in name or folder", "type": "string"},
+            "path": {"description": "info/similar: sample file", "type": "string"},
+            "limit": {"default": 10, "maximum": 50, "minimum": 1, "type": "integer"}
+          },
+          "required": ["action"],
+          "type": "object"
+        },
+        "annotations": {
+          "readOnlyHint": false,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        }
+      },
+      "fl_ui": {
+        "description": "FL's UI without a mouse: window, key, browser, load (add the plugin named query: an effect on mixer track index, or a generator channel), form.",
+        "inputSchema": {
+          "properties": {
+            "action": {"enum": ["window", "key", "browser", "form", "load"], "type": "string"},
+            "window": {"enum": ["mixer", "channels", "playlist", "roll", "browser"], "type": "string"},
+            "mode": {"default": "state", "enum": ["state", "show", "hide", "focus"], "type": "string"},
+            "keys": {"description": "'down,enter,f8'", "type": "string"},
+            "browse": {
+              "default": "caption",
+              "enum": [
+                "caption",
+                "next",
+                "prev",
+                "left_tab",
+                "right_tab",
+                "expand",
+                "collapse",
+                "select",
+                "preview",
+                "scan",
+                "goto",
+                "top"
+              ],
+              "type": "string"
+            },
+            "query": {"description": "goto/load: part of the name", "type": "string"},
+            "count": {
+              "default": 60,
+              "description": "scan/goto: steps",
+              "maximum": 400,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "expand": {"default": false, "description": "open folders while stepping", "type": "boolean"},
+            "index": {"description": "load: mixer track", "minimum": 0, "type": "integer"}
+          },
+          "required": ["action"],
+          "type": "object"
+        },
+        "annotations": {
+          "readOnlyHint": false,
+          "destructiveHint": true,
+          "idempotentHint": false,
+          "openWorldHint": false
+        }
+      },
+      "fl_audio": {
+        "description": "analyze: LUFS/TP/crest/stereo/spectrum/advice; render: export the project; compare: vs reference; transcribe: BPM+key, with ops='hum' one hummed or sung voice as fl_notes rows (fmt=mid: file too); separate: song into drums/bass/other/vocals files; masking: which stem hides which, with EQ moves, or vocal path vs backing reference; arc: per-section LUFS; stems: stem balance; master: limiter; chop: slice/reorder/stutter/gate/stretch (sample guide).",
+        "inputSchema": {
+          "properties": {
+            "action": {
+              "default": "analyze",
+              "enum": [
+                "analyze",
+                "render",
+                "compare",
+                "master",
+                "transcribe",
+                "masking",
+                "arc",
+                "stems",
+                "separate",
+                "chop",
+                "status"
+              ],
+              "type": "string"
+            },
+            "path": {
+              "description": "audio file, or stem folder/list; default latest export",
+              "type": "string"
+            },
+            "project": {"description": "render: .flp; default just saved", "type": "string"},
+            "reference": {"description": "compare/masking: other file; arc: secs", "type": "string"},
+            "fmt": {
+              "default": "wav",
+              "enum": ["wav", "mp3", "ogg", "flac", "mid", "zip"],
+              "type": "string"
+            },
+            "genre": {
+              "enum": [
+                "house",
+                "techno",
+                "trance",
+                "dnb",
+                "dubstep",
+                "trap",
+                "hicaz_trap",
+                "boom_bap",
+                "lofi",
+                "pop",
+                "synthwave",
+                "reggaeton"
+              ],
+              "type": "string"
+            },
+            "target": {
+              "description": "LUFS; default the genre's or -14",
+              "maximum": 0,
+              "minimum": -30,
+              "type": "number"
+            },
+            "ceiling": {
+              "default": -1.0,
+              "description": "dBTP limit",
+              "maximum": 0,
+              "minimum": -6,
+              "type": "number"
+            },
+            "out_dir": {"description": "folder for new files", "type": "string"},
+            "split_mixer": {"default": false, "description": "render: one stem per track", "type": "boolean"},
+            "ops": {
+              "description": "chop: 'slice grid=1/8; order 0 3 2r'; transcribe: 'hum grid=1/16' or grid=off",
+              "type": "string"
+            },
+            "bpm": {"description": "chop/hum: tempo", "type": "number"},
+            "sections": {
+              "description": "compare per section: 'auto', or 'mix | reference', each side auto, '0:Verse,30:Chorus' or a .flp with markers",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "annotations": {
+          "readOnlyHint": false,
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": false
+        }
+      },
+      "fl_api": {
+        "description": "Playbooks and API reference, no FL needed. module=guide lists playbooks, query=<topic> opens one: read it before a task. Other modules: functions and constants for fl_call.",
+        "inputSchema": {
+          "properties": {
+            "module": {
+              "default": "",
+              "description": "guide, live (running FL), transport mixer channels patterns playlist plugins ui general arrangement midi; empty lists them",
+              "type": "string"
+            },
+            "query": {
+              "default": "",
+              "description": "guide: topic or words; else name filter",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        }
+      },
+      "fl_desk": {
+        "optional": true,
+        "description": "See and drive FL Studio's screen for what the scripting API cannot do. shot returns a picture; click, double, right, drag and scroll take positions from the last shot; type enters text, key presses combos (blocked: closing and system keys). Input only goes to FL and stops if the mouse is in the top-left corner. macro: script applies queued piano roll notes, export renders the open project to audio, open loads a .flp, save saves.",
+        "inputSchema": {
+          "properties": {
+            "action": {
+              "enum": [
+                "status",
+                "shot",
+                "click",
+                "double",
+                "right",
+                "drag",
+                "scroll",
+                "type",
+                "key",
+                "wait",
+                "macro"
+              ],
+              "type": "string"
+            },
+            "x": {"description": "position in the last shot", "minimum": 0, "type": "integer"},
+            "y": {"minimum": 0, "type": "integer"},
+            "to_x": {"description": "drag: end position", "minimum": 0, "type": "integer"},
+            "to_y": {"minimum": 0, "type": "integer"},
+            "text": {"description": "type: the text", "type": "string"},
+            "keys": {"description": "key: 'mod+s' or 'down,enter'; mod = Ctrl/Cmd", "type": "string"},
+            "amount": {
+              "default": 3,
+              "description": "scroll: clicks, up is +",
+              "maximum": 20,
+              "minimum": -20,
+              "type": "integer"
+            },
+            "ms": {"default": 500, "maximum": 10000, "minimum": 0, "type": "integer"},
+            "macro": {"enum": ["script", "export", "open", "save", "launch", "dismiss"], "type": "string"},
+            "path": {"description": "macro export: new audio; open/launch: .flp", "type": "string"},
+            "full": {
+              "default": false,
+              "description": "shot: the whole screen, not only FL",
+              "type": "boolean"
+            },
+            "look": {"default": true, "description": "return a screenshot after acting", "type": "boolean"}
+          },
+          "required": ["action"],
+          "type": "object"
+        },
+        "annotations": {
+          "readOnlyHint": false,
+          "destructiveHint": true,
+          "idempotentHint": false,
+          "openWorldHint": false
+        }
+      }
+    }
+  },
+  "protocol": {
+    "version": "1.11.0",
+    "frame": {
+      "message": "control_change",
+      "request_channel": 15,
+      "answer_channel": 16,
+      "begin": 102,
+      "data": 103,
+      "sum_a": 104,
+      "sum_b": 105,
+      "sums_of_FL_MCP": [27, 124]
+    },
+    "limits": {"request": 16384, "answer": 8192},
+    "files": {
+      "request": "flmcp_in.json",
+      "answer": "flmcp_out.json",
+      "crc_of_FL_MCP": ["c", 2643394821],
+      "sums_of_FL_MCP": ["s", 27, 124]
+    },
+    "request": ["fb", "o"],
+    "answer": ["box", "e", "ok", "r"],
+    "handshake": ["api", "box", "fl", "proto", "sum", "ver"],
+    "modules": [
+      "arrangement",
+      "channels",
+      "general",
+      "mixer",
+      "patterns",
+      "playlist",
+      "plugins",
+      "transport",
+      "ui"
+    ],
+    "ops": {
+      "again": {},
+      "api": {"reads": ["m"]},
+      "batch": {"needs": ["s"], "reads": ["s", "u"]},
+      "box": {"reads": ["d", "n"]},
+      "call": {"needs": ["c"], "reads": ["c", "x"]},
+      "changes": {"reads": ["hold", "raw", "since"]},
+      "clip": {
+        "reads": ["a", "d", "e", "s"],
+        "words": {"a": ["copy", "cut", "delete", "duplicate", "paste"]}
+      },
+      "diag": {},
+      "eq": {"needs": ["b", "i"], "reads": ["b", "f", "g", "i", "w"]},
+      "gain": {"reads": ["d", "db", "i", "t"], "words": {"t": ["channel", "mixer"]}},
+      "grid": {"needs": ["c", "g", "p"], "reads": ["c", "g", "p", "sw"]},
+      "link": {
+        "reads": ["a", "cc", "ch", "ci", "eid", "g", "i", "s", "t", "v"],
+        "words": {"a": ["cc", "last_tweaked", "pads", "status"], "t": ["channel", "mixer"]}
+      },
+      "list": {
+        "reads": ["a", "k", "n", "s"],
+        "words": {"k": ["channels", "mixer", "patterns", "playlist", "plugins"]}
+      },
+      "markers": {"needs": ["m"], "reads": ["m"]},
+      "note": {"needs": ["c", "n"], "reads": ["c", "n", "v"]},
+      "param": {
+        "reads": ["a", "d", "f", "i", "n", "p", "q", "r", "s", "set", "st", "t", "u", "v"],
+        "words": {
+          "a": ["enum", "info", "io", "list", "many", "preset", "presets", "set"],
+          "t": ["channel", "mixer"]
+        }
+      },
+      "peaks": {"needs": ["t"], "reads": ["lr", "t"]},
+      "ping": {},
+      "probe": {},
+      "roll": {"reads": ["c", "p"]},
+      "set": {
+        "needs": ["i"],
+        "reads": ["i", "k", "p"],
+        "words": {"k": ["channel", "mixer", "pattern", "playlist"]},
+        "sets": {
+          "channel": ["color", "fx", "mute", "name", "pan", "select", "solo", "volume"],
+          "mixer": [
+            "arm",
+            "color",
+            "level",
+            "mute",
+            "name",
+            "pan",
+            "polarity",
+            "select",
+            "send",
+            "solo",
+            "stereo",
+            "swap",
+            "volume"
+          ],
+          "pattern": ["color", "name", "select"],
+          "playlist": ["color", "mute", "name", "select", "solo"]
+        }
+      },
+      "status": {},
+      "steps": {"needs": ["c"], "reads": ["c", "clear", "n", "off", "on", "p", "pit", "vel"]},
+      "summary": {"reads": ["a", "inc", "n"], "words": {"inc": ["all"]}},
+      "tr": {
+        "reads": ["a", "v"],
+        "words": {
+          "a": [
+            "loop",
+            "metronome",
+            "pause",
+            "play",
+            "position",
+            "record",
+            "redo",
+            "save",
+            "savenew",
+            "stop",
+            "tempo",
+            "undo"
+          ],
+          "v": ["song"]
+        }
+      },
+      "ui": {
+        "reads": ["a", "b", "d", "here", "k", "ks", "n", "q", "sh", "tab", "v", "w"],
+        "words": {
+          "a": ["browser", "form", "hint", "key", "win"],
+          "b": ["caption", "goto", "nav", "preview", "scan", "select", "tab", "toggle", "top"],
+          "d": ["prev", "up"],
+          "v": ["?", "focus", "hide", "show"],
+          "w": ["browser", "channels", "mixer", "playlist", "roll"]
+        },
+        "sets": {
+          "key": [
+            "copy",
+            "cut",
+            "delete",
+            "down",
+            "enter",
+            "escape",
+            "insert",
+            "itemmenu",
+            "left",
+            "menu",
+            "next",
+            "nextwindow",
+            "no",
+            "paste",
+            "previous",
+            "right",
+            "shift_tab",
+            "tab",
+            "up",
+            "yes"
+          ]
+        }
+      },
+      "undo": {"reads": ["a", "n"], "words": {"a": ["back", "forward", "list", "mark", "to"]}}
+    }
+  }
+}

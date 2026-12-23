@@ -54,6 +54,9 @@ def test_the_manifest_matches_the_spec_and_the_code(bundle):
     assert m["manifest_version"] == "0.4" and m["version"] == __version__
     assert m["server"]["type"] == "uv" and m["server"]["entry_point"] == "src/server.py"
     assert m["compatibility"]["platforms"] == ["darwin", "win32"]
+    assert "license_key" not in m["user_config"]  # free: it asks for no licence
+    assert "FL_MCP_LICENSE" not in m["server"]["mcp_config"]["env"]
+    m = build_mcpb.manifest("https://licence.example.com")
     key = m["user_config"]["license_key"]
     assert key["sensitive"] is True and key["required"] is False and key["type"] == "string"
     assert m["server"]["mcp_config"]["env"]["FL_MCP_LICENSE"] == "${user_config.license_key}"

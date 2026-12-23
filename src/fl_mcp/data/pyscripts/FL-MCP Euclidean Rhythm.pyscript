@@ -1,0 +1,33 @@
+"""FL-MCP Euclidean Rhythm Generator for FL Studio Piano Roll."""
+import flpianoroll as flp
+
+
+def createDialog():
+    form = flp.ScriptDialog(
+        "FL-MCP Euclidean Rhythm",
+        "Generate Bjorklund Euclidean rhythmic pulses in the active Piano Roll.",
+    )
+    form.AddInputKnobInt("Pulses (Hits)", 5, 1, 32)
+    form.AddInputKnobInt("Steps", 16, 2, 64)
+    form.AddInputKnobInt("Rotation", 0, 0, 31)
+    form.AddInputKnobInt("MIDI Note", 60, 24, 96)
+    form.AddInputKnobInt("Velocity (%)", 85, 10, 100)
+    return form
+
+
+def apply(form):
+    pulses = max(1, round(form.GetInputValue("Pulses (Hits)")))
+    steps = max(pulses, round(form.GetInputValue("Steps")))
+    rot = round(form.GetInputValue("Rotation"))
+    pitch = round(form.GetInputValue("MIDI Note"))
+    vel = float(form.GetInputValue("Velocity (%)")) / 100.0
+    step_ticks = max(1, flp.score.PPQ // 4)
+    for s in range(steps):
+        idx = (s + rot) % steps
+        if (idx * pulses) % steps < pulses:
+            n = flp.Note()
+            n.number = pitch
+            n.time = s * step_ticks
+            n.length = step_ticks
+            n.velocity = vel
+            flp.score.addNote(n)

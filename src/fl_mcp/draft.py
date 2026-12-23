@@ -7,14 +7,14 @@ is a whole tool call (name and arguments): applying it runs the tool again, for 
 import contextlib
 import json
 import os
-import sys
 import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from fl_mcp.paths import data_dir
+from fl_mcp import locks
+from fl_mcp.paths import data_dir, patiently
 
 MAX_PENDING = 200
 CLAIM_S = 300.0  # an apply that has not finished after this long is taken for dead
@@ -26,8 +26,11 @@ class Staged(Exception):
     """Raised where a tool would change the project while draft mode is on."""
 
 
+LOCK_S = 15.0  # a queue held for longer is reported, not written over
+
+
 class Busy(ValueError):
-    """Another client is applying the staged edits."""
+    """Another client is applying the staged edits, or holds their file."""
 
 
 def _path() -> Path:
@@ -35,88 +38,70 @@ def _path() -> Path:
 
 
 @contextlib.contextmanager
-def _locked() -> Iterator[None]:
+def _locked(wait: float | None = None) -> Iterator[None]:
     """One writer at a time, across threads and across the processes that share the file."""
     with _LOCK:
         lock = _path().with_suffix(".lock")
         lock.parent.mkdir(parents=True, exist_ok=True)
         with open(lock, "a+b") as fh:
-            held = _lock_file(fh)
+            wait = LOCK_S if wait is None else wait
+            held = locks.take(fh, wait)
+            if held is False:
+                raise Busy(
+                    f"another FL-MCP process has held the staged edits for {wait:.0f} s; nothing "
+                    "was changed, try again"
+                )
             try:
                 yield
             finally:
                 if held:
-                    _unlock_file(fh)
-
-
-def _lock_file(fh: Any, wait: float = 3.0) -> bool:
-    """Lock the first byte; False when it stays taken (a writer that hangs must not block all)."""
-    deadline = time.monotonic() + wait
-    while True:
-        try:
-            if sys.platform == "win32":
-                import msvcrt
-
-                fh.seek(0)
-                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-
-                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return True
-        except OSError:
-            if time.monotonic() >= deadline:
-                return False
-            time.sleep(0.01)
-
-
-def _unlock_file(fh: Any) -> None:
-    try:
-        if sys.platform == "win32":
-            import msvcrt
-
-            fh.seek(0)
-            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
-        else:
-            import fcntl
-
-            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-    except OSError:
-        pass
+                    locks.give(fh)
 
 
 def _load() -> dict[str, Any]:
     global _CACHE
     path = _path()
     try:
-        st = path.stat()
+        st = patiently(path.stat)
         stamp = (st.st_mtime_ns, st.st_size)
-    except OSError:
+    except FileNotFoundError:
         return {"on": False, "queue": [], "serial": 0, "applying": None}
     if _CACHE and _CACHE[0] == stamp:
         return _CACHE[1]
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        raw = {}
-    queue = raw.get("queue") if isinstance(raw, dict) else None
-    state = {
-        "on": bool(isinstance(raw, dict) and raw.get("on")),
-        "queue": [e for e in queue if isinstance(e, dict)] if isinstance(queue, list) else [],
-        "serial": int(raw.get("serial") or 0) if isinstance(raw, dict) else 0,
-        "applying": raw.get("applying") if isinstance(raw, dict) else None,
-    }
+        # a file that cannot be read is not an empty queue: the next save would drop every edit
+        raw = json.loads(patiently(lambda: path.read_text(encoding="utf-8")))
+        state = {
+            "on": bool(raw.get("on")),
+            "queue": [e for e in raw.get("queue") or [] if isinstance(e, dict)],
+            "serial": int(raw.get("serial") or 0),
+            "applying": raw.get("applying"),
+        }
+    except (ValueError, TypeError, AttributeError):  # the disk or another program did this
+        # on: an edit must not reach FL as if draft mode had been off
+        state = {"on": True, "queue": [], "serial": 0, "applying": None, "damaged": True}
     _CACHE = (stamp, state)
     return state
 
 
-def _save(state: dict[str, Any]) -> None:
+def _damage() -> str:
+    path = _path()
+    return (
+        f"the file with the staged edits is damaged ({path}): no edit is made until "
+        "fl_transport action=discard, or action=draft with value 1 or 0, starts a new one. "
+        f"The damaged file is kept as {path.with_suffix('.bad').name}"
+    )
+
+
+def _save(state: dict[str, Any], wait: float = 1.0) -> None:
     global _CACHE
     path = _path()
+    if state.pop("damaged", False):
+        patiently(lambda: os.replace(path, path.with_suffix(".bad")))
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(f".{os.getpid()}.tmp")
     tmp.write_text(json.dumps(state, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, path)
+    patiently(lambda: os.replace(tmp, path), wait)
     _CACHE = None
 
 
@@ -140,6 +125,8 @@ def add(tool: str, args: dict[str, Any], why: str) -> dict[str, Any]:
     """Queue one tool call; returns the entry with its number."""
     with _locked():
         state = dict(_load())
+        if state.get("damaged"):
+            raise ValueError(_damage())
         queue = list(state["queue"])
         if len(queue) >= MAX_PENDING:
             raise ValueError(
@@ -161,6 +148,10 @@ def drop(numbers: list[int] | None = None) -> int:
         queue = list(state["queue"])
         keep = [] if numbers is None else [e for e in queue if e.get("n") not in set(numbers)]
         state["queue"] = keep
+        if state.get("damaged"):
+            if numbers is not None:
+                raise ValueError(_damage())
+            state["on"] = False
         if numbers is None:
             state["applying"] = None  # discarding everything also frees a claim left by a crash
         _save(state)
@@ -186,12 +177,12 @@ def claim() -> list[dict[str, Any]]:
 
 def release(done: list[int]) -> None:
     """End an apply: the calls that ran leave the queue, the others stay."""
-    with _locked():
+    with _locked(wait=120):  # they would run a second time if they stayed
         state = dict(_load())
         gone = set(done)
         state["queue"] = [e for e in state["queue"] if e.get("n") not in gone]
         state["applying"] = None
-        _save(state)
+        _save(state, wait=120)
 
 
 def describe(entry: dict[str, Any]) -> str:
@@ -210,4 +201,5 @@ def brief() -> dict[str, Any]:
     return {
         "draft": bool(state["on"]),
         "pending": [{"n": e.get("n"), "call": describe(e)} for e in state["queue"]],
+        **({"damaged": _damage()} if state.get("damaged") else {}),
     }

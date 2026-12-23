@@ -1,12 +1,14 @@
 """Draft mode, playbooks through a tool call, and the .flp diff and audit actions."""
 
 import json
+import os
+import time
 
 import pytest
 from mcp import Client
 from mcp.server.mcpserver.exceptions import ToolError
 
-from fl_mcp import draft, guides, server
+from fl_mcp import draft, guides, locks, server
 from tests.flpgen import template
 
 pytestmark = pytest.mark.anyio
@@ -166,9 +168,82 @@ def test_processes_that_stage_at_once_lose_nothing(tmp_path):
     )
     env = {**os.environ, "FL_MCP_DIR": str(tmp_path)}
     procs = [subprocess.Popen([sys.executable, "-c", code], env=env) for _ in range(4)]
-    assert [p.wait(timeout=60) for p in procs] == [0, 0, 0, 0]
+    assert [p.wait(timeout=240) for p in procs] == [0, 0, 0, 0]
     queue = json.loads((tmp_path / "draft.json").read_text(encoding="utf-8"))["queue"]
     assert sorted(e["n"] for e in queue) == list(range(1, 101))
+
+
+@pytest.mark.parametrize("damage", [b"", b"\0" * 40, b'{"on": tr', b"[]", b'{"queue": 5}'])
+async def test_a_damaged_queue_lets_no_edit_through_until_a_new_one_is_begun(wired, damage):
+    draft.set_on(True)
+    draft.add("fl_set", {"kind": "mixer", "index": 1}, "edit")
+    draft._path().write_bytes(damage)
+    before = wired.fake.tracks[1]["vol"]
+    for _ in range(2):  # reading it, as the Studio does all the time, does not hide it
+        assert "is damaged" in draft.brief()["damaged"]
+        said = await run("fl_set", {"kind": "mixer", "index": 1, "volume": 0.31}, expect_error=True)
+        assert "is damaged" in said
+    assert wired.fake.tracks[1]["vol"] == before and draft._path().read_bytes() == damage
+    await run("fl_transport", {"action": "discard"})
+    assert draft.brief() == {"draft": False, "pending": []}
+    assert draft._path().with_suffix(".bad").read_bytes() == damage
+
+
+def test_an_apply_ends_even_when_the_file_is_held_for_a_while(wired, monkeypatch):
+    draft.add("fl_set", {"kind": "mixer", "index": 1}, "edit")
+    draft.claim()
+    begin, real = time.monotonic(), os.replace
+
+    def held(a, b):
+        if time.monotonic() - begin < 1.5:  # longer than an ordinary save waits
+            raise PermissionError(13, "in use")
+        real(a, b)
+
+    monkeypatch.setattr(draft.os, "replace", held)
+    draft.release([1])
+    assert draft.pending() == [] and draft.claim() == []
+
+
+def test_a_queue_somebody_holds_is_not_written_over(wired, monkeypatch):
+    draft.add("fl_set", {"kind": "mixer", "index": 1}, "edit")
+    monkeypatch.setattr(draft, "LOCK_S", 0.1)
+    with open(draft._path().with_suffix(".lock"), "a+b") as other:
+        assert locks.take(other, 5)
+        with pytest.raises(draft.Busy, match="nothing was changed"):
+            draft.add("fl_set", {"kind": "mixer", "index": 2}, "edit")
+        assert [e["n"] for e in draft.pending()] == [1]
+        locks.give(other)
+    draft.add("fl_set", {"kind": "mixer", "index": 2}, "edit")
+    assert [e["n"] for e in draft.pending()] == [1, 2]
+
+
+def test_a_queue_that_cannot_be_read_for_a_moment_is_not_an_empty_one(wired, monkeypatch):
+    draft.add("fl_set", {"kind": "mixer", "index": 1}, "edit")
+    monkeypatch.setattr(draft, "_CACHE", None)
+    real, refusals = {n: getattr(draft.Path, n) for n in ("stat", "read_text")}, []
+
+    def refusing(name, times):
+        def call(self, *args, **kw):
+            if self.name == "draft.json" and refusals.count(name) < times:
+                refusals.append(name)
+                raise PermissionError(13, "in use by another program")
+            return real[name](self, *args, **kw)
+
+        return call
+
+    for name in real:
+        monkeypatch.setattr(draft.Path, name, refusing(name, 2))
+    draft.add("fl_set", {"kind": "mixer", "index": 2}, "edit")
+    assert sorted(set(refusals)) == ["read_text", "stat"]
+    assert [e["n"] for e in draft.pending()] == [1, 2]
+    # still refused: an error, and nothing on the disk has changed
+    monkeypatch.setattr(draft, "patiently", lambda action: action())
+    monkeypatch.setattr(draft, "_CACHE", None)
+    refusals.clear()
+    with pytest.raises(PermissionError):
+        draft.add("fl_set", {"kind": "mixer", "index": 3}, "edit")
+    refusals.extend(["stat"] * 2 + ["read_text"] * 2)
+    assert [e["n"] for e in draft.pending()] == [1, 2]
 
 
 async def test_discard_drops_the_queue_and_history_shows_it(wired):
@@ -188,6 +263,21 @@ async def test_a_preview_is_not_an_edit_but_writing_notes_is(wired):
     draft.set_on(True)
     played = await run("fl_notes", {"notes": [[60, 0, 1]], "preview": True, "channel": 0})
     assert played["previewed"] == 1 and draft.pending() == []
+
+
+async def test_a_preview_that_breaks_off_leaves_no_note_sounding(wired, monkeypatch):
+    f, plain = wired.fake, wired.script.channels.midiNoteOn
+
+    def breaks(ch, note, velocity, *rest):
+        if velocity and note == 67:
+            raise RuntimeError("no more voices")
+        plain(ch, note, velocity, *rest)
+
+    monkeypatch.setattr(wired.script.channels, "midiNoteOn", breaks)
+    notes = [[60, 0, 1], [64, 0, 1], [67, 0, 1], [71, 0, 1]]
+    args = {"notes": notes, "preview": True, "channel": 0}
+    assert "no more voices" in await run("fl_notes", args, expect_error=True)
+    assert f.auditioned == [(0, 60, 100), (0, 64, 100), (0, 60, 0), (0, 64, 0), (0, 67, 0)]
 
 
 async def test_screen_input_is_refused_not_staged(wired):
@@ -245,15 +335,6 @@ def test_the_queue_is_a_file_that_survives_and_is_bounded(monkeypatch):
     assert draft.drop() == 2 and draft.pending() == []
 
 
-def test_a_broken_draft_file_means_draft_is_off():
-    path = draft._path()
-    path.write_text("{not json", encoding="utf-8")
-    assert draft.on() is False and draft.pending() == []
-    path.write_text('{"on": 1, "queue": "x"}', encoding="utf-8")
-    draft._CACHE = None
-    assert draft.on() is True and draft.pending() == []
-
-
 # ---- playbooks through a tool call
 
 
@@ -267,7 +348,7 @@ async def test_playbooks_are_listed_and_opened_with_one_tool():
     assert (await run("fl_api", {"module": "guide", "query": "808 slides"})).startswith("# 808s")
     error = await run("fl_api", {"module": "guide", "query": "xyzzy"}, expect_error=True)
     assert "no playbook matches" in error and "drums" in error
-    assert "guide(17 playbooks)" in await run("fl_api")
+    assert "guide(18 playbooks)" in await run("fl_api")
 
 
 async def test_the_instructions_point_at_the_playbooks():

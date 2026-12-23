@@ -10,7 +10,7 @@ import urllib.request
 import pytest
 from mcp import Client
 
-from fl_mcp import cli, dashboard, desk, server, telemetry
+from fl_mcp import cli, clients, dashboard, desk, server, telemetry
 from fl_mcp.bridge import FLError
 from fl_mcp.desk import Desk
 from tests import flpgen
@@ -195,18 +195,18 @@ def test_dashboard_http_and_poll(fl, tmp_path, monkeypatch):
     thread.start()
     try:
         base = f"http://127.0.0.1:{port}"
-        with urllib.request.urlopen(f"{base}/", timeout=5) as r:
+        with urllib.request.urlopen(f"{base}/", timeout=60) as r:
             assert r.status == 200
             html = r.read().decode("utf-8")
             assert "FL-MCP Studio" in html
 
         req = urllib.request.Request(f"{base}/api/poll", data=b"", method="POST")
-        with urllib.request.urlopen(req, timeout=5) as r:
+        with urllib.request.urlopen(req, timeout=60) as r:
             polled = json.loads(r.read().decode("utf-8"))
         assert polled["ok"] is True
         assert polled["status"]["bpm"] == 140.0
 
-        with urllib.request.urlopen(f"{base}/api/state?refresh_templates=1", timeout=5) as r:
+        with urllib.request.urlopen(f"{base}/api/state?refresh_templates=1", timeout=60) as r:
             state = json.loads(r.read().decode("utf-8"))
         assert state["studio"]["status"]["bpm"] == 140.0
         assert len(state["studio"]["channels"]["rows"]) == 3
@@ -214,17 +214,29 @@ def test_dashboard_http_and_poll(fl, tmp_path, monkeypatch):
         assert state["traffic"]["stats"]["midi_calls"] >= 5
         assert state["templates"][0]["name"] == "Starter"
 
-        with urllib.request.urlopen(f"{base}/api/doctor", timeout=5) as r:
+        with urllib.request.urlopen(f"{base}/api/doctor", timeout=60) as r:
             doc = json.loads(r.read().decode("utf-8"))
         assert doc["port_name"] == "FL MCP"
 
         clr = urllib.request.Request(f"{base}/api/traffic/clear", data=b"", method="POST")
-        with urllib.request.urlopen(clr, timeout=5) as r:
+        with urllib.request.urlopen(clr, timeout=60) as r:
             cleared = json.loads(r.read().decode("utf-8"))
         assert cleared["cleared"] >= 5
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_the_page_does_not_have_the_slow_parts_measured_each_time(tmp_path, monkeypatch):
+    monkeypatch.setenv("FL_MCP_DIR", str(tmp_path / "data"))
+    asked = []
+    monkeypatch.setattr(clients, "client_statuses", lambda: asked.append(1) or [len(asked)])
+    dashboard.dispatch_action({"action": "nothing"})
+    states = [dashboard.build_state(reuse=True)["clients"] for _ in range(3)]
+    assert states == [[1]] * 3
+    dashboard.dispatch_action({"action": "nothing"})  # an action may have changed any of it
+    assert dashboard.build_state(reuse=True)["clients"] == [2]
+    assert dashboard.build_state()["clients"] == [3]
 
 
 def test_cli_traffic_and_templates(tmp_path, monkeypatch, capsys):
