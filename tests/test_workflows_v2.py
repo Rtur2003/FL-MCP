@@ -291,6 +291,15 @@ def test_calibrate_build_flp_and_analyze_wav(tmp_path: Path):
     parsed = Flp.open(out_flp)
     assert [c.name for c in parsed.channels()] == ["Flute", "Cello"]
 
+    mixer = Flp.parse(template(version="25.2.5.5319", inserts=17)).events
+    grown = Flp.open(tpl)
+    grown.first(flp.VERSION).data, grown.first(flp.VERSION).raw = b"25.2.5.5319\x00", None
+    grown.events += mixer[next(k for k, e in enumerate(mixer) if e.id == flp.MIXER_BLOCKS) :]
+    (tmp_path / "tpl25.flp").write_bytes(grown.dumps())
+    many = [{"name": f"C{n}", "sf2": r"C:\sf\flute.sf2"} for n in range(18)]
+    calibrate.build_calibration_flp(tmp_path / "tpl25.flp", many, tmp_path / "many.flp")
+    assert Flp.open(tmp_path / "many.flp").last_insert() == 18
+
     # Synthesize WAV matching built timeline: slot 0 smooth tail (OK), slot 1 abrupt cut (SLAM_CUT)
     fs = 16000
     total_n = int(round((built["total_s"] + 1.0) * fs))

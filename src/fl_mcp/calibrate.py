@@ -146,6 +146,7 @@ def build_calibration_flp(
 
     proj.events[first_pos:first_pos] = new_events
     proj.header = proj.header[:10] + len(channel_specs).to_bytes(2, "little") + proj.header[12:]
+    proj.add_inserts(max((insert for insert, _ in mixer_setup), default=0))
     for insert, name in mixer_setup:
         proj.set_mixer_fader(insert, 0.0)
         proj.set_mixer_pan(insert, 0.0)

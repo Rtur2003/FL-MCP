@@ -479,6 +479,23 @@ def test_build_with_sounds_makes_a_channel_per_role_on_its_own_insert(tmp_path):
     assert made["kick"]["iid"] in owners and made["clap"]["iid"] in owners
 
 
+def test_new_sounds_leave_the_buses_of_a_project_alone(tmp_path):
+    """16 inserts as in FL 25: 1 to 13 play, 14 is a send target, 15 has a name, 16 an effect."""
+    p = Flp.parse(template(version="25.2.5.5319", sampler=True, inserts=17))
+    p.add_sampler("Pad", "/s/pad.wav", 13)
+    p.set_insert(13, sends={14: 0.5})
+    p.set_insert(15, name="Hall")
+    p.set_insert_eq(16, [{"hz": 100, "db": 1}])
+    src = tmp_path / "t.flp"
+    src.write_bytes(p.dumps())
+    plan = compose("house", seed=3, length="sketch")
+    sounds = {"kick": "/s/kick.wav", "clap": "/s/clap.wav"}
+    made = build(src, plan, tmp_path / "x.flp", sounds=sounds)["created"]
+    assert [made[role]["insert"] for role in ("kick", "clap")] == [17, 18]
+    names = {n: flp._text(e.data) for n, e in Flp.open(tmp_path / "x.flp").insert_names().items()}
+    assert names == {15: "Hall", 17: "Kick", 18: "Clap"}
+
+
 def test_sounds_can_share_the_master_and_a_missing_sampler_is_reported(tmp_path):
     src = tmp_path / "t.flp"
     src.write_bytes(template(sampler=True))

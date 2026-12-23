@@ -543,6 +543,22 @@ class Flp:
                     used.add(struct.unpack("<H", x.data)[0])
         return used
 
+    def _taken_inserts(self) -> set[int]:
+        """The inserts that hold something: a channel, a name, an effect or a send to them."""
+        taken = self.inserts_in_use()
+        for n, ev in self.insert_names().items():
+            if _text(ev.data) not in ("", f"Insert {n}"):
+                taken.add(n)
+        for n, start in enumerate(self._insert_blocks()):
+            for ev in self.events[start:]:
+                if ev.id == PLUGIN_NAME:
+                    taken.add(n)
+                elif ev.id == INSERT_ROUTES:
+                    taken |= {to for to, on in enumerate(ev.data) if on}
+                elif ev.id == INSERT_OUTPUT:
+                    break
+        return taken
+
     def _max_insert(self) -> int:
         return 500 if (self._version_major() >= 25 or self.version.startswith("24.2.99")) else 125
 
@@ -2391,7 +2407,7 @@ def build(
             raise FlpError(f"channel index {i} for {r} is out of range 0..{len(chans) - 1}")
         iids[r] = chans[i].iid
     created: dict[str, dict] = {}
-    insert = max(flp.inserts_in_use(), default=0)
+    insert, taken = max(flp.inserts_in_use(), default=0), flp._taken_inserts()
     for role in plan.roles:
         sample = (sounds or {}).get(role)
         if not sample:
@@ -2401,6 +2417,8 @@ def build(
         rgb = (int(color[0:2], 16), int(color[2:4], 16), int(color[4:6], 16))
         if inserts:
             insert += 1
+            while insert in taken:
+                insert += 1
             if insert > flp._max_insert():
                 raise FlpError("the mixer has no free insert left for another channel")
         target_insert = insert if inserts else 0
@@ -2421,6 +2439,8 @@ def build(
             iids[role] = flp.add_sampler(
                 role.capitalize(), sample, target_insert, rgb, pan=mix.pan if mix else None
             )
+        if inserts:
+            flp.rename_insert(insert, role.capitalize())
         created[role] = {"iid": iids[role], "insert": target_insert, "sample": sample}
     existing = flp.patterns()
     base = max(existing, default=0)
