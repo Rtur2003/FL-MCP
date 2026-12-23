@@ -15,6 +15,7 @@ For every step:
 | 0.6.0 | v9 | 1.9.0 | 7 new values, nothing removed |
 | 0.6.1 | v10 | 1.10.0 | nothing added or removed |
 | 0.7.0 | v11 | 1.11.0 | 4 new values, 2 new parameters, nothing removed |
+| 0.7.1 | v11 | 1.11.0 | nothing added or removed |
 
 The last column comes from the tool lists of the tagged releases, compared by the rules in [CONTRACT.md](CONTRACT.md). No tool, parameter or value was removed or narrowed since 0.2.0, so a call that was right for an older release is still accepted. The differences are in what some calls do and answer.
 

@@ -5,6 +5,10 @@ All notable changes to FL-MCP are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-23
+
+The controller script is still version 11. Run `fl-mcp install` once for the new piano roll script. `docs/MIGRATION.md` says which calls behave differently.
+
 ### Added
 - **`fl-mcp uninstall`** lists what the setup put on this computer: client entries, the service and its start at login, the Studio shortcut and the scripts in FL Studio's folder. `--yes` removes it, with a backup of every client config. Another server that is registered as `fl-studio`, your data folder and loopMIDI stay.
 
