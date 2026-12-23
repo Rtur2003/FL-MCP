@@ -508,8 +508,9 @@ def scan(budget: float = 60.0) -> dict[str, Any]:
     roots = sample_roots()
     for idx, root in enumerate(_soundfont_roots(roots)):
         collect_samples = idx < len(roots)
-        for dirpath, _dirs, names in os.walk(root):
-            for n in names:
+        for dirpath, dirs, names in os.walk(root):
+            dirs.sort(key=lambda n: (n.lower(), n))  # a disk lists them in an order of its own
+            for n in sorted(names, key=lambda n: (n.lower(), n)):
                 p = Path(dirpath) / n
                 suf = p.suffix.lower()
                 if collect_samples and suf in SAMPLE_EXT:

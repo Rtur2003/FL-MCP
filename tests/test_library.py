@@ -3,6 +3,7 @@
 import io
 import json
 import math
+import os
 import random
 import struct
 import sys
@@ -296,6 +297,23 @@ def test_the_name_of_the_sample_folder_counts_for_a_query(packs, monkeypatch):
         "CP House.wav",
     ]
     assert library.find(query="a xylophone") == [], "one letter is in every name"
+
+
+def test_the_index_does_not_follow_the_order_of_the_disk(packs, monkeypatch):
+    """Of samples that fit equally well the first ones win, so their order has to be the same
+    on every computer. Only NTFS lists a folder by name."""
+    library.scan()
+    by_name = [s["p"] for s in library.load()["samples"]]
+    walk = os.walk
+
+    def backwards(top):
+        for folder, dirs, names in walk(top):
+            dirs.sort(reverse=True)
+            yield folder, dirs, sorted(names, reverse=True)
+
+    monkeypatch.setattr(library.os, "walk", backwards)
+    library.scan()
+    assert [s["p"] for s in library.load()["samples"]] == by_name
 
 
 @pytest.mark.parametrize(
