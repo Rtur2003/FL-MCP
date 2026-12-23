@@ -577,6 +577,17 @@ def test_read_fst_add_plugin_and_soundfont_patching(tmp_path):
     assert by_iid[sf_iid]["sf2"] == "/libs/cello.sf2" and by_iid[sf_iid]["name"] == "Cello"
 
 
+def test_a_section_called_end_is_not_the_end_of_the_song():
+    proj = Flp.parse(template(clips=4))
+    proj.set_end_marker(3 * 384, create=True)
+    proj.add_marker(0, "Intro")
+    proj.add_marker(384, "End")
+    proj.set_end_marker(4 * 384, create=True)
+    marks = [(m["name"], m["position"]) for m in proj.markers()]
+    assert marks == [("Intro", 0), ("End", 384), ("end", 4 * 384)]
+    assert not any("cuts off" in w for w in proj.verify()["warnings"])
+
+
 def test_markers_verify_and_build_with_fst_and_sf2(tmp_path, monkeypatch):
     from fl_mcp import produce
 

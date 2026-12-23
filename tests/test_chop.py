@@ -401,6 +401,13 @@ def test_errors_say_what_to_write_instead(steps, tmp_path):
         ("throw time=1e9", "bad grid"),
         ("fade out=1e9", "fade: out must be a number"),
         ("stutter pitch=-900", "between -36 and 36"),
+        ("stutter decay=900", "decay must be 0.01 to 4"),
+        ("swell at=0.5 decay=900", "decay must be 0.05 to 30"),
+        ("slice n=4; order 0@999", "@ is in dB, between -120 and 120"),
+        ("slice n=4; order 0^999", r"\^ is in semitones, between -48 and 48"),
+        ("slice n=4; order 0 1 repeat=99999", "over the limit of 20000"),
+        ("slice n=4; order 0 1 step=1/1 repeat=9999", "chop makes up to 600 s"),
+        ("throw time=8/1 n=64", "throw with its echoes would be"),
     ):
         with pytest.raises(ValueError, match=message):
             chop.run(steps, recipe, 120, tmp_path)

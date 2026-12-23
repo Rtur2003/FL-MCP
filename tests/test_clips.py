@@ -151,8 +151,8 @@ def test_projects_of_fl_20_and_older_are_refused():
 @pytest.mark.parametrize("version", ["25.2.5.5319", "24.1.0.4212"])
 @pytest.mark.parametrize(
     "target",
-    ["insert:3:vol", "master:pan", "insert:7:stereo", "tempo", "channel:2:cutoff",
-     "insert:4:slot:9:param:130", "insert:0:slot:2:mix", "channel:1:param:7"],
+    ["insert:3:vol", "master:pan", "insert:2:stereo", "tempo", "channel:2:cutoff",
+     "insert:1:slot:9:param:130", "insert:0:slot:2:mix", "channel:1:param:7"],
 )  # fmt: skip
 def test_target_names_and_ids_go_both_ways(target, version):
     p = Flp.parse(project(version=version))
@@ -166,9 +166,22 @@ def test_a_mixer_target_uses_the_ids_of_the_version_that_saved_the_project():
     assert clips.target_id(new, "channel:808 Bass:vol") == 1 << 16
 
 
+def test_an_insert_the_project_does_not_have_gets_no_automation():
+    """The old numbers of inserts 64 to 125 are above 0x2FFF, which was once taken for another
+    range; insert 200 would have been a number that belongs to something else."""
+    old = Flp.parse(template(version="24.1.0.4212"))
+    assert clips.target_id(old, "insert:100:vol") == (0x2000 + 100 * 0x40) << 16 | 0x1FC0
+    assert clips.target_id(old, "insert:100:slot:2:mix") >> 16 == 0x2000 + 100 * 0x40 + 2
+    for target in ("insert:200:vol", "insert:200:slot:0:mix"):
+        with pytest.raises(FlpError, match=r"mixer insert 200 is not in the project \(0..125\)"):
+            clips.target_id(old, target)
+    with pytest.raises(FlpError, match=r"insert 9 is not in the project \(0..3\)"):
+        clips.target_id(Flp.parse(project()), "insert:9:pan")
+
+
 @pytest.mark.parametrize(
     "bad", ["", "insert:1", "insert:900:vol", "insert:1:slot:25:mix", "insert:1:slot:0:param:-1",
-            "channel:Nobody:vol", "channel:1:param:x", "insert:1:slot:0:mix:3"],
+            "channel:Nobody:vol", "channel:1:param:x", "insert:1:slot:0:mix:3", "channel"],
 )  # fmt: skip
 def test_unknown_targets_are_refused(bad):
     with pytest.raises(FlpError, match="unknown automation target"):

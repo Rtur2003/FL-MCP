@@ -5,6 +5,7 @@ reader of sheet music would look at (range, dynamics, rhythm, texture) and lists
 score is still schematic, so a written score can be held against a reference piece.
 """
 
+import io
 import statistics
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,28 @@ GRID = 0.25  # a 1/16 note in beats
 ON_GRID = 1 / 96  # starts closer than this to the grid count as quantized
 
 
+def _read_midi(path: str | Path) -> Any:
+    import mido
+
+    raw = paths.read_whole(path)
+    try:
+        mid = mido.MidiFile(file=io.BytesIO(raw), clip=True)
+    except (OSError, EOFError, ValueError, LookupError, mido.KeySignatureError) as exc:
+        why = "it ends too early" if isinstance(exc, EOFError) else exc
+        raise ValueError(f"{Path(path).name} is damaged or no MIDI file: {why}") from None
+    if mid.ticks_per_beat <= 0:
+        raise ValueError(f"{Path(path).name} counts in film frames, not in beats")
+    return mid
+
+
+def _track_name(name: str) -> str:
+    """mido reads names as Latin-1, and most programs write UTF-8."""
+    try:
+        return name.encode("latin-1").decode("utf-8").strip()
+    except UnicodeError:
+        return name.strip()
+
+
 def score_from_midi(path: str | Path) -> dict[str, Any]:
     """Read a Standard MIDI File as a score in beats, one channel per track and MIDI channel.
 
@@ -23,8 +46,8 @@ def score_from_midi(path: str | Path) -> dict[str, Any]:
     add `sf2` or `wav` to each before building a project."""
     import mido
 
-    mid = mido.MidiFile(str(Path(path).expanduser()))
-    tpb = mid.ticks_per_beat or 480
+    mid = _read_midi(path)
+    tpb = mid.ticks_per_beat
     tempos: list[tuple[float, float]] = []
     sigs: list[list[float]] = []
     parts: dict[tuple[int, int], dict[str, Any]] = {}
@@ -35,10 +58,10 @@ def score_from_midi(path: str | Path) -> dict[str, Any]:
         for msg in track:
             tick += msg.time
             if msg.type == "track_name":
-                names.setdefault(ti, msg.name.strip())
-            elif msg.type == "set_tempo":
+                names.setdefault(ti, _track_name(msg.name))
+            elif msg.type == "set_tempo" and msg.tempo:
                 tempos.append((tick / tpb, round(mido.tempo2bpm(msg.tempo), 3)))
-            elif msg.type == "time_signature":
+            elif msg.type == "time_signature" and msg.numerator:
                 sigs.append([round(tick / tpb, 4), msg.numerator, msg.denominator])
             elif msg.type == "program_change":
                 parts.setdefault((ti, msg.channel), {"events": []})["program"] = msg.program
@@ -98,7 +121,7 @@ def _polyphony(events: list[list[float]]) -> int:
 def describe_score(score: dict[str, Any]) -> dict[str, Any]:
     """Measure a score part by part and list what keeps it from being a detailed arrangement."""
     bpm = float(score.get("tempo") or 120.0)
-    per_beat = bpm / 60.0 if str(score.get("time_unit") or "seconds").lower() == "seconds" else 1.0
+    per_beat = bpm / 60.0 if scores.time_unit(score) == "seconds" else 1.0
     sig = (score.get("time_signatures") or [[0, 4, 4]])[0]
     bar = 4.0 * float(sig[1]) / float(sig[2])
     parts, notes_on, end = [], [], 0.0

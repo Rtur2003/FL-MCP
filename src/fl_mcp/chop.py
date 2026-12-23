@@ -17,6 +17,7 @@ from typing import Any
 from fl_mcp import audio, paths
 
 MAX_SECONDS = 600.0
+MAX_STEPS = 20_000
 MAX_SLICES = 128
 MAX_SCORE_CHANNELS = 32
 SENSITIVITY = {"low": 0.22, "medium": 0.12, "high": 0.06}
@@ -106,6 +107,13 @@ def _gain(op: dict[str, Any], key: str, default: float) -> float:
     if abs(db) > 120:
         raise ValueError(f"{op['op']}: {key} is in dB, between -120 and 120")
     return 10.0 ** (db / 20.0)
+
+
+def _within(op: dict[str, Any], key: str, default: float, low: float, high: float) -> float:
+    value = _num(op, key, default) or default
+    if not low <= value <= high:
+        raise ValueError(f"{op['op']}: {key} must be {low:g} to {high:g}, got {value:g}")
+    return value
 
 
 def _need(op: dict[str, Any], key: str) -> float:
@@ -378,11 +386,22 @@ def parse_token(text: str) -> dict[str, Any] | None:
             tok["x"] = max(1, int(mod[1:]))
         elif mod[0] == "^":
             tok["st"] = float(mod[1:])
+            if abs(tok["st"]) > 48:
+                raise ValueError(f"order step '{text}': ^ is in semitones, between -48 and 48")
         elif mod[0] == "/":
             tok["gate"] = max(1, int(mod[1:]))
         else:
             tok["db"] = float(mod[1:])
+            if abs(tok["db"]) > 120:
+                raise ValueError(f"order step '{text}': @ is in dB, between -120 and 120")
     return tok
+
+
+def _fits(ctx: _Ctx, samples: float, what: str) -> None:
+    if samples > MAX_SECONDS * ctx.fs:
+        raise ValueError(
+            f"{what} would be {samples / ctx.fs:.0f} s long; chop makes up to {MAX_SECONDS:.0f} s"
+        )
 
 
 def _render_token(ctx: _Ctx, slices: list[Any], tok: dict[str, Any], slot: int | None) -> Any:
@@ -393,11 +412,13 @@ def _render_token(ctx: _Ctx, slices: list[Any], tok: dict[str, Any], slot: int |
     edge = ctx.ms(2.0)
     if tok["x"] > 1:
         piece = _fade(np, seg[: max(16, len(seg) // tok["x"])], edge, edge)
-        seg = np.tile(piece, (tok["x"], 1))[: len(seg)]
+        seg = np.tile(piece, (min(tok["x"], len(seg) // 16 + 1), 1))[: len(seg)]
     if tok["r"]:
         seg = seg[::-1]
     if tok["st"]:
-        seg = _resample(np, seg, 2.0 ** (tok["st"] / 12.0))
+        ratio = 2.0 ** (tok["st"] / 12.0)
+        _fits(ctx, len(seg) / ratio, f"slice {tok['i']} at {tok['st']:g} semitones")
+        seg = _resample(np, seg, ratio)
     keep = len(seg) if slot is None else min(len(seg), slot)
     keep = max(16, keep // tok["gate"])
     seg = _fade(np, seg[:keep], ctx.ms(ctx.fades[0]), ctx.ms(ctx.fades[1]))
@@ -410,6 +431,8 @@ def _place(ctx: _Ctx, x: Any, steps: list[str], op: dict[str, Any]) -> Any:
     np = ctx.np
     slices = _slices(ctx, x)
     repeat = max(1, int(_num(op, "repeat", 1.0) or 1))
+    if len(steps) * repeat > MAX_STEPS:
+        raise ValueError(f"{len(steps) * repeat} steps are over the limit of {MAX_STEPS}")
     steps = steps * repeat
     step_beats = grid_beats(op["step"]) if op.get("step") is not None else ctx.grid
     ring = bool(_num(op, "ring", 0.0))
@@ -428,9 +451,11 @@ def _place(ctx: _Ctx, x: Any, steps: list[str], op: dict[str, Any]) -> Any:
             placed.append((ctx.beats(cursor), text, ctx.beats(len(seg))))
             parts.append(seg)
             cursor += len(seg)
+            _fits(ctx, cursor, "the order")
         ctx.placed = placed
         return np.concatenate(parts, axis=0)
     slot = step_beats * 60.0 / ctx.bpm * ctx.fs
+    _fits(ctx, len(steps) * slot, "the order")
     total = int(round(len(steps) * slot))
     late = (swing / 100.0 - 0.5) * 2.0 * slot
     out = np.zeros((total, x.shape[1]), dtype="float32")
@@ -481,7 +506,7 @@ def _op_stutter(ctx: _Ctx, x: Any, op: dict[str, Any]) -> Any:
     a = ctx.samples(at) if at >= 0 else len(x) + ctx.samples(at)
     size = ctx.samples(grid_beats(op.get("grid", "1/16")))
     n = int(_num(op, "n", 4.0) or 4)
-    decay = _num(op, "decay", 1.0) or 1.0
+    decay = _within(op, "decay", 1.0, 0.01, 4)
     climb = _num(op, "pitch", 0.0) or 0.0
     if abs(climb) > 36:
         raise ValueError("stutter: pitch is in semitones a step, between -36 and 36")
@@ -705,7 +730,7 @@ def _op_swell(ctx: _Ctx, x: Any, op: dict[str, Any]) -> Any:
     src = x[hit : hit + ctx.samples(_num(op, "src", 1.0) or 1.0)]
     if hit <= 0 or not len(src):
         raise ValueError("swell needs at: the beat of the hit to swell into, after the start")
-    decay = _num(op, "decay", 1.5) or 1.5
+    decay = _within(op, "decay", 1.5, 0.05, 30)
     rng = np.random.default_rng(int(_num(op, "seed", 1.0) or 1))
     n_ir = int(decay * ctx.fs)
     ir = (
@@ -741,6 +766,7 @@ def _op_throw(ctx: _Ctx, x: Any, op: dict[str, Any]) -> Any:
     sos = signal.butter(1, lp, "low", fs=ctx.fs, output="sos") if 0 < lp < ctx.fs / 2 else None
     end = a + n * delay + len(echo)
     if _num(op, "tail", 1.0) and end > len(x):
+        _fits(ctx, end, "throw with its echoes")
         x = np.concatenate([x, np.zeros((end - len(x), x.shape[1]), dtype="float32")], axis=0)
     else:
         x = x.copy()

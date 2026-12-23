@@ -294,7 +294,7 @@ def target_id(project: Flp, target: str) -> int:
     text = str(target).strip()
     parts = text.split(":")
     names = {c.name.lower(): c.iid for c in project.channels() if c.name}
-    if parts[0].lower() == "channel":
+    if parts[0].lower() == "channel" and len(parts) > 2:
         last = -2 if parts[-2].lower() == "param" else -1
         name = ":".join(parts[1:last])
         same = [c.iid for c in project.channels() if c.name and c.name.lower() == name.lower()]
@@ -305,27 +305,33 @@ def target_id(project: Flp, target: str) -> int:
                 f"{', '.join(map(str, same))})"
             )
     base = project.mixer_ids()
+    rid: int | None = None
+    insert: int | None = None
     try:
         if len(parts) >= 5 and parts[0].lower() == "insert" and parts[2].lower() == "slot":
             insert, slot = int(parts[1]), int(parts[3])
             hi = base + insert * 0x40 + slot
-            if 0 <= insert <= project._max_insert() and 0 <= slot <= 24:
+            if 0 <= insert <= 500 and 0 <= slot <= 24:
                 if parts[4].lower() == "mix" and len(parts) == 5:
-                    return hi << 16 | _SLOT_MIX
-                if parts[4].lower() == "param" and 0 <= int(parts[5]) < 0x8000:
-                    return hi << 16 | 0x8000 + int(parts[5])
+                    rid = hi << 16 | _SLOT_MIX
+                elif parts[4].lower() == "param" and 0 <= int(parts[5]) < 0x8000:
+                    rid = hi << 16 | 0x8000 + int(parts[5])
         elif len(parts) >= 4 and parts[0].lower() == "channel" and parts[-2].lower() == "param":
             name = ":".join(parts[1:-2])
             iid = names[name.lower()] if name.lower() in names else int(name)
             if 0 <= iid < 0x1000 and 0 <= int(parts[-1]) < 0x8000:
-                return iid << 16 | 0x8000 + int(parts[-1])
+                rid = iid << 16 | 0x8000 + int(parts[-1])
         else:
             rid = flp.automation_target(text, names)[0]
-            if rid >> 16 >= _MIXER and rid >> 16 < 0x8000 and base != _MIXER:
-                rid -= (_MIXER - _OLD_MIXER) << 16
-            return rid
+            if _MIXER <= rid >> 16 < _MIXER + 501 * 0x40:
+                insert = ((rid >> 16) - _MIXER) // 0x40
+                rid -= (_MIXER - base) << 16
     except (ValueError, IndexError):
         pass
+    if rid is not None:
+        if insert is not None:
+            project.need_insert(insert)
+        return rid
     raise FlpError(
         f"unknown automation target {target!r}: use insert:<n>:vol|pan|stereo, tempo, "
         "channel:<name>:vol|pan|cutoff|res, insert:<n>:slot:<0-24>:mix|param:<i> or "

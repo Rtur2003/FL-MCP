@@ -124,11 +124,13 @@ def k_filters(fs: int) -> list[tuple[list[float], list[float]]]:
 
 
 def _channel_weights(channels: int) -> list[float]:
-    """BS.1770: surround channels count 1.5 dB more, the LFE channel not at all."""
+    """BS.1770: channels at 60 to 120 degrees count 1.5 dB more, the LFE channel not at all."""
     if channels == 5:
         return [1.0, 1.0, 1.0, 1.41, 1.41]
-    if channels in (6, 8):
-        return [1.0, 1.0, 1.0, 0.0] + [1.41] * (channels - 4)
+    if channels == 6:
+        return [1.0, 1.0, 1.0, 0.0, 1.41, 1.41]
+    if channels == 8:  # the pair in the back comes before the one at the sides
+        return [1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.41, 1.41]
     return [1.0] * channels
 
 

@@ -10,7 +10,6 @@ external dependencies while keeping all RIFF chunk sizes valid.
 from __future__ import annotations
 
 import math
-import os
 import struct
 from pathlib import Path
 from typing import Any
@@ -261,7 +260,7 @@ def patch_sf2_release(
     dst.parent.mkdir(parents=True, exist_ok=True)
     part = dst.with_name(dst.name + ".part")
     part.write_bytes(out_buf)
-    os.replace(part, dst)  # a stop halfway leaves the font as it was
+    paths.replace_whole(part, dst)  # a stop halfway leaves the font as it was
 
     return {
         "file": str(dst),

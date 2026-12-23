@@ -102,6 +102,23 @@ def write_whole(target: Path, text: str) -> None:
         part.unlink(missing_ok=True)
 
 
+def replace_whole(part: Path, target: Path) -> None:
+    """Put the finished file `part` in the place of `target`. While another program holds the
+    target open, Windows lets nobody replace it, but often write into it."""
+    try:
+        patiently(lambda: os.replace(part, target))
+    except PermissionError:
+        try:
+            shutil.copyfile(part, target)
+        except PermissionError:
+            raise ValueError(
+                f"{target} is open in another program, so it was left as it is: close it there "
+                "and run this again"
+            ) from None
+        finally:
+            part.unlink(missing_ok=True)
+
+
 def logs_dir() -> Path:
     """Folder for persistent daemon logs."""
     return data_dir() / "logs"

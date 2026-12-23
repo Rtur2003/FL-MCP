@@ -7,7 +7,6 @@ Ported from the D:\\FL `senses_deliver.py` delivery packager so any score JSON (
 from __future__ import annotations
 
 import math
-import os
 import shutil
 import subprocess
 from collections.abc import Mapping, Sequence
@@ -16,6 +15,7 @@ from typing import Any
 
 import mido
 
+from fl_mcp import paths
 from fl_mcp.flp import _score_tempo, _seconds_at
 from fl_mcp.music import score as scores
 
@@ -214,7 +214,7 @@ def encode_mp3(
     if res.returncode != 0 or not part.is_file():
         part.unlink(missing_ok=True)  # an MP3 made before stays
         raise ValueError(f"ffmpeg MP3 encode failed (code {res.returncode}): {res.stderr[-300:]}")
-    os.replace(part, out)
+    paths.replace_whole(part, out)
     return {"mp3": str(out), "bytes": out.stat().st_size, "cover": bool(art)}
 
 
@@ -242,7 +242,7 @@ def package(
     bpm = 120.0 if score.get("tempo") is None else float(score["tempo"])
     total = max((float(e[0]) + float(e[1]) for evs in channels.values() for e in evs), default=None)
     sections = [[float(s[0]), s[1]] for s in score.get("sections") or []]
-    if str(score.get("time_unit") or "seconds").lower() == "beats":
+    if scores.time_unit(score) == "beats":
         tempo = _score_tempo(dict(score), bpm, TICKS, False)
         beat = 60.0 / tempo[0][1]
         placed = {

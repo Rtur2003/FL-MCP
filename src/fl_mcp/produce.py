@@ -634,11 +634,11 @@ def arrange_flp(
         instead_of=full_pids,
     )
     starts_named = any(m["position"] == 0 for m in project.markers(0))
-    for tick, title in markers:
-        if tick or not starts_named:
-            project.add_marker(tick, title)
     ends = [c["position"] + c["length"] for c in stays]
     project.set_end_marker(max([bar_cursor * bar_ticks, *ends]), create=True)
+    for tick, title in markers:  # after the end marker: a section may be called "End" too
+        if tick or not starts_named:
+            project.add_marker(tick, title)
     slug = re.sub(r"[^a-z0-9_-]+", "-", src.stem.lower()).strip("-") or "project"
     out_path = paths.unused(paths.data_dir() / "out" / f"arranged-{slug}-{int(time.time())}.flp")
     out_path.parent.mkdir(parents=True, exist_ok=True)

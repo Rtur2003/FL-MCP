@@ -46,7 +46,7 @@ def changed(value, *path):
         ([0, 4, 3], ("time_signatures", 0), "denominator must be 1, 2, 4, 8 or 16"),
         ([0, 4], ("time_signatures", 0), r"\[time, numerator, denominator\]"),
         ("Keys", ("channels", 0), r"channels\[0\] must be an object"),
-        (200, ("channels", 0, "insert"), r"channels\[0\] \(Keys\)\.insert must be 0 to 126"),
+        (501, ("channels", 0, "insert"), r"channels\[0\] \(Keys\)\.insert must be 0 to 500"),
         ("red", ("channels", 0, "color"), r'\[red, green, blue\] or "#rrggbb"'),
         ([0, 1], ("channels", 0, "events", 0), r"events\[0\] must be \[start, length, note, vel"),
         ([0, 1, 60.5, 90], ("channels", 0, "events", 0), "note must be a whole number, got 60.5"),
@@ -67,6 +67,59 @@ def test_a_wrong_value_is_named_by_its_place(tmp_path, value, path, message):
     with pytest.raises(flp.FlpError, match=message):
         flp.build_from_score(_make_sf_template(tmp_path / "t.flp"), score, tmp_path / "o.flp")
     assert not (tmp_path / "o.flp").exists()
+
+
+@pytest.mark.parametrize(
+    ("value", "path", "message"),
+    [
+        ("big", ("hall",), "hall must be an object"),
+        ({"size": "x"}, ("hall",), "hall.size must be a number, got 'x'"),
+        ({"decay_s": 1e9}, ("hall",), "hall.decay_s must be 0 to 100"),
+        ({"insert": "x"}, ("hall",), "hall.insert must be a number"),
+        ({"lo": 80, "hi": 60}, ("channels", 0), r"lo \(80\) is above its hi \(60\)"),
+        ([[0, 4, "Am"], [4, 8]], ("chords",), r"chords\[1\]"),
+        ("1.5", ("channels", 0, "sf2_release"), "sf2_release must be a whole number, got '1.5'"),
+    ],
+)
+def test_the_hall_and_the_chords_are_checked_too(value, path, message):
+    if isinstance(value, dict) and path[0] == "channels":
+        value = {**BASE["channels"][0], **value}
+    with pytest.raises(ValueError, match=message):
+        scores.check(changed(value, *path))
+
+
+def test_a_field_may_be_null_and_a_row_may_hold_a_note_of_its_own(tmp_path):
+    """Clients fill every field they know: null is "not given", and a chord row with a fourth
+    item, a colour with its opacity and "beat" for "beats" were read before."""
+    score = changed([[0, 4, "Am7", "tonic"], [4, 8, "F"]], "chords")
+    score["time_unit"] = "Beat"
+    score["hall"] = {"size": None, "wet": None}
+    channel = score["channels"][0]
+    channel.update(lo=None, hi=None, pre_ms=None, min_ring=None, mode="pedal_keys", pan=None)
+    channel["color"] = [255, 136, 0, 255]
+    built = flp.build_from_score(_make_sf_template(tmp_path / "t.flp"), score, tmp_path / "o.flp")
+    assert "ignored" not in built or built["ignored"] == []
+    p = flp.Flp.open(built["file"])
+    raw = b"".join(e.data for e in p.events if e.id == flp.NOTES)
+    assert any(n[4] == 60 for n in flp.NOTE.iter_unpack(raw))
+    assert scores.time_unit({"time_unit": "second"}) == scores.time_unit({}) == "seconds"
+
+
+def test_channel_names_differ_in_more_than_their_capitals():
+    """`channel:<name>` does not look at capitals, so "Pad" and "pad" were one channel there."""
+    assert scores.channel_keys([{"name": "Pad"}, {"name": "pad"}]) == ["Pad", "pad 2"]
+    with pytest.raises(ValueError, match="two channels have the id 'pad'"):
+        scores.channel_keys([{"id": "Pad"}, {"id": "pad"}])
+
+
+def test_a_score_takes_the_inserts_fl_has(tmp_path):
+    """FL 25 has 500 inserts; 126 was the last one of older versions."""
+    score = changed(300, "channels", 0, "insert")
+    assert scores.check(score) == []
+    with pytest.raises(flp.FlpError, match="insert must be 0-125"):
+        tpl = _make_sf_template(tmp_path / "t.flp")
+        score["automation"][0]["target"] = "insert:300:vol"
+        flp.build_from_score(tpl, score, tmp_path / "o.flp")
 
 
 def test_the_reference_score_has_only_fields_that_are_read():

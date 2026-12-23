@@ -55,6 +55,37 @@ def test_a_midi_file_becomes_a_score_in_beats(tmp_path):
     assert drums["events"] == [[0.0, 0.25, 36, 110]]
 
 
+def test_a_damaged_midi_file_is_named_as_such(tmp_path):
+    whole, broken = tmp_path / "song.mid", tmp_path / "broken.mid"
+    write_midi(whole)
+    raw = whole.read_bytes()
+    for data, why in (
+        (raw[:60], "ends too early"),
+        (b"", "ends too early"),
+        (b"RIFF" + raw, "MThd not found"),
+        (raw[:12] + b"\xe7\x28" + raw[14:], "film frames"),
+    ):
+        broken.write_bytes(data)
+        with pytest.raises(ValueError, match=f"broken.mid .*{why}"):
+            reference.score_from_midi(broken)
+    with pytest.raises(ValueError, match="no such file"):
+        reference.score_from_midi(tmp_path / "gone.mid")
+
+
+def test_a_midi_track_name_in_utf8_and_a_tempo_of_zero(tmp_path):
+    mid = mido.MidiFile(charset="utf-8")
+    track = mido.MidiTrack()
+    track.append(mido.MetaMessage("track_name", name="Şarkı"))
+    track.append(mido.MetaMessage("set_tempo", tempo=0))
+    track.append(mido.Message("note_on", note=60, velocity=90))
+    track.append(mido.Message("note_off", note=60, time=480))
+    mid.tracks.append(track)
+    mid.save(tmp_path / "s.mid")
+    score = reference.score_from_midi(tmp_path / "s.mid")
+    assert score["channels"][0]["name"] == "Şarkı" and score["tempo"] == 120.0
+    assert reference._track_name("Caf\xe9") == "Café"
+
+
 def test_the_report_names_what_is_still_schematic():
     flat = {
         "tempo": 120.0,

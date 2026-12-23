@@ -14,9 +14,11 @@ import re
 import struct
 import wave
 import zipfile
+from bisect import bisect_left
 from collections import Counter
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -1092,11 +1094,7 @@ class Flp:
         """Move the arrangement 'end' marker to `ticks` (preserving upper flag bits), or insert."""
         if ticks < 0:
             raise FlpError("end marker ticks must be >= 0")
-        marks = self.markers(arrangement)
-        existing = next(
-            (m for m in marks if m["flags"] == 0 and m["name"].strip().lower() == "end"),
-            None,
-        ) or next((m for m in marks if m["name"].strip().lower() == "end"), None)
+        existing = _end_marker(self.markers(arrangement))
         if existing is not None:
             begin = existing["idx_pos"]
             stop = (existing["idx_name"] or begin) + 1
@@ -1262,6 +1260,12 @@ class Flp:
         raw = max(0, min(12800, int(round(max(0.0, min(1.0, float(level))) * 12800))))
         return self.patch_init_events({(src_insert, 0x2000 + int(dst_insert)): raw})
 
+    def need_insert(self, insert: int) -> None:
+        blocks = sum(e.id == INSERT_FLAGS for e in self.events)
+        last = blocks - 1 if blocks else self._max_insert()
+        if not 0 <= insert <= last:
+            raise FlpError(f"mixer insert {insert} is not in the project (0..{last})")
+
     def set_insert(
         self,
         insert: int,
@@ -1275,9 +1279,7 @@ class Flp:
         """Configure a mixer insert offline (name, fader dB, pan, stereo sep, sends) in 1 call.
 
         `sends` is `{target insert: level}`, level 0 to 1 on FL's fader curve, 1 = 0 dB."""
-        blocks = sum(e.id == INSERT_FLAGS for e in self.events)
-        if blocks and not 0 <= insert < blocks:
-            raise FlpError(f"mixer insert {insert} is not in the project (0..{blocks - 1})")
+        self.need_insert(insert)
         updates: dict[tuple[int, int], int] = {}
         if gain_db is not None:
             raw_v = max(0, min(16000, int(round(12800 * fader_position(gain_db)))))
@@ -1713,6 +1715,7 @@ class Flp:
             if not 0 <= int(rid) <= 0xFFFFFFFF:
                 raise FlpError(f"automation id {rid} is out of range")
             if NEW_MIXER <= rid >> 16 < NEW_MIXER + 501 * 0x40:
+                self.need_insert(((rid >> 16) - NEW_MIXER) // 0x40)
                 rid -= (NEW_MIXER - self.mixer_ids()) << 16
             for tick, val in pts:
                 if int(tick) < 0 or not -(2**31) <= int(val) < 2**31:
@@ -1793,9 +1796,7 @@ class Flp:
         items = self.playlist_items() if has_playlist else []
         marks = self.markers() if has_playlist else []
         max_tick = max((it["position"] + it["length"] for it in items), default=0)
-        end_m = next(
-            (m for m in marks if m["flags"] == 0 and m["name"].lower() == "end"), None
-        ) or next((m for m in marks if m["name"].strip().lower() == "end"), None)
+        end_m = _end_marker(marks)
         bars = round(max_tick / (4 * self.ppq), 2) if self.ppq else 0.0
         duration_s = round((max_tick / max(1, self.ppq)) * (60.0 / max(1.0, self.tempo)), 2)
 
@@ -1873,7 +1874,7 @@ def fader_position(gain_db: float) -> float:
     """Fader travel (1.0 = 0 dB) for a gain in dB on FL's volume curve, gain = (11^x - 1) / 10.
 
     Mixer faders and channel volume share the curve; it was measured on FL Studio renders."""
-    gain = 10.0 ** (max(float(gain_db), -120.0) / 20.0)
+    gain = 10.0 ** (min(max(float(gain_db), -120.0), 120.0) / 20.0)
     return math.log(1.0 + 10.0 * gain, 11)
 
 
@@ -2030,7 +2031,7 @@ def eq2_state(bands: list[dict[str, Any]]) -> bytes:
         if kind not in EQ2_TYPES:
             raise FlpError(f"EQ band type must be one of {', '.join(EQ2_TYPES)}, not '{kind}'")
         slope = band.get("slope") or 12
-        if slope not in EQ2_SLOPES:
+        if not isinstance(slope, (int, float)) or slope not in EQ2_SLOPES:
             raise FlpError("EQ slope must be 12, 24, 36 or 48 (dB per octave)")
         hz = _within("EQ hz", band["hz"], 20, 20000)
         width = 36000  # for a pass filter this is the one without a bump at the corner
@@ -2145,6 +2146,13 @@ def _sample_seconds(path: str) -> float:
         raise FlpError(f"cannot read the length of '{path}': pass length") from None
 
 
+def _end_marker(marks: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The marker that ends the song. A section may be called "End" too, and starts before it."""
+    named = [m for m in marks if m["name"].strip().lower() == "end"]
+    plain = [m for m in named if m["flags"] == 0]
+    return max(plain or named, key=lambda m: m["position"], default=None)
+
+
 def _seconds_at(tempo: list[tuple[int, float]], tick: float, ppq: int) -> float:
     """Song time at `tick`, with `tempo` as (tick, bpm) steps from tick 0."""
     total, (at, bpm) = 0.0, tempo[0]
@@ -2155,15 +2163,18 @@ def _seconds_at(tempo: list[tuple[int, float]], tick: float, ppq: int) -> float:
     return total + (tick - at) * 60.0 / (ppq * bpm)
 
 
-def _tick_at(tempo: list[tuple[int, float]], seconds: float, ppq: int) -> float:
-    """The inverse of `_seconds_at`."""
-    at, bpm = tempo[0]
-    for nxt, new in tempo[1:]:
-        span = (nxt - at) * 60.0 / (ppq * bpm)
-        if span >= seconds:
-            break
-        seconds, at, bpm = seconds - span, nxt, new
-    return at + seconds * ppq * bpm / 60.0
+def _ticks(tempo: list[tuple[int, float]], ppq: int) -> Callable[[float], float]:
+    """The inverse of `_seconds_at`, for one tempo and many times: a ramp has a lot of steps."""
+    starts = [0.0]
+    for (at, bpm), (nxt, _) in pairwise(tempo):
+        starts.append(starts[-1] + (nxt - at) * 60.0 / (ppq * bpm))
+
+    def tick(seconds: float) -> float:
+        k = max(0, bisect_left(starts, seconds) - 1)
+        at, bpm = tempo[k]
+        return at + (seconds - starts[k]) * ppq * bpm / 60.0
+
+    return tick
 
 
 def _score_tempo(
@@ -2220,7 +2231,7 @@ def _add_score_audio(
             raise FlpError("an audio clip needs 'wav': the path of the file")
         if not path.startswith("%") and not Path(path).is_file():
             raise FlpError(f"no audio file at '{path}'")
-        insert = int(spec.get("insert", 0))
+        insert = int(spec.get("insert") or 0)
         offset = float(spec.get("offset_s") or 0.0)
         at = float(spec.get("start") or 0.0)
         start = int(round(to_tick(at)))
@@ -2236,7 +2247,7 @@ def _add_score_audio(
         if spec.get("length") is not None:
             ticks = int(round(to_tick(at + float(spec["length"])))) - start
         else:
-            ticks = int(round(_tick_at(tempo, begin + lasts - offset, flp.ppq))) - start
+            ticks = int(round(_ticks(tempo, flp.ppq)(begin + lasts - offset))) - start
         if insert not in tracks:
             free = (t for t in range(2, 501) if t not in used and t not in muted)
             tracks[insert] = next(free, 500)
@@ -2247,7 +2258,7 @@ def _add_score_audio(
             start,
             ticks,
             track,
-            name=spec.get("name"),
+            name=None if spec.get("name") is None else str(spec["name"]),
             insert=insert,
             pan=spec.get("pan"),
             gain_db=float(spec.get("gain_db") or 0.0),
@@ -2505,11 +2516,12 @@ def build_from_score(
     bpm = 120.0 if score.get("tempo") is None else float(score["tempo"])
     flp.set_tempo(bpm)
     ppq = flp.ppq
-    unit = str(score.get("time_unit") or "seconds").lower()
+    unit = scores.time_unit(score)
     tempo = _score_tempo(score, bpm, ppq, unit == "seconds")
+    in_seconds = _ticks(tempo, ppq)
 
     def to_tick(time: float) -> float:
-        return _tick_at(tempo, time, ppq) if unit == "seconds" else time * ppq
+        return in_seconds(time) if unit == "seconds" else time * ppq
 
     ch_specs: list[dict[str, Any]] = list(score.get("channels") or [])
     audio_specs: list[dict[str, Any]] = list(score.get("audio") or [])
@@ -2528,7 +2540,8 @@ def build_from_score(
     harmony_audit: dict[str, Any] | None = None
     physics: dict[str, str] = {}
     melody_audit: dict[str, list[Any]] = {}
-    chord_slots = [(float(a), float(b), str(s)) for a, b, s in (score.get("chords") or [])]
+    chords = score.get("chords") or []
+    chord_slots = [(float(row[0]), float(row[1]), str(row[2])) for row in chords]
     if unit == "seconds":
         extra_bounds = {float(x) for x in (score.get("chord_bounds") or [])}
         bounds = sorted(extra_bounds | set(artic.slot_boundaries(chord_slots)))
@@ -2540,10 +2553,10 @@ def build_from_score(
                 raw_by_ch[key],
                 str(mode),
                 bounds,
-                attack_pre_ms=float(c.get("pre_ms", 0.0)),
-                pitch_lo=int(c.get("lo", 21)),
-                pitch_hi=int(c.get("hi", 108)),
-                min_ring=float(c.get("min_ring", 2.8)),
+                attack_pre_ms=float(c.get("pre_ms") or 0.0),
+                pitch_lo=21 if c.get("lo") is None else int(c["lo"]),
+                pitch_hi=108 if c.get("hi") is None else int(c["hi"]),
+                min_ring=2.8 if c.get("min_ring") is None else float(c["min_ring"]),
             )
             physics[key] = str(mode)
     if resolve_harmony is None:
@@ -2568,7 +2581,7 @@ def build_from_score(
                     melody_audit[key] = [
                         list(x)
                         for x in artic.audit_melody_clashes(
-                            raw_by_ch[key], chord_slots, pre_ms=float(c.get("pre_ms", 0.0))
+                            raw_by_ch[key], chord_slots, pre_ms=float(c.get("pre_ms") or 0.0)
                         )
                     ]
 
@@ -2626,7 +2639,7 @@ def build_from_score(
         if isinstance(ins_cfg, dict):
             flp.set_insert(
                 int(ins_k),
-                name=ins_cfg.get("name"),
+                name=None if ins_cfg.get("name") is None else str(ins_cfg["name"]),
                 gain_db=ins_cfg.get("gain_db"),
                 pan=ins_cfg.get("pan"),
                 stereo=ins_cfg.get("stereo"),

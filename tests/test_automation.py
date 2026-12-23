@@ -1,6 +1,7 @@
 """Event automation and song mode in written projects."""
 
 import struct
+import time
 
 import pytest
 
@@ -206,6 +207,19 @@ def test_seconds_follow_a_tempo_ramp(tmp_path):
     events = [[10, 1, 60, 90], [12, 1, 62, 90]]
     _, _, notes = built(tmp_path, tempo=60, automation=[ramp], part={"events": events})
     assert [n[0] for n in notes] == pytest.approx([14.43, 18.43], abs=0.15)
+
+
+def test_a_long_tempo_ramp_does_not_slow_the_build_down():
+    """Every note once walked the whole map: minutes for a long song."""
+    tempo = [(k * 12, 60.0 + k / 500) for k in range(20_000)]
+    tick = flp._ticks(tempo, 96)
+    for at in (0.0, 0.001, 77.7, 1234.5, 5000.0):
+        assert flp._seconds_at(tempo, tick(at), 96) == pytest.approx(at, abs=1e-6)
+    assert tick(flp._seconds_at(tempo, 12 * 777, 96)) == pytest.approx(12 * 777)
+    began = time.perf_counter()
+    for k in range(20_000):
+        tick(k / 4)
+    assert time.perf_counter() - began < 5
 
 
 def test_tempo_automation_replaces_the_map_only_where_it_plays(tmp_path):

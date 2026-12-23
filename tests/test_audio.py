@@ -149,6 +149,9 @@ def test_surround_channels_count_more_and_the_lfe_not_at_all():
     assert front == level(5, 0) == level(2, 0) == pytest.approx(-23.0, abs=0.1)
     assert level(6, 4) == level(5, 3) == pytest.approx(front + 1.5, abs=0.1)
     assert level(6, 3) is None
+    # 7.1: the pair in the back is outside the 60 to 120 degrees that count more
+    assert level(8, 4) == level(8, 5) == front
+    assert level(8, 6) == level(8, 7) == pytest.approx(front + 1.5, abs=0.1)
 
 
 def test_the_true_peak_of_a_long_file_is_that_of_its_parts():

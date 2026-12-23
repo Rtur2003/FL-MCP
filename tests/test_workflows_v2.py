@@ -24,6 +24,7 @@ from fl_mcp import (
     dashboard,
     desk,
     flp,
+    paths,
     plugins_kb,
     render,
     server,
@@ -144,7 +145,7 @@ async def _call_tool(tool: str, args: dict[str, Any] | None = None, *, expect_er
 # ---- 1. SoundFont 2.01 Inspector & Release Patcher (sf2.py)
 
 
-def test_sf2_inspect_and_patch_release(tmp_path: Path):
+def test_sf2_inspect_and_patch_release(tmp_path: Path, monkeypatch):
     src = _make_minimal_sf2(tmp_path / "piano.sf2")
     info = sf2.inspect_sf2(src)
     assert info["presets"] == ["Grand Piano"]
@@ -185,6 +186,18 @@ def test_sf2_inspect_and_patch_release(tmp_path: Path):
     assert Path(in_place["backup"]).read_bytes() == before
     again = sf2.patch_sf2_release(src, 4.0, backup=True)  # the first copy is the original
     assert again["backup"] == str(src) + ".bak2" and Path(str(src) + ".bak").read_bytes() == before
+
+    def in_use(*_a, **_k):
+        raise PermissionError(13, "used by another process")
+
+    font = src.read_bytes()
+    with monkeypatch.context() as m:  # FL plays from it
+        m.setattr(paths.os, "replace", in_use)
+        m.setattr(paths.shutil, "copyfile", in_use)
+        with pytest.raises(ValueError, match="is open in another program"):
+            sf2.patch_sf2_release(src, 5.0, backup=True)
+    assert src.read_bytes() == font and not list(src.parent.glob("*.part"))
+    assert Path(str(src) + ".bak").read_bytes() == before
 
     with pytest.raises(sf2.Sf2Error):
         sf2.patch_sf2_release(src, "nonexistent_preset")

@@ -15,7 +15,7 @@ from typing import Any
 import mido
 import pytest
 
-from fl_mcp import capture, cli, deliver, flp, render
+from fl_mcp import capture, cli, deliver, flp, paths, render
 from fl_mcp.bridge import FLError
 from fl_mcp.music import articulation as art
 from fl_mcp.music import harm, theory
@@ -138,6 +138,24 @@ def test_a_song_that_plays_is_captured_and_left_playing(monkeypatch, tmp_path):
         calls.clear()
         capture.capture_fl_video(tmp_path / "b.mp4", 5.0, is_playing=ask)
         assert calls.count(("space", 77)) == 2
+
+
+def test_fl_is_asked_before_the_recording_begins(monkeypatch, tmp_path):
+    calls = _wire_capture(monkeypatch)
+    now, record = [0.0], capture.subprocess.Popen
+    monkeypatch.setattr(capture.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(
+        capture.subprocess, "Popen", lambda *a, **k: calls.append("record") or record(*a, **k)
+    )
+
+    def slow():
+        calls.append("ask")
+        now[0] += 4.0
+        return False
+
+    res = capture.capture_fl_video(tmp_path / "a.mp4", 5.0, is_playing=slow)
+    assert calls.index("ask") < calls.index("record") < calls.index(("space", 77))
+    assert res["play_offset_s"] == 0
 
 
 def test_capture_aborts_when_ffmpeg_dies_during_startup(monkeypatch, tmp_path):
@@ -396,6 +414,21 @@ def test_mp3_command_encode_and_package(monkeypatch, tmp_path):
         with pytest.raises(ValueError, match="no space left"):
             deliver.encode_mp3(wav, tmp_path / "o.mp3")
     assert Path(got["mp3"]).read_bytes() == made and not list(tmp_path.glob("*.part*"))
+
+    def in_use(*_a, **_k):
+        raise PermissionError(13, "used by another process")
+
+    count = len(ran)
+    with monkeypatch.context() as m:  # a player has the old one open
+        m.setattr(paths.os, "replace", in_use)
+        Path(got["mp3"]).write_bytes(b"old")
+        deliver.encode_mp3(wav, tmp_path / "o.mp3")
+        assert Path(got["mp3"]).read_bytes() == made
+        m.setattr(paths.shutil, "copyfile", in_use)
+        with pytest.raises(ValueError, match=r"o\.mp3 is open in another program"):
+            deliver.encode_mp3(wav, tmp_path / "o.mp3")
+    assert Path(got["mp3"]).read_bytes() == made and not list(tmp_path.glob("*.part*"))
+    del ran[count:]
     with pytest.raises(ValueError, match="wav not found"):
         deliver.encode_mp3(tmp_path / "nope.wav", tmp_path / "n.mp3")
     with pytest.raises(ValueError, match="cover image not found"):

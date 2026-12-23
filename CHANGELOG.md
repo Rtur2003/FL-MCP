@@ -11,11 +11,13 @@ All notable changes to FL-MCP are documented here. The format follows
 ### Changed
 - **A score's notes stay as written**: the harmony solver ran on every score in seconds, moved and lengthened notes, and said nothing about it. It runs only with `"resolve_harmony": true` in the score, and the answer lists its changes under `harmony_audit.changed`. `fl-mcp score --no-harmony` keeps it off in any case.
 
+- **A score names its limits**: sends above 1, a pan beyond -1 and 1, and a tempo beyond 10 to 522 BPM are refused instead of written as FL's nearest value. The mixer inserts of a score go up to 500, as in FL 25, and one that the project does not have is refused.
+
 ### Fixed
 - **"No answer from FL Studio" named a window that is not FL's**: any window with FL Studio in its title counted, such as a chat or a browser tab. Only windows of FL's own program count now, so the message says when FL is not running.
 - **`chop` with a value such as `nan`, `inf` or `gain 500`** ended in a raw Python error or asked for all of the memory. The answer names the option and its range.
-- **A mistake in a score** gave a raw Python error such as `list index out of range`. It is named by its place now: `channels[2] (Lead).events[14] note must be 0 to 131, got 200`. Fields that nothing reads, such as `volume` or `bpm`, are listed under `ignored` in the answer of `score` and `inspect`.
-- **Two channels of a score with the same name and no `id`** both got the notes of the second one.
+- **A mistake in a score** gave a raw Python error such as `list index out of range`. It is named by its place now: `channels[2] (Lead).events[14] note must be 0 to 131, got 200`. Fields that nothing reads, such as `volume` or `bpm`, are listed under `ignored` in the answer of `score` and `inspect`, also those of an insert, an automation or the hall.
+- **Two channels of a score with the same name and no `id`** both got the notes of the second one, and automation could not tell `Pad` from `pad`.
 - **A channel's `color` as `"#ff8800"`** was dropped without a word.
 - **`fl-mcp deliver` with a score in beats** read the beats as seconds, so the chapters and the tempo of the MIDI files were wrong.
 - **`fl-mcp selftest` left a fader or a knob a hair off**: the mixer, rollback and plugin checks wrote back a reading rounded to four places. They write back the value as FL held it.
@@ -32,7 +34,7 @@ All notable changes to FL-MCP are documented here. The format follows
 - **Audio with broken samples (NaN or infinite)** was reported as silent and fine. It is refused now, with the time of the first one, because a plugin in the project sends them.
 - **Clipping was counted across channels**: hot samples that alternate between left and right are no clipping.
 - **`compare` with a reference at a low sample rate** advised to lift the air and cut the bass. Only the range both files can hold is compared.
-- **Loudness of 5.1 and 7.1 files** follows BS.1770: surround channels count 1.5 dB more, the LFE not at all.
+- **Loudness of 5.1 and 7.1 files** follows BS.1770: surround channels count 1.5 dB more (in 7.1 the pair at the sides, not the one in the back), the LFE not at all.
 - **Section names such as `Intro (kısa)`** were not recognised, because every `I` in a name with Turkish letters became `ı`.
 - **`fl-mcp service stop` could end another program** when the service's own files were damaged: its process number alone is no proof any more. `service restart` says when the old service could not be stopped instead of starting a second one.
 - **`off` written into `desktop.on` by hand** left desktop control on.
@@ -54,6 +56,13 @@ All notable changes to FL-MCP are documented here. The format follows
 - **Claude Code refused a second registration** ("already exists"), so a change from stdio to HTTP never got there. The old entry is replaced, and put back if that fails.
 - **Codex gave up on FL-MCP too early**: its entry had no time limits of its own, and a first start that downloads the package, or an export of a long song, takes more time than Codex waits. The entry now sets both limits.
 - **`fl-mcp service autostart enable` on Linux** wrote the systemd unit but did not enable it, so the service never started at login.
+- **A long tempo ramp in a score** made the build take minutes: every note walked through the whole ramp.
+- **An MP3 or a SoundFont that another program had open** could not be replaced: the answer was a raw system error, and a `.part` file stayed behind. The new version is written into the open file where Windows allows it; otherwise the message names the file to close.
+- **`chop` with a huge pitch, repeat or echo** in an order step asked for all of the memory. Results are limited to 600 seconds before anything is made.
+- **Notes sent from the Studio's piano roll page** did not reach an FL that cannot read files in its scripts: the copy inside the script was missing.
+- **`fl_notes(transform=..., delete=...)`** without notes did only one of the two. It says what to send.
+- **"The change itself was made, so do not send it again"** stood under calls that only read, when their answer was too long.
+- **A damaged MIDI file** gave an empty error message. The answer says which file it is and what is wrong. Track names in UTF-8, such as `Şarkı`, are read as they were written.
 - **Four buttons of the Studio** (poller, stop, clear log, rescan templates) said "done" when the request had failed.
 - **Autostart on macOS and Linux, and the Linux launcher**, did not start when the path held `&`, `%`, `$` or a quote.
 - **`fl-mcp renders --clean`** counted folders that Windows had kept because a file in them was open.
@@ -66,7 +75,7 @@ All notable changes to FL-MCP are documented here. The format follows
 - **Stems of a project with brackets in its name**, such as `Beat [v2]`, were not found, and those of `Beat 2` in the same folder were taken for them.
 - **`chop` wrote over an earlier export** of the same recipe at another tempo, or of a file with the same name in another folder.
 - **A score in seconds with a tempo change** put notes, sections, time signatures and automation where they would be without it. With 120 BPM and 60 from second 10 on, a note at second 15 was on beat 30 instead of 25.
-- **A score in seconds lost its fast repeats**: a pitch struck again within 0.38 s was joined with the note before. An instrument `mode` now joins only starts closer than 0.03 s and ends each note before the next one of its pitch.
+- **A score in seconds lost its fast repeats**: a pitch struck again within 0.38 s was joined with the note before. An instrument `mode` now joins only starts closer than 0.03 s, and all but `perc` end each note before the next one of its pitch.
 - **A score with `tempo_map` and automation of the tempo** lost the map. The automation takes its place only between its own first and last point. Automation after the end of the song no longer overwrites the value at its last tick, and markers are written in the order of their time, as FL does.
 - **A score's notes before its first section** were left out without a word. They get a section `Main`. A section called `End` stays where it starts instead of being moved to the end of the song.
 - **`arrange` dropped audio and automation clips** also without `replace_playlist`. They stay where they are, and `not_placed` names the patterns beyond the 12 that play at once.
@@ -75,7 +84,7 @@ All notable changes to FL-MCP are documented here. The format follows
 - **`fl_notes(clear="queue")`** left the notes in the copy inside the piano roll script, so the next run wrote them.
 - **Two notes with the same pitch, start and colour in one call** become one in FL; the answer says how many in `joined`.
 - **Two scores or arrangements built within one second** had the same file name, and the second replaced the first. A score file saved with a byte order mark is read.
-- **Staged edits ran in whatever project was open** when they were applied. They are refused in another project than the one they were staged for; `fl_transport(action="apply", value=1)` runs them all the same.
+- **Staged edits ran in whatever project was open** when they were applied. Those of another project stay staged now, and the answer says so; `fl_transport(action="apply", value=1)` runs them all the same. The Studio asks before it does that.
 - **Discarding staged edits while they were being applied** dropped them from the list, but they still ran, and a third client could apply another client's edits a second time.
 - **`fl-mcp service run` beside a running service** took over its files, so `service stop` could not find the first one. It says where the service runs instead.
 - **Edits made by hand in FL** were never reported when FL did not answer at that moment. The next `fl_status` asks again.
