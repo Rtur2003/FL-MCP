@@ -9,6 +9,7 @@ import contextlib
 import ctypes
 import glob
 import itertools
+import json
 import os
 import shlex
 import shutil
@@ -22,7 +23,7 @@ from ctypes import wintypes
 from pathlib import Path
 from typing import Any
 
-from fl_mcp import paths, wine
+from fl_mcp import locks, paths, wine
 
 FORMATS = ("wav", "mp3", "ogg", "flac")
 EXPORT_FORMATS = (*FORMATS, "mid", "zip")
@@ -30,6 +31,7 @@ _RENDER_DIR_LOCK = threading.Lock()
 _RENDER_PREFS_LOCK = threading.Lock()
 _RENDER_SEQ = itertools.count(1)
 _DESK_SEQ = itertools.count(1)
+_PREFS_WAIT = 900.0  # a render of another process may take that long
 _TAIL_MODES = {"leave": 0, "remainder": 0, "wrap": 1, "cut": 2}
 _STARTF_USESHOWWINDOW = 0x00000001
 _SW_HIDE = 0
@@ -658,40 +660,95 @@ def _fl_render_prefs(
         return
 
     subkey = f"{ver_keys[0]}\\General\\Render (master)"
-    saved: dict[str, tuple[Any, int] | None] = {}
-    with _RENDER_PREFS_LOCK:
+    with _RENDER_PREFS_LOCK, _prefs_turn(_PREFS_WAIT) as turn:
+        if turn is False:
+            raise ValueError(
+                "another FL-MCP process is rendering with export settings of its own: render "
+                "again when it is done"
+            )
+        _put_prefs_back()
         applied = False
         try:
             with winreg.CreateKeyEx(
                 winreg.HKEY_CURRENT_USER, subkey, 0, winreg.KEY_READ | winreg.KEY_WRITE
             ) as k:
-                for name, val in updates.items():
+                saved: dict[str, tuple[Any, int] | None] = {}
+                for name in updates:
                     try:
-                        old_v, old_t = winreg.QueryValueEx(k, name)
-                        saved[name] = (old_v, old_t)
-                        # Preserve FL Studio's existing registry type (REG_SZ vs REG_DWORD)
-                        out_v: Any = str(val) if old_t == winreg.REG_SZ else int(val)
-                        winreg.SetValueEx(k, name, 0, old_t, out_v)
+                        saved[name] = winreg.QueryValueEx(k, name)
                     except FileNotFoundError:
                         saved[name] = None
-                        winreg.SetValueEx(k, name, 0, winreg.REG_SZ, str(val))
+                paths.write_whole(_prefs_note(), json.dumps({"key": subkey, "values": saved}))
                 applied = True
-        except OSError:
+                for name, val in updates.items():
+                    before = saved[name]
+                    # Preserve FL Studio's existing registry type (REG_SZ vs REG_DWORD)
+                    kind = winreg.REG_SZ if before is None else before[1]
+                    out_v: Any = str(val) if kind == winreg.REG_SZ else int(val)
+                    winreg.SetValueEx(k, name, 0, kind, out_v)
+        except (OSError, TypeError):
+            _put_prefs_back()
             applied = False
         try:
             yield applied
         finally:
-            if applied:
-                try:
-                    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey, 0, winreg.KEY_WRITE) as k:
-                        for name, prev in saved.items():
-                            if prev is None:
-                                with contextlib.suppress(OSError):
-                                    winreg.DeleteValue(k, name)
-                            else:
-                                winreg.SetValueEx(k, name, 0, prev[1], prev[0])
-                except OSError:
-                    pass
+            _put_prefs_back()
+
+
+def _prefs_note() -> Path:
+    # not under FL_MCP_DIR: FL has one set of export settings for all clients
+    return Path.home() / ".fl-mcp" / "render_prefs.json"
+
+
+@contextlib.contextmanager
+def _prefs_turn(wait: float) -> Iterator[bool | None]:
+    """One process at a time changes FL's export settings: True, False (another one still does
+    after `wait` seconds) or None where files cannot be locked."""
+    lock = _prefs_note().with_suffix(".lock")
+    try:
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        fh = open(lock, "a+b")  # noqa: SIM115
+    except OSError:
+        yield None
+        return
+    with fh:
+        held = locks.take(fh, wait, 0.1)
+        try:
+            yield held
+        finally:
+            if held:
+                locks.give(fh)
+
+
+def _put_prefs_back() -> None:
+    """Write the export settings of the note back into FL's registry and drop the note."""
+    note = _prefs_note()
+    if not note.is_file():
+        return
+    import winreg
+
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
+        kept = json.loads(note.read_text("utf-8"))
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, kept["key"], 0, winreg.KEY_WRITE) as k:
+            for name, before in kept["values"].items():
+                with contextlib.suppress(OSError):
+                    if before is None:
+                        winreg.DeleteValue(k, name)
+                    else:
+                        winreg.SetValueEx(k, name, 0, before[1], before[0])
+    with contextlib.suppress(OSError):
+        note.unlink()
+
+
+def restore_prefs() -> None:
+    """Undo what a render left in FL's export settings when its program was ended half-way."""
+    if sys.platform != "win32":
+        return
+    with contextlib.suppress(OSError):
+        if _prefs_note().is_file():
+            with _prefs_turn(0.5) as turn:  # Windows lets the lock of a dead process go late
+                if turn is not False:  # else that render still runs
+                    _put_prefs_back()
 
 
 def _wait_readable(path: Path, sleep: Callable[[float], None], tries: int = 20) -> bool:
@@ -762,6 +819,8 @@ def render(
     started = wall()
     cmd = command_line(exe, fmt, source, out)
     # Apply temporary Windows registry overrides only for real FL launches (never mock popen)
+    if popen is None:
+        restore_prefs()
     want_prefs = popen is None and (split_mixer or tail is not None or trim_pdc is not None)
     prefs_ctx = (
         _fl_render_prefs(split_mixer=True if split_mixer else None, tail=tail, trim_pdc=trim_pdc)

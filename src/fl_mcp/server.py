@@ -2481,6 +2481,7 @@ def continue_project(focus: str = "") -> str:
 def serve() -> None:
     if os.environ.get("FL_MCP_DRAFT", "").strip().lower() in ("1", "true", "yes", "on"):
         draft.set_on(True)
+    render.restore_prefs()
     mcp.run()
 
 

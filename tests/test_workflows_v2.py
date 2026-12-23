@@ -212,7 +212,9 @@ def test_sf2_inspect_and_patch_release(tmp_path: Path, monkeypatch):
 # ---- 2. Windows Registry Headless Render Prefs (render._fl_render_prefs)
 
 
-def test_render_fl_prefs_saves_and_restores_registry(monkeypatch):
+@pytest.fixture
+def export_settings(monkeypatch):
+    """FL's export settings in a registry of the test."""
     store: dict[str, tuple[Any, int]] = {
         "Split mixer tracks": ("0", 1),  # REG_SZ
         "Tail": (0, 4),  # REG_DWORD
@@ -246,7 +248,11 @@ def test_render_fl_prefs_saves_and_restores_registry(monkeypatch):
         "fl_registry_version_keys",
         lambda: [r"Software\Image-Line\FL Studio 25"],
     )
+    return store
 
+
+def test_render_fl_prefs_saves_and_restores_registry(export_settings):
+    store = export_settings
     with render._fl_render_prefs(split_mixer=True, tail="cut", trim_pdc=True) as applied:
         assert applied is True
         assert store["Split mixer tracks"] == ("1", 1)  # preserved REG_SZ
@@ -266,6 +272,34 @@ def test_render_fl_prefs_saves_and_restores_registry(monkeypatch):
     with pytest.raises(ValueError, match="tail must be"):
         with render._fl_render_prefs(tail="invalid"):
             pass
+
+
+def test_export_settings_come_back_after_a_render_that_was_ended(export_settings, monkeypatch):
+    """Ended half-way, a render with stems left "Split mixer tracks" on for every later export."""
+    before = dict(export_settings)
+    half_way = render._fl_render_prefs(split_mixer=True, trim_pdc=True)
+    half_way.__enter__()
+    assert export_settings["Split mixer tracks"] == ("1", 1)
+    render.restore_prefs()
+    assert export_settings["Split mixer tracks"] == ("1", 1), "that render still runs"
+
+    # its process is gone: the system has let the lock go, nobody has run its `finally`
+    monkeypatch.setattr(render.locks, "take", lambda *_a: True)
+    render.restore_prefs()
+    assert export_settings == before and not render._prefs_note().exists()
+    render.restore_prefs()
+    half_way.__exit__(None, None, None)
+    assert export_settings == before
+
+
+def test_a_second_process_waits_with_its_export_settings(export_settings, monkeypatch):
+    monkeypatch.setattr(render, "_PREFS_WAIT", 0.0)
+    monkeypatch.setattr(render.locks, "take", lambda *_a: False)
+    before = dict(export_settings)
+    with pytest.raises(ValueError, match="another FL-MCP process is rendering"):
+        with render._fl_render_prefs(split_mixer=True):
+            pass
+    assert export_settings == before
 
 
 # ---- 3. Single-Channel FL Calibrator (calibrate.py)
