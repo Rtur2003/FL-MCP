@@ -178,8 +178,8 @@ def _misfit(info: dict[str, Any]) -> str:
     )
 
 
-def _program_of(hwnd: int) -> str:
-    """File name of the program a window belongs to, in lower case ("" when unknown)."""
+def _process_of(hwnd: int) -> tuple[int, str]:
+    """Number and file name, in lower case, of the program a window belongs to ("" unknown)."""
     import ctypes
     from ctypes import wintypes
 
@@ -197,11 +197,11 @@ def _program_of(hwnd: int) -> str:
     u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
     handle = k32.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
     if not handle:
-        return ""
+        return pid.value, ""
     name, size = ctypes.create_unicode_buffer(1024), wintypes.DWORD(1024)
     k32.QueryFullProcessImageNameW(handle, 0, name, ctypes.byref(size))
     k32.CloseHandle(handle)
-    return name.value.replace("/", "\\").rsplit("\\", 1)[-1].lower()
+    return pid.value, name.value.replace("/", "\\").rsplit("\\", 1)[-1].lower()
 
 
 def _titled_windows() -> list[tuple[int, str]]:
@@ -252,17 +252,19 @@ def _fl_window_hint() -> str:
         return ""
     try:
         # a chat, a browser tab or a folder can have FL Studio in its title as well
-        own = [(hwnd, title) for hwnd, title in _titled_windows() if _program_of(hwnd) in wine.EXES]
-        main = [(h, t) for h, t in own if re.search("fl studio|welcome to fl", t, re.IGNORECASE)]
+        found = [(hwnd, title, *_process_of(hwnd)) for hwnd, title in _titled_windows()]
+        own = [(hwnd, title, pid) for hwnd, title, pid, exe in found if exe in wine.EXES]
+        main = [w for w in own if re.search("fl studio|welcome to fl", w[1], re.IGNORECASE)]
         # a dialog can be called "FL Studio" too; it is the one window that is not disabled then
-        states = [(_window_state(hwnd), title) for hwnd, title in main]
-        state, title = next((s for s in states if s[0]), states[0] if states else ("", ""))
-        asking = [t for h, t in own if not _window_state(h)] if state == "blocked" else []
+        states = [(_window_state(hwnd), title, pid) for hwnd, title, pid in main]
+        state, title, at = next((s for s in states if s[0]), (states or [("", "", 0)])[0])
+        mine = [(h, t) for h, t, pid in own if pid == at] if state == "blocked" else []
+        asking = [t for h, t in mine if not _window_state(h)]
     except Exception:
         return ""
     if not main:
         return " (No visible FL Studio window found — launch FL Studio first.)"
-    for _, name in main:
+    for _, name, _ in main:
         if "welcome" in name.lower():
             return f" (Detected blocking dialog '{name}' — dismiss it to enter the project.)"
     if state == "busy":
