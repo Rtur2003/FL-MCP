@@ -733,11 +733,20 @@ def test_a_channel_on_an_insert_the_mixer_lacks_is_named_and_mended():
     p.add_sampler("Cymbals", "C:/c.wav", 16)
     route = next(e for e in reversed(p.events) if e.id in (flp.CHAN_ROUTE, flp.CHAN_ROUTE_16))
     route.data, route.raw = (b"\x11" if route.id == flp.CHAN_ROUTE else b"\x11\0"), None
+    at = [k for k, e in enumerate(p.events) if e.id == flp.INSERT_FLAGS][17]
+    p.events.insert(at, Event(flp.INSERT_NAME, flp._utf16("Cymbals")))
+    current = [e.id for e in _insert_events(p, 17)]
     said = "channels play into mixer inserts the project does not have (0..16): 17"
     assert said in p.verify()["warnings"]
     assert p.mend() == ["the mixer got its inserts after 16, which channels play into"]
     p = Flp.parse(p.dumps())
     assert p.last_insert() == 17 and p.mend() == [] and said not in p.verify()["warnings"]
+    names = {n: flp._text(e.data) for n, e in p.insert_names().items()}
+    assert names == {17: "Cymbals"}, "what the file says of the insert stays with it"
+    for n, flags, plays in ((17, 0x4C, 1), (18, 0x0C, 0)):
+        own = {e.id: e.data for e in _insert_events(p, n)}
+        assert [e.id for e in _insert_events(p, n)] == current
+        assert own[flp.INSERT_FLAGS][4] == flags and own[flp.INSERT_ROUTES][0] == plays
     old = Flp.parse(template(inserts=126))
     assert old.last_insert() == 125 and old.add_inserts(200) is False
 

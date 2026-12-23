@@ -1292,18 +1292,30 @@ class Flp:
     def add_inserts(self, last: int) -> bool:
         """Give the mixer its inserts up to `last`. FL 25 saves as many as a project has, often
         16; a channel can go to a higher one only when the file holds it."""
-        more = min(last, self._max_insert()) - self.last_insert()
+        have = self.last_insert()
+        more = min(last, self._max_insert()) - have
         if more <= 0:
             return False
         ends = [i for i, e in enumerate(self.events) if e.id == INSERT_OUTPUT]
-        blank = {INSERT_FLAGS: struct.pack("<III", 0, 0x4C, 0), INSERT_ROUTES: b"\x01"}
-        plain = (INSERT_FLAGS, SLOT_END, INSERT_ROUTES, 165, 166, 49, 154, INSERT_OUTPUT)
+        plain = (42, INSERT_FLAGS, SLOT_END, INSERT_ROUTES, 165, 166, 49, 154, INSERT_OUTPUT)
         current = self.events[ends[-2] + 1 : ends[-1] + 1]
-        lead = current[:1] if current[0].id == 42 else []
-        block = [*lead, *(e for e in current if e.id in plain)]
-        self.events[ends[-2] + 1 : ends[-2] + 1] = [
-            Event(e.id, blank.get(e.id, e.data)) for _ in range(more) for e in block
-        ]
+
+        def empty(flags: int, plays: bool) -> list[Event]:
+            own = {INSERT_FLAGS: struct.pack("<III", 0, flags, 0), INSERT_ROUTES: bytes([plays])}
+            return [Event(e.id, own.get(e.id, e.data)) for e in current if e.id in plain]
+
+        blocks = [e for _ in range(more) for e in empty(0x4C, True)]
+        if have + 1 in self.inserts_in_use():
+            # A file written for more inserts than it has: this block was meant for a channel.
+            for e in current:
+                if e.id == INSERT_FLAGS:
+                    e.data, e.raw = struct.pack("<III", 0, 0x4C, 0), None
+                elif e.id == INSERT_ROUTES:
+                    e.data, e.raw = b"\x01" + e.data[1:], None
+            current = [*current, *blocks[: -len(blocks) // more], *empty(0x0C, False)]
+        else:
+            current = [*blocks, *current]
+        self.events[ends[-2] + 1 : ends[-1] + 1] = current
         count = self.first(MIXER_BLOCKS)
         if count is not None:
             count.data, count.raw = struct.pack("<H", len(ends) + more), None
