@@ -73,13 +73,32 @@ def missing() -> str | None:
     return None
 
 
-@contextlib.contextmanager
-def output(device: str | None = None) -> Iterator[tuple[Any, str]]:
-    """A recorder that runs on the output device (or the named one), and the device's name."""
+def _soundcard() -> Any:
+    """The soundcard module, or ListenError when the system's audio cannot be reached.
+
+    Its first import does real work: on Windows it initialises COM, on Linux it connects to
+    PulseAudio (or PipeWire's PulseAudio server) right away. With no such server running, as
+    on a headless box, under WSL or over SSH, that connection fails as a bare AssertionError,
+    and `python -c` makes it raise IndexError while it names the program. Both reached the
+    caller as a crash instead of a reason."""
     try:
         import soundcard  # its first import initialises COM for the thread it happens in
     except (ImportError, RuntimeError, OSError) as exc:
         raise ListenError(f"audio capture could not start: {exc}") from None
+    except Exception as exc:  # AssertionError, IndexError, ... from inside the package
+        why = (
+            "no PulseAudio or PipeWire sound server answered"
+            if sys.platform.startswith("linux")
+            else f"{type(exc).__name__}: {exc}".rstrip(": ")
+        )
+        raise ListenError(f"audio capture could not start: {why}") from None
+    return soundcard
+
+
+@contextlib.contextmanager
+def output(device: str | None = None) -> Iterator[tuple[Any, str]]:
+    """A recorder that runs on the output device (or the named one), and the device's name."""
+    soundcard = _soundcard()
     # a gap before the first block is expected, and a busy computer makes more
     warnings.filterwarnings("ignore", message="data discontinuity")
     held = False
@@ -113,11 +132,11 @@ def output(device: str | None = None) -> Iterator[tuple[Any, str]]:
 def default_output() -> str | None:
     """The device `output` opens when none is named, for a thread that has it open; None when
     the environment names one or the system has none."""
-    import soundcard
-
+    if os.environ.get(DEVICE_ENV):
+        return None
     try:
-        return None if os.environ.get(DEVICE_ENV) else str(soundcard.default_speaker().id)
-    except (IndexError, RuntimeError):
+        return str(_soundcard().default_speaker().id)
+    except (ListenError, IndexError, RuntimeError):
         return None
 
 

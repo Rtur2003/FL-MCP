@@ -614,3 +614,46 @@ async def test_fl_mix_listen_takes_tracks_from_a_client(band, monkeypatch):
         monkeypatch.setenv("FL_MCP_READONLY", "1")
         assert "read-only mode" in await hear(targets="1,3")
         assert "heard_s" in await hear(seconds=1)  # the whole mix is still a plain read
+
+
+@pytest.mark.parametrize(
+    "error",
+    [AssertionError(), IndexError("list index out of range"), RuntimeError("COM failed")],
+)
+def test_audio_that_cannot_be_reached_is_a_reason_not_a_crash(monkeypatch, error):
+    """soundcard connects to the sound server while it is imported; without one (headless
+    Linux, WSL, SSH) that raised a bare AssertionError, which no caller expected."""
+    import builtins
+    import sys
+
+    real_import = builtins.__import__
+
+    def failing_import(name, *args, **kwargs):
+        if name == "soundcard":
+            raise error
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.delitem(sys.modules, "soundcard", raising=False)
+    monkeypatch.setattr(builtins, "__import__", failing_import)
+    with pytest.raises(listen.ListenError, match="audio capture could not start"):
+        listen.capture(0.1)
+    monkeypatch.delenv(listen.DEVICE_ENV, raising=False)
+    assert listen.default_output() is None
+
+
+def test_no_sound_server_on_linux_is_named(monkeypatch):
+    import builtins
+    import sys
+
+    real_import = builtins.__import__
+
+    def failing_import(name, *args, **kwargs):
+        if name == "soundcard":
+            raise AssertionError()
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.delitem(sys.modules, "soundcard", raising=False)
+    monkeypatch.setattr(builtins, "__import__", failing_import)
+    monkeypatch.setattr(sys, "platform", "linux")
+    with pytest.raises(listen.ListenError, match="no PulseAudio or PipeWire sound server"):
+        listen.capture(0.1)
