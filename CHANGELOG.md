@@ -5,6 +5,9 @@ All notable changes to FL-MCP are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- **Listening on a computer with no sound server**: on Linux without a running PulseAudio or PipeWire (headless, WSL, over SSH), `fl_mix(action="listen")`, the Studio's live analyzer and `fl-mcp selftest` stopped on a bare `AssertionError` from inside the `soundcard` package, and `default_output` could raise one too. They now say that no sound server answered, and the self-test skips the check instead of failing it.
+
 ## [0.7.0] - 2026-12-22
 
 The controller script is version 11: run `fl-mcp install` and restart FL Studio once. `docs/MIGRATION.md` says which calls behave differently and which projects to build again.
