@@ -884,17 +884,28 @@ _OPS = {
 }
 
 
+def named_tempo(name: str) -> float | None:
+    """The tempo a sample pack writes into its names: "Amen_174bpm", "Loop 92.5 BPM"."""
+    found = re.search(
+        r"(?<![\d.])(\d{2,3}(?:\.\d+)?)[ _-]?bpm|bpm[ _-]?(\d{2,3})(?!\d)", name, re.I
+    )
+    bpm = float(found[1] or found[2]) if found else 0.0
+    return bpm if 30.0 <= bpm <= 300.0 else None
+
+
 def loop_tempo(seconds: float, estimate: float | None) -> tuple[float, str]:
     """A loop is a whole number of bars, which pins its tempo better than beat tracking."""
     options = [240.0 * bars / seconds for bars in (1, 2, 4, 8, 16, 32) if seconds > 0]
     options = [bpm for bpm in options if 60.0 <= bpm <= 200.0]
     if estimate and options:
-        folded = (estimate, estimate * 2.0, estimate / 2.0)
-        fits = [bpm for bpm in options if any(abs(bpm - f) / f <= 0.04 for f in folded)]
-        if fits:
-            # Beat tracking cannot tell 60 from 120; the usual range wins a tie.
-            best = min(fits, key=lambda bpm: (not 80.0 <= bpm <= 175.0, abs(bpm - estimate)))
-            return round(best, 3), "loop length"
+        # Beat tracking cannot tell 60 from 120, and a 3-3-2 pattern at 120 looks like 80 or 160.
+        for folds in ((1.0, 2.0, 0.5), (1.5, 0.75)):
+            fits = [
+                bpm for bpm in options if any(abs(bpm / (estimate * f) - 1) <= 0.04 for f in folds)
+            ]
+            if fits:  # the usual range wins a tie
+                best = min(fits, key=lambda bpm: (not 80.0 <= bpm <= 175.0, abs(bpm - estimate)))
+                return round(best, 3), "loop length"
     if estimate:
         return round(estimate, 2), "estimated"
     if options:
@@ -976,6 +987,8 @@ def run(
         if not 30.0 <= bpm <= 300.0:
             raise ValueError("bpm must be between 30 and 300")
         tempo, origin = float(bpm), "given"
+    elif named := named_tempo(Path(path).stem):
+        tempo, origin = named, "file name"
     else:
         guess: float | None = None
         if seconds >= 3.0:

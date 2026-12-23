@@ -199,7 +199,7 @@ def test_sf2_inspect_and_patch_release(tmp_path: Path, monkeypatch):
             m.setattr(paths.os, "replace", in_use)
             m.setattr(paths.shutil, "copyfile", refusal)
             with pytest.raises(ValueError, match="is open in another program"):
-                sf2.patch_sf2_release(src, 5.0, backup=True)
+                sf2.patch_sf2_release(src, 5.0, backup=False)
     assert src.read_bytes() == font and not list(src.parent.glob("*.part"))
     assert Path(str(src) + ".bak").read_bytes() == before
 

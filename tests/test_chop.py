@@ -337,6 +337,36 @@ def test_a_loop_pins_its_own_tempo():
     assert chop.loop_tempo(0.3, None) == (120.0, "default")
 
 
+def test_a_syncopated_loop_is_no_slower_than_it_is_long():
+    """Four FL loops of 4 and 8 seconds: beat tracking follows every sixth 1/16."""
+    for seconds, heard in ((4.0, 80.0), (4.0, 79.7), (8.0, 82.2), (8.0, 80.7), (4.0, 160.0)):
+        assert chop.loop_tempo(seconds, heard) == (120.0, "loop length")
+    assert chop.loop_tempo(11.0, 80.0) == (80.0, "estimated")
+
+
+@pytest.mark.parametrize(
+    ("name", "bpm"),
+    [
+        ("Amen_174bpm", 174.0),
+        ("Loop 92.5 BPM", 92.5),
+        ("BPM128 Top", 128.0),
+        ("Funk-100-bpm-Am", 100.0),
+        ("Break 12", None),
+        ("Kick 909 bpm", None),
+        ("1120bpm", None),
+    ],
+)
+def test_the_tempo_in_a_file_name_counts(name, bpm):
+    assert chop.named_tempo(name) == bpm
+
+
+def test_a_named_tempo_beats_a_guess(clicks, tmp_path):
+    named = tmp_path / "Clicks 60 bpm.wav"
+    named.write_bytes(clicks.read_bytes())
+    res = chop.run(named, "reverse", out_dir=tmp_path / "o")
+    assert (res["bpm"], res["bpm_source"]) == (60.0, "file name")
+
+
 def test_the_tempo_is_found_when_it_is_not_given(clicks, tmp_path):
     res = chop.run(clicks, "slice grid=1/8", out_dir=tmp_path / "out")
     assert res["bpm"] == 120.0 and res["bpm_source"] == "loop length"
