@@ -224,26 +224,54 @@ def _titled_windows() -> list[tuple[int, str]]:
     return found
 
 
+def _window_state(hwnd: int) -> str:
+    """ "busy" while the program does not react, "blocked" while a dialog of it is open."""
+    import ctypes
+
+    u32 = ctypes.WinDLL("user32")
+    u32.IsWindowEnabled.argtypes = [ctypes.c_void_p]
+    u32.SendMessageTimeoutW.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint,
+        ctypes.c_size_t,
+        ctypes.c_ssize_t,
+        ctypes.c_uint,
+        ctypes.c_uint,
+        ctypes.POINTER(ctypes.c_size_t),
+    ]
+    out = ctypes.c_size_t(0)
+    # WM_NULL asks for nothing; SMTO_ABORTIFHUNG gives up at once on a window that hangs
+    if not u32.SendMessageTimeoutW(hwnd, 0, 0, 0, 0x0002, 300, ctypes.byref(out)):
+        return "busy"
+    return "" if u32.IsWindowEnabled(hwnd) else "blocked"
+
+
 def _fl_window_hint() -> str:
-    """Non-intrusive check for FL Studio blockers (Welcome dialog or not running)."""
+    """What FL Studio's windows say about a missing answer: not running, busy or asking."""
     if sys.platform != "win32":
         return ""
     try:
         # a chat, a browser tab or a folder can have FL Studio in its title as well
-        titles = [
-            title
-            for hwnd, title in _titled_windows()
-            if re.search("fl studio|welcome to fl", title, re.IGNORECASE)
-            and _program_of(hwnd) in wine.EXES
-        ]
+        own = [(hwnd, title) for hwnd, title in _titled_windows() if _program_of(hwnd) in wine.EXES]
+        main = [(h, t) for h, t in own if re.search("fl studio|welcome to fl", t, re.IGNORECASE)]
+        states = {h: _window_state(h) for h, _ in own}
     except Exception:
         return ""
-    if not titles:
+    if not main:
         return " (No visible FL Studio window found — launch FL Studio first.)"
-    for title in titles:
+    for _, title in main:
         if "welcome" in title.lower():
             return f" (Detected blocking dialog '{title}' — dismiss it to enter the project.)"
-    return f" (Visible FL window: '{titles[0]}'.)"
+    hwnd, title = main[0]
+    if states[hwnd] == "busy":
+        return (
+            f" ('{title}' does not react: FL Studio is busy, as while it loads a project or a "
+            "large SoundFont. Wait and ask again; do not end it.)"
+        )
+    if states[hwnd] == "blocked":
+        asking = next((f" '{t}'" for h, t in own if h != hwnd and not states[h]), "")
+        return f" (The dialog{asking} is open in FL Studio and waits for the user.)"
+    return f" (Visible FL window: '{title}'.)"
 
 
 def _close_weak(ref: "weakref.ReferenceType[Bridge]") -> None:

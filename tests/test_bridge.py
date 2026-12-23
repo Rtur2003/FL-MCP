@@ -1,5 +1,6 @@
 import sys
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -316,9 +317,16 @@ def test_only_fls_own_window_counts_as_its_window(monkeypatch):
     windows = {1: ("FL Studio song - Chat", "claude.exe"), 2: ("Notes", "fl64.exe")}
     monkeypatch.setattr(b, "_titled_windows", lambda: [(h, t) for h, (t, _) in windows.items()])
     monkeypatch.setattr(b, "_program_of", lambda hwnd: windows[hwnd][1])
+    states: dict[int, str] = {}
+    monkeypatch.setattr(b, "_window_state", lambda hwnd: states.get(hwnd, ""))
     assert "launch FL Studio first" in b._fl_window_hint()
     windows[3] = ("Night drive.flp - FL Studio 2025", "fl64.exe")
     assert b._fl_window_hint() == " (Visible FL window: 'Night drive.flp - FL Studio 2025'.)"
+    states[3] = "busy"
+    assert "FL Studio is busy" in b._fl_window_hint()
+    states[3] = "blocked"
+    windows[2] = ("Missing sample", "fl64.exe")
+    assert "The dialog 'Missing sample' is open" in b._fl_window_hint()
     windows[4] = ("Welcome to FL Studio", "fl64.exe")
     assert "blocking dialog 'Welcome to FL Studio'" in b._fl_window_hint()
 
@@ -332,3 +340,37 @@ def test_the_program_of_a_window_is_read():
         pytest.skip("no desktop")
     assert b._program_of(shell) == "explorer.exe"
     assert b._program_of(0) == ""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="needs Windows")
+def test_a_window_that_waits_for_its_dialog_or_its_program_is_told_apart():
+    import ctypes
+
+    u32 = ctypes.WinDLL("user32")
+    u32.CreateWindowExW.restype = ctypes.c_void_p
+    ready, done, made = threading.Event(), threading.Event(), []
+
+    def program():
+        make = u32.CreateWindowExW
+        made.append(make(0, "STATIC", "fl-mcp test", 0, 0, 0, 9, 9, None, None, None, None))
+        ready.set()
+        msg = ctypes.create_string_buffer(64)
+        while not done.wait(0.01):
+            while not sleeping.is_set() and u32.PeekMessageW(msg, None, 0, 0, 1):
+                u32.DispatchMessageW(msg)
+        u32.DestroyWindow(ctypes.c_void_p(made[0]))
+
+    sleeping = threading.Event()
+    worker = threading.Thread(target=program, daemon=True)
+    worker.start()
+    try:
+        assert ready.wait(10) and made[0]
+        assert b._window_state(made[0]) == ""
+        u32.EnableWindow(ctypes.c_void_p(made[0]), False)
+        assert b._window_state(made[0]) == "blocked"
+        sleeping.set()
+        time.sleep(0.05)
+        assert b._window_state(made[0]) == "busy"
+    finally:
+        done.set()
+        worker.join(10)
