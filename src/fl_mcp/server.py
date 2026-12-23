@@ -897,9 +897,10 @@ async def fl_library(
             ]
             for c in res["matches"]
         ]
-        return _out(
-            {"seed": res["seed"], "seed_features": res["seed_features"], "cols": cols, "rows": rows}
-        )
+        out = {"seed": res["seed"], "seed_features": res["seed_features"], "cols": cols}
+        if res["unmeasured"]:
+            out["note"] = f"{res['unmeasured']} samples not measured yet: call again to go on"
+        return _out({**out, "rows": rows})
     if action == "plugins":
         if role in ("soundfont", "sf2"):
             sfs = await _thread(library.list_soundfonts, query, limit)
@@ -935,7 +936,11 @@ async def fl_library(
         [c["p"], c["k"], c["score"], (c["f"] or {}).get("dur"), (c["f"] or {}).get("decay_ms")]
         for c in found
     ]
-    return _out({"cols": cols, "rows": rows})
+    out = {"cols": cols, "rows": rows}
+    if query and not rows:
+        what = f"{role} sample" if role else "sample"
+        out["note"] = f"no {what} has {query!r} in its name or folder"
+    return _out(out)
 
 
 def _render_blocking(

@@ -1,16 +1,18 @@
 """The sound and plugin library: names, measured features, ranking, kits and the plugin database."""
 
+import io
 import json
 import math
 import random
 import struct
+import sys
 import wave
 from pathlib import Path
 
 import pytest
 from mcp import Client
 
-from fl_mcp import atlas, library, produce, server
+from fl_mcp import atlas, audio, chop, flp, library, produce, server
 from fl_mcp.music import compose
 
 pytestmark = pytest.mark.anyio
@@ -138,6 +140,48 @@ def test_unreadable_audio_has_no_features(tmp_path):
     assert library.analyze(tmp_path / "x.mp3") is None
 
 
+def ogg_in_wav(path: Path, samples: list[float], padding: int = 0) -> Path:
+    """As FL Studio ships its packs: format tag 0x674F, and an Ogg file as the data."""
+    np, sf = pytest.importorskip("numpy"), pytest.importorskip("soundfile")
+    ogg = io.BytesIO()
+    x = np.append(np.array(samples, "float32"), np.zeros(padding, "float32"))
+    sf.write(ogg, x, SR, format="OGG", subtype="VORBIS")
+    data = ogg.getvalue()
+    fmt = struct.pack("<HHIIHHH", 0x674F, 1, SR, 20000, 1, 16, 8) + bytes(8)
+    chunks = [(b"fmt ", fmt), (b"fact", struct.pack("<I", len(samples))), (b"data", data)]
+    body = b"".join(n + struct.pack("<I", len(d)) + d + bytes(len(d) & 1) for n, d in chunks)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"RIFF" + struct.pack("<I", 4 + len(body)) + b"WAVE" + body)
+    return path
+
+
+def test_the_packs_of_fl_studio_are_read(tmp_path):
+    plain = library.analyze(write(tmp_path / "a.wav", kick()))
+    packed = ogg_in_wav(tmp_path / "b.wav", kick(), padding=20_000)
+    found = library.analyze(packed)
+    assert found["dur"] == plain["dur"] == 0.45 and found["low"] == plain["low"]
+    assert found["decay_ms"] == pytest.approx(plain["decay_ms"], abs=10)
+    data, rate = audio.load(packed)
+    assert (len(data), rate) == (int(SR * 0.45), SR), "without the padding"
+    assert flp._sample_seconds(str(packed)) == pytest.approx(0.45, abs=1e-4)
+    chopped = chop.run(packed, "reverse", out_dir=tmp_path)
+    assert Path(chopped["audio"]).is_file()
+
+
+def test_both_ways_to_measure_agree():
+    np = pytest.importorskip("numpy")
+    for x in (kick(), noise(0.3, 12), noise(0.08, 50, bright=True), tone(0.01), [0.0] * 500, [0.1]):
+        fast, slow = library._measure(np.array(x), SR), library._measure_slowly(x, SR)
+        assert fast == pytest.approx(slow, abs=1e-6)
+
+
+def test_a_plain_wav_is_measured_without_soundfile(tmp_path, monkeypatch):
+    file = write(tmp_path / "a.wav", kick())
+    before = library.analyze(file)
+    monkeypatch.setitem(sys.modules, "soundfile", None)
+    assert library.analyze(file) == before
+
+
 def test_scanning_indexes_audio_and_counts_roles(packs):
     out = library.scan()
     assert out["samples"] == 11 and out["roots"] == [str(packs)]
@@ -179,6 +223,45 @@ def test_words_in_the_query_and_genre_lift_matching_files(packs):
     named = library.find(None, query="dark", limit=3)
     assert Path(named[0]["p"]).name == "Kick Dark 01.wav"
     assert all(g["r"] not in ("loop", "other") for g in library.find(None, limit=20))
+
+
+def test_a_query_finds_only_what_has_its_words(packs):
+    write(packs / "LoFi Keys" / "Rhodes C4.wav", tone(1.0))
+    write(packs / "LoFi Keys" / "Kick Soft.wav", kick())
+    library.scan()
+
+    def names(**kwargs):
+        return {Path(g["p"]).name for g in library.find(**kwargs)}
+
+    assert names(query="rhodes") == {"Rhodes C4.wav"}, "a file without a role was left out"
+    for spelling in ("lofi", "lo-fi", "LoFi"):
+        assert names(query=spelling) == {"Rhodes C4.wav", "Kick Soft.wav"}
+    assert names(query="open-hat") == names(query="openhat") == {"OpenHat 01.wav"}
+    assert names(query="drum loop") >= {"Drum Loop 120 bpm.wav"}
+    assert names(query="zildjian", role="hat") == names(query=packs.parent.name) == set()
+    both = library.find(query="kick house")
+    assert both[0]["named"] == max(g["named"] for g in both)
+
+
+def test_a_cache_that_cannot_be_written_does_not_stop_a_search(packs, monkeypatch):
+    library.scan()
+
+    def full(*_a, **_k):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(library.paths.os, "replace", full)
+    assert library.find("kick", limit=2)
+    assert not list(library.paths.data_dir().glob("*.part*"))
+
+
+def test_similar_says_how_many_it_did_not_get_to(packs):
+    library.scan()
+    seed = packs / "Drums" / "Kicks" / "Kick Dark 01.wav"
+    first = library.find_similar(seed, seconds=-1)
+    assert first["matches"] == [] and first["unmeasured"] == 2
+    library.find("kick")
+    again = library.find_similar(seed, seconds=-1)
+    assert again["unmeasured"] == 0 and len(again["matches"]) == 2
 
 
 def test_a_kit_comes_from_one_pack_so_it_sounds_like_it_belongs(packs):

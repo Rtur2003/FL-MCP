@@ -22,7 +22,7 @@ from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
-from fl_mcp import paths, wine
+from fl_mcp import paths, samplefile, wine
 from fl_mcp.music.plan import Plan
 
 PPQS = (24, 48, 72, 96, 120, 144, 168, 192, 384, 768, 960)
@@ -2143,11 +2143,10 @@ def _full_path(path: str) -> str:
 
 def _sample_seconds(path: str) -> float:
     try:
-        import soundfile
-
-        return float(soundfile.info(path).duration)
+        frames, rate = samplefile.length(path)
+        return frames / rate
     except Exception:
-        pass
+        pass  # no soundfile, or a format it does not know
     try:
         with contextlib.closing(wave.open(path, "rb")) as fh:
             return fh.getnframes() / fh.getframerate()

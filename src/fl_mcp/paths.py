@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import sys
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -93,7 +94,7 @@ def write_whole(target: Path, text: str) -> None:
     newline = None
     if real.exists():
         newline = "\r\n" if b"\r\n" in real.read_bytes() else "\n"
-    part = real.with_name(f"{real.name}.part-{os.getpid()}")
+    part = real.with_name(f"{real.name}.part-{os.getpid()}-{threading.get_ident()}")
     try:
         part.write_text(text, encoding="utf-8", newline=newline)
         if real.exists():

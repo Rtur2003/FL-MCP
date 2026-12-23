@@ -7,6 +7,8 @@ import math
 from pathlib import Path
 from typing import Any
 
+from fl_mcp import samplefile
+
 BANDS = (
     ("sub", 20, 60),
     ("bass", 60, 250),
@@ -77,12 +79,12 @@ def _resample_1d(np: Any, signal: Any, mono: Any, src_fs: int, dst_fs: int) -> A
 
 def load(path: str | Path) -> tuple[Any, int]:
     """Samples as float32 of shape (frames, channels) and the sample rate."""
-    np, _, sf = _libs()
+    np, _, _ = _libs()
     p = Path(path).expanduser()
     if not p.is_file():
         raise ValueError(f"audio file not found: {p}")
     try:
-        data, sr = sf.read(str(p), always_2d=True, dtype="float32")
+        data, sr = samplefile.load(p)
     except Exception as exc:
         raise ValueError(f"cannot read {p.name} as audio ({exc})") from None
     if data.shape[0] < sr // 10:

@@ -14,6 +14,9 @@ All notable changes to FL-MCP are documented here. The format follows
 - **A score names its limits**: sends above 1, a pan beyond -1 and 1, and a tempo beyond 10 to 522 BPM are refused instead of written as FL's nearest value. The mixer inserts of a score go up to 500, as in FL 25, and one that the project does not have is refused. A channel or an audio clip may go there as before, and `warning` names it.
 
 ### Fixed
+- **Most samples of FL Studio's own packs could not be read**: their `.wav` files hold Ogg Vorbis. `fl_audio` (`analyze`, `chop`, `compare` and the others) and `audio` in a score refused them, and `fl_library` ranked them by name alone and left them out of `similar`. They are read like any other file now.
+- **`fl_library(action="find", query="guitar")`** without a role left out every file whose name says no drum or synth role, and answered with other sounds. A query finds the files with its words in their name or folder, whatever they are, and says so when there are none. `lofi`, `lo-fi` and `LoFi` are the same word.
+- **`fl_library(action="similar")`** compared with the first 80 files of the role only. It goes through all of them, and the answer says when some are left for the next call.
 - **"No answer from FL Studio" named a window that is not FL's**: any window with FL Studio in its title counted, such as a chat or a browser tab. Only windows of FL's own program count now, so the message says when FL is not running.
 - **`chop` with a value such as `nan`, `inf` or `gain 500`** ended in a raw Python error or asked for all of the memory. The answer names the option and its range.
 - **A mistake in a score** gave a raw Python error such as `list index out of range`. It is named by its place now: `channels[2] (Lead).events[14] note must be 0 to 131, got 200`. Fields that nothing reads, such as `volume` or `bpm`, are listed under `ignored` in the answer of `score` and `inspect`, also those of an insert, an automation or the hall.

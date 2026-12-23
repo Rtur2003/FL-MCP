@@ -6,17 +6,17 @@ decay, brightness, low-end share) are measured on demand for the files that matt
 against what the role should sound like, so a file called "kick" that is a 20 second loop does
 not win. FL's plugin database folder tells which plugins are installed."""
 
+import contextlib
 import json
 import os
 import random
-import threading
 import time
 import wave
 from array import array
 from pathlib import Path
 from typing import Any
 
-from fl_mcp import paths
+from fl_mcp import paths, samplefile
 
 SAMPLE_EXT = {".wav", ".flac", ".ogg", ".mp3", ".aif", ".aiff"}
 MAX_FILES = 80_000
@@ -162,7 +162,7 @@ def classify_name(path: Path) -> str:
 
 
 def _pcm(path: Path, seconds: float = 2.0) -> tuple[list[float], int, float] | None:
-    """Mono samples (first `seconds`), the sample rate and the full length in seconds."""
+    """Mono samples of a WAV (first `seconds`), the sample rate and the full length in seconds."""
     if path.suffix.lower() != ".wav":
         return None
     try:
@@ -205,11 +205,57 @@ def _db(x: float) -> float:
 
 
 def analyze(path: str | Path) -> dict[str, Any] | None:
-    """Length, peak, decay time, brightness and low-end share of a WAV file, or None."""
-    got = _pcm(Path(path))
-    if got is None or not got[0]:
-        return None
-    x, sr, dur = got
+    """Length, peak, decay time, brightness and low-end share of a sample, or None. Without
+    soundfile only plain WAV files can be read."""
+    try:
+        data, sr = samplefile.load(path, 2.0)
+        frames, rate = samplefile.length(path)
+        dur, measured = frames / rate, _measure(data.mean(axis=1, dtype="float64"), sr)
+    except Exception:
+        got = _pcm(Path(path))
+        if got is None or not got[0]:
+            return None
+        dur, measured = got[2], _measure_slowly(got[0], got[1])
+    peak, rms, decay, crossings_hz, low = measured
+    return {
+        "dur": round(dur, 3),
+        "peak_db": _db(peak),
+        "rms_db": _db(rms),
+        "decay_ms": round(decay * 5.0),
+        "zcr_hz": round(crossings_hz),
+        "low": round(low, 2),
+    }
+
+
+def _measure(x: Any, sr: int) -> tuple[float, float, int, float, float]:
+    """What `_measure_slowly` does, with numpy."""
+    import numpy as np
+
+    energy = x * x
+    total = float(energy.sum())
+    starts = np.arange(0, len(x), win := max(1, sr // 200))
+    env = np.sqrt(np.add.reduceat(energy, starts) / np.diff(starts, append=len(x)))
+    top = int(env.argmax())
+    quiet = np.flatnonzero(env[top:] < env[top] * 0.01)
+    decay = int(quiet[0]) if len(quiet) else len(env) - top
+    below = x[top * win : top * win + sr // 5] < 0
+    crossings = np.count_nonzero(below[1:] != below[:-1])
+    size = 1 << (len(x) + 4096).bit_length()  # the filter rings for less than 4096 samples
+    keep = 1.0 - min(1.0, 6.2832 * 200 / sr)
+    turn = np.exp(-2j * np.pi * np.arange(size // 2 + 1) / size)
+    low = np.fft.irfft(np.fft.rfft(x, size) * (1 - keep) / (1 - keep * turn), size)[: len(x)]
+    return (
+        float(np.abs(x).max()),
+        (total / len(x)) ** 0.5,
+        decay,
+        float(crossings * sr / max(len(below), 1) / 2),
+        float((low * low).sum()) / total if total else 0.0,
+    )
+
+
+def _measure_slowly(x: list[float], sr: int) -> tuple[float, float, int, float, float]:
+    """Peak, level, 5 ms steps until 40 dB below the loudest one, crossings of zero as a
+    frequency, and the share of the energy below 200 Hz."""
     peak = max(abs(v) for v in x)
     rms = (sum(v * v for v in x) / len(x)) ** 0.5
     win = max(1, sr // 200)  # 5 ms envelope
@@ -220,24 +266,16 @@ def analyze(path: str | Path) -> dict[str, Any] | None:
     top = max(range(len(env)), key=env.__getitem__)
     floor = env[top] * 0.01  # 40 dB below the peak
     end = next((k for k in range(top, len(env)) if env[k] < floor), len(env))
-    decay_ms = round((end - top) * 5.0)
     seg = x[top * win : top * win + sr // 5] or x
     crossings = sum(1 for a, b in zip(seg, seg[1:], strict=False) if (a < 0) != (b < 0))
-    zcr_hz = round(crossings * sr / max(len(seg), 1) / 2)
     alpha = min(1.0, 6.2832 * 200 / sr)  # one-pole low-pass at 200 Hz
     y = low = total = 0.0
     for v in x:
         y += alpha * (v - y)
         low += y * y
         total += v * v
-    return {
-        "dur": round(dur, 3),
-        "peak_db": _db(peak),
-        "rms_db": _db(rms),
-        "decay_ms": decay_ms,
-        "zcr_hz": zcr_hz,
-        "low": round(low / total, 2) if total else 0.0,
-    }
+    zcr_hz = crossings * sr / max(len(seg), 1) / 2
+    return peak, rms, end - top, zcr_hz, low / total if total else 0.0
 
 
 def fit(role: str, f: dict[str, Any] | None) -> float:
@@ -420,9 +458,7 @@ def scan(budget: float = 60.0) -> dict[str, Any]:
     }
     path = index_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(index, separators=(",", ":")), encoding="utf-8")
-    os.replace(tmp, path)
+    paths.write_whole(path, json.dumps(index, separators=(",", ":")))
     return summary(index)
 
 
@@ -453,11 +489,14 @@ def summary(index: dict[str, Any]) -> dict[str, Any]:
 
 
 def _features_cache() -> dict[str, Any]:
+    """What was measured before. A file that could not be read is tried again."""
     try:
         raw = json.loads((paths.data_dir() / "library_features.json").read_text(encoding="utf-8"))
-        return raw if isinstance(raw, dict) else {}
     except (OSError, ValueError):
         return {}
+    if not isinstance(raw, dict):
+        return {}
+    return {p: hit for p, hit in raw.items() if isinstance(hit, dict) and hit.get("f")}
 
 
 def features(path: str, cache: dict[str, Any]) -> dict[str, Any] | None:
@@ -468,22 +507,36 @@ def features(path: str, cache: dict[str, Any]) -> dict[str, Any] | None:
         return None
     key = f"{st.st_size}:{int(st.st_mtime)}"
     hit = cache.get(path)
-    if isinstance(hit, dict) and hit.get("k") == key:
-        return hit.get("f")
+    if hit and hit["k"] == key:
+        return hit["f"]
     f = analyze(p)
     cache[path] = {"k": key, "f": f}
     return f
 
 
 def _save_cache(cache: dict[str, Any]) -> None:
-    target = paths.data_dir() / "library_features.json"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_name(f"{target.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    try:
-        tmp.write_text(json.dumps(cache, separators=(",", ":")), encoding="utf-8")
-        os.replace(tmp, target)
-    finally:
-        tmp.unlink(missing_ok=True)
+    """Without it the next search measures again; that is no reason to fail this one."""
+    with contextlib.suppress(OSError):
+        paths.write_whole(
+            paths.data_dir() / "library_features.json", json.dumps(cache, separators=(",", ":"))
+        )
+
+
+def _squeezed(words: list[str]) -> list[str]:
+    return [w for w in ("".join(tokens(word)) for word in words) if w]
+
+
+def _hits(words: list[str], names: list[str]) -> int:
+    """How many of the words are in the names. "lofi", "lo-fi" and "LoFi" are one word."""
+    whole = "".join(names)
+    return sum(
+        word in whole
+        and (
+            any(word in name for name in names)
+            or any("".join(names[k : k + 4]).startswith(word) for k in range(len(names)))
+        )
+        for word in words
+    )
 
 
 def find(
@@ -493,33 +546,37 @@ def find(
     limit: int = 10,
     measure: int = 40,
 ) -> list[dict[str, Any]]:
-    """Best-matching samples: name first, then measured features of the top candidates.
+    """Best-matching samples: name first, then measured features of the top candidates. With a
+    query only the files that have one of its words in their name or folder below the pack root;
+    `named` is how many they have.
 
     ``role`` may be a comma-separated list (e.g. ``'kick,snare,hat'``) for multi-role queries.
     """
     index = load()
     roles = {r.strip().lower() for r in (role or "").split(",") if r.strip()}
-    words = [w for q in (query or "").lower().split() for w in [q]] + GENRE_WORDS.get(
-        genre or "", []
-    )
+    asked = _squeezed((query or "").split())
+    theme = _squeezed(GENRE_WORDS.get(genre or "", []))
+    roots = sorted(index.get("roots") or [], key=len, reverse=True)
     scored = []
     for s in index["samples"]:
-        if roles:
-            if s["r"] not in roles:
-                continue
-        elif s["r"] in ("loop", "other"):
+        if roles and s["r"] not in roles:
             continue
-        hay = " ".join(tokens(s["p"]))
-        hits = sum(1 for w in words if w in hay)
-        scored.append((hits, s))
-    scored.sort(key=lambda t: -t[0])
+        root = next((r for r in roots if s["p"].startswith(r)), "")
+        names = tokens(s["k"]) + tokens(s["p"][len(root) :]) if asked or theme else []
+        named = _hits(asked, names)
+        if asked and not named or not asked and not roles and s["r"] in ("loop", "other"):
+            continue
+        scored.append((named, _hits(theme, names), s))
+    scored.sort(key=lambda t: (-t[0], -t[1]))
     cache = _features_cache()
     out = []
-    for hits, s in scored[: max(measure, limit)]:
-        f = features(s["p"], cache) if s["r"] in SHAPE or s["r"] == "hat" else None
-        out.append({**s, "score": round(0.4 * min(hits, 3) / 3 + 0.6 * fit(s["r"], f), 3), "f": f})
+    for named, themed, s in scored[: max(measure, limit)]:
+        f = features(s["p"], cache)
+        name = named / len(asked) if asked else min(themed, 3) / 3
+        score = round(0.4 * name + 0.6 * fit(s["r"], f), 3)
+        out.append({**s, "named": named, "score": score, "f": f})
     _save_cache(cache)
-    out.sort(key=lambda r: -r["score"])
+    out.sort(key=lambda r: (-r["named"], -r["score"]))
     return out[:limit]
 
 
@@ -527,15 +584,19 @@ def find_similar(
     path: str | Path,
     role: str | None = None,
     limit: int = 10,
-    measure: int = 80,
+    seconds: float = 20.0,
 ) -> dict[str, Any]:
-    """Rank indexed samples by weighted acoustic distance from a seed sample WAV."""
+    """Rank indexed samples by weighted acoustic distance from a seed sample. Files nobody has
+    measured yet are measured for up to `seconds`; `unmeasured` counts those that were not."""
     seed_path = Path(path).expanduser()
     if not seed_path.is_file():
         raise ValueError(f"seed sample not found: {path}")
     seed_feat = analyze(seed_path)
     if seed_feat is None:
-        raise ValueError(f"could not measure audio features from '{seed_path.name}' (needs .wav)")
+        raise ValueError(
+            f"cannot measure '{seed_path.name}': it is no audio, or its format needs the audio "
+            "extra of fl-mcp"
+        )
     index = load()
     roles = (
         {r.strip().lower() for r in role.split(",") if r.strip()}
@@ -543,17 +604,11 @@ def find_similar(
         else ({classify_name(seed_path)} - {"other"})
     )
     cache = _features_cache()
-    pool = [
-        s
-        for s in index["samples"]
-        if (not roles or s["r"] in roles) and Path(s["p"]).resolve() != seed_path.resolve()
-    ]
-    if not pool and roles:
-        pool = [
-            s
-            for s in index["samples"]
-            if s["r"] not in ("loop", "other") and Path(s["p"]).resolve() != seed_path.resolve()
-        ]
+    own = os.path.normcase(os.path.abspath(seed_path))  # resolving every file takes a minute
+    others = [s for s in index["samples"] if os.path.normcase(s["p"]) != own]
+    pool = [s for s in others if not roles or s["r"] in roles]
+    if not pool:
+        pool = [s for s in others if s["r"] not in ("loop", "other")]
     scales = (
         ("dur", max(0.08, seed_feat["dur"]), 1.2),
         ("decay_ms", max(25.0, float(seed_feat["decay_ms"])), 1.4),
@@ -562,7 +617,11 @@ def find_similar(
         ("rms_db", 10.0, 0.4),
     )
     ranked: list[dict[str, Any]] = []
-    for s in pool[: max(measure, limit * 4)]:
+    stop, unmeasured = time.monotonic() + seconds, 0
+    for s in pool:
+        if s["p"] not in cache and time.monotonic() > stop:
+            unmeasured += 1
+            continue
         f = features(s["p"], cache)
         if not f:
             continue
@@ -572,7 +631,12 @@ def find_similar(
         ranked.append({**s, "similarity": sim, "distance": round(dist, 3), "f": f})
     _save_cache(cache)
     ranked.sort(key=lambda r: (-r["similarity"], r["distance"]))
-    return {"seed": str(seed_path), "seed_features": seed_feat, "matches": ranked[:limit]}
+    return {
+        "seed": str(seed_path),
+        "seed_features": seed_feat,
+        "unmeasured": unmeasured,
+        "matches": ranked[:limit],
+    }
 
 
 def pick_kit(
