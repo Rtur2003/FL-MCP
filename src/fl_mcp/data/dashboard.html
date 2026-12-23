@@ -1694,9 +1694,27 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 12px;
       font-family: var(--mono);
       font-size: 0.66rem;
       color: var(--muted);
+    }
+
+    .status-bar span {
+      min-inline-size: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .status-bar a {
+      flex: none;
+      color: var(--muted);
+      text-underline-offset: 2px;
+    }
+
+    .status-bar a:hover {
+      color: var(--text);
     }
 
     @media (forced-colors: active) {
@@ -2149,6 +2167,7 @@
   <footer class="status-bar">
     <span id="subLine">FL-MCP Studio</span>
     <span>HTTP MCP: 127.0.0.1:8765/mcp · Alt+1..6 Switch Views</span>
+    <a href="https://github.com/sponsors/Rtur2003" target="_blank" rel="noopener noreferrer">FL-MCP is free. Support the work</a>
   </footer>
 
   <script>

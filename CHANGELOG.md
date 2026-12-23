@@ -5,6 +5,9 @@ All notable changes to FL-MCP are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- **The support link is where people meet the project**: the top of the README, `fl-mcp --help`, the end of `fl-mcp install` and of a `fl-mcp setup` that reaches FL Studio, the Studio's status bar and the release notes. FL-MCP stays free and MIT licensed.
+
 ### Fixed
 - **Listening on a computer with no sound server**: on Linux without a running PulseAudio or PipeWire (headless, WSL, over SSH), `fl_mix(action="listen")`, the Studio's live analyzer and `fl-mcp selftest` stopped on a bare `AssertionError` from inside the `soundcard` package, and `default_output` could raise one too. They now say that no sound server answered, and the self-test skips the check instead of failing it.
 
