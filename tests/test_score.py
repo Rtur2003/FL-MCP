@@ -138,8 +138,8 @@ def test_silence_and_empty_parts_of_a_score_are_read(tmp_path):
 
 @pytest.mark.parametrize("version", ["24.2.99.4720", "25.2.5.5319"])
 def test_the_mixer_grows_to_the_inserts_a_score_plays_into(tmp_path, version):
-    """FL 25 saves 16 inserts and its "Current" track, where a channel is heard only through its
-    sends. Channel 17 of a score went there, and the ones after it to inserts the file had not."""
+    """FL 25 saves 16 inserts and its "Current" track. Channel 17 of a score went there, and the
+    ones after it to inserts the file had not."""
     wav = tmp_path / "a.wav"
     with wave.open(str(wav), "wb") as w:
         w.setparams((1, 2, 8000, 0, "NONE", ""))

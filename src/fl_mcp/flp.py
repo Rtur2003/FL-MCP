@@ -1281,7 +1281,7 @@ class Flp:
 
     def _insert_blocks(self) -> list[int]:
         """Where the block of each mixer insert starts, the master first. The last block of a
-        mixer is no insert: it holds FL's "Current" track, which does not play into the master."""
+        mixer is no insert: it holds FL's "Current" track."""
         blocks = [i for i, e in enumerate(self.events) if e.id == INSERT_FLAGS]
         return blocks[:-1] or blocks
 
