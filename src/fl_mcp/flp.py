@@ -1282,7 +1282,8 @@ class Flp:
     def _insert_blocks(self) -> list[int]:
         """Where the block of each mixer insert starts, the master first. The last block of a
         mixer is no insert: it holds FL's "Current" track, which does not play into the master."""
-        return [i for i, e in enumerate(self.events) if e.id == INSERT_FLAGS][:-1]
+        blocks = [i for i, e in enumerate(self.events) if e.id == INSERT_FLAGS]
+        return blocks[:-1] or blocks
 
     def last_insert(self) -> int:
         return len(self._insert_blocks()) - 1 if self._has_mixer() else self._max_insert()
@@ -1298,22 +1299,31 @@ class Flp:
         if more <= 0:
             return False
         ends = [i for i, e in enumerate(self.events) if e.id == INSERT_OUTPUT]
+        if len(ends) < 2:
+            return False  # a mixer cut down to its master: nothing to copy an insert from
         plain = (42, INSERT_FLAGS, SLOT_END, INSERT_ROUTES, 165, 166, 49, 154, INSERT_OUTPUT)
         current = self.events[ends[-2] + 1 : ends[-1] + 1]
 
+        shape = list(current)
+        bare = not any(e.id == INSERT_ROUTES for e in current)
+        if bare:  # FL 24.2 writes no routes for a track that plays nowhere
+            slots = [i for i, e in enumerate(current) if e.id == SLOT_END]
+            shape.insert(slots[-1] + 1 if slots else -1, Event(INSERT_ROUTES, b"\x00"))
+
         def empty(flags: int, plays: bool) -> list[Event]:
             own = {INSERT_FLAGS: struct.pack("<III", 0, flags, 0), INSERT_ROUTES: bytes([plays])}
-            return [Event(e.id, own.get(e.id, e.data)) for e in current if e.id in plain]
+            ids = [i for i in plain if plays or not bare or i != INSERT_ROUTES]
+            return [Event(e.id, own.get(e.id, e.data)) for e in shape if e.id in ids]
 
         blocks = [e for _ in range(more) for e in empty(0x4C, True)]
         if have + 1 in self.inserts_in_use():
             # A file written for more inserts than it has: this block was meant for a channel.
-            for e in current:
+            for e in shape:
                 if e.id == INSERT_FLAGS:
                     e.data, e.raw = struct.pack("<III", 0, 0x4C, 0), None
                 elif e.id == INSERT_ROUTES:
                     e.data, e.raw = b"\x01" + e.data[1:], None
-            current = [*current, *blocks[: -len(blocks) // more], *empty(0x0C, False)]
+            current = [*shape, *blocks[: -len(blocks) // more], *empty(0x0C, False)]
         else:
             current = [*blocks, *current]
         self.events[ends[-2] + 1 : ends[-1] + 1] = current
@@ -1873,6 +1883,7 @@ class Flp:
             ]
             for iid, b in self._pattern_blocks().items()
         }
+        ends = {iid: max((n[0] + n[3] for n in all_), default=0) for iid, all_ in notes.items()}
         audio = {c.iid for c in self.channels() if c.kind == "audio"}
         data = self._playlist_event(0).data
         size, last = self._record_size(data), 0
@@ -1882,7 +1893,11 @@ class Flp:
                 last = max(last, begin + length)
             # where a cut clip starts in its pattern; -1 is a clip that is not cut
             skip = max(0, struct.unpack_from("<i", data, n * size + 24)[0])
-            for at, _, _, held in notes.get(it.get("pattern", -1), ()):
+            pattern = it.get("pattern", -1)
+            if not skip and 0 < ends.get(pattern, 0) <= length:  # the whole of it plays
+                last = max(last, begin + ends[pattern])
+                continue
+            for at, _, _, held in notes.get(pattern, ()):
                 if skip <= at < skip + length:
                     last = max(last, begin + at - skip + min(held, skip + length - at))
         return last
@@ -1933,7 +1948,7 @@ class Flp:
             warnings.append("playlist has no arrangement clips")
         if end_m is not None and end_m["position"] < max_tick:
             last = self._last_sound()
-            if end_m["position"] < last:
+            if end_m["position"] < last - self.ppq // 8:  # less of a held note is no loss
                 warnings.append(
                     f"'end' marker at tick {end_m['position']} cuts off arrangement ending at "
                     f"{last}"
@@ -2746,7 +2761,12 @@ def build_from_score(
 
     # Apply offline mixer inserts & optional send-bus Reeverb 2
     hall = score["hall"].get("insert") if isinstance(score.get("hall"), dict) else None
-    flp.add_inserts(max(map(int, [*(score.get("inserts") or {}), hall or 0])))
+    wanted = [
+        *(score.get("inserts") or {}),
+        hall or 0,
+        *(a.get("insert") or 0 for a in audio_specs),
+    ]
+    flp.add_inserts(max(map(int, wanted)))
     for ins_k, ins_cfg in (score.get("inserts") or {}).items():
         if isinstance(ins_cfg, dict):
             flp.set_insert(

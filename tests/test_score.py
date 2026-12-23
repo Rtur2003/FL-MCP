@@ -136,7 +136,8 @@ def test_silence_and_empty_parts_of_a_score_are_read(tmp_path):
             scores.check(changed(bad, "channels", 0, "level_db"))
 
 
-def test_the_mixer_grows_to_the_inserts_a_score_plays_into(tmp_path):
+@pytest.mark.parametrize("version", ["24.2.99.4720", "25.2.5.5319"])
+def test_the_mixer_grows_to_the_inserts_a_score_plays_into(tmp_path, version):
     """FL 25 saves 16 inserts and its "Current" track, where a channel is heard only through its
     sends. Channel 17 of a score went there, and the ones after it to inserts the file had not."""
     wav = tmp_path / "a.wav"
@@ -144,22 +145,22 @@ def test_the_mixer_grows_to_the_inserts_a_score_plays_into(tmp_path):
         w.setparams((1, 2, 8000, 0, "NONE", ""))
         w.writeframes(bytes(16000))
     tpl = tmp_path / "t.flp"
-    tpl.write_bytes(template(sampler=True, version="25.2.5.5319", inserts=17))
+    tpl.write_bytes(template(sampler=True, version=version, inserts=17))
     before = flp.Flp.open(tpl)
     assert before.last_insert() == 16
     part = {"kind": "wav", "wav": str(wav), "events": [[0, 1, 60, 90]]}
     score = {
         "time_unit": "beats",
         "channels": [{**part, "name": f"P{n + 1}"} for n in range(19)],
-        "audio": [{"wav": str(wav), "insert": 21}],
-        "inserts": {"17": {"eq": [{"hz": 80, "db": -3}], "sends": {"23": 0.5}}, "22": {"pan": 0}},
+        "audio": [{"wav": str(wav), "insert": 24}],
+        "inserts": {"17": {"eq": [{"hz": 80, "db": -3}], "sends": {"24": 0.5}}, "22": {"pan": 0}},
         "hall": {"insert": 23, "decay_s": 2},
         "automation": [{"target": "insert:19:vol", "points": [[0, -6], [1, 0]]}],
     }
     flp.build_from_score(tpl, score, tmp_path / "o.flp")
     made = flp.Flp.open(tmp_path / "o.flp")
-    assert made.last_insert() == 23 and max(made.inserts_in_use()) == 21
-    assert made.first(flp.MIXER_BLOCKS).data == b"\x19\0", "23, the master and the current track"
+    assert made.last_insert() == max(made.inserts_in_use()) == 24
+    assert made.first(flp.MIXER_BLOCKS).data == b"\x1a\0", "24, the master and the current track"
     names = {n: flp._text(e.data) for n, e in made.insert_names().items()}
     assert names == {n: f"P{n}" for n in range(1, 20)}
 
@@ -175,11 +176,12 @@ def test_the_mixer_grows_to_the_inserts_a_score_plays_into(tmp_path):
     was, now = blocks(before), blocks(made)
     assert now[-1] == was[-1], "the current track stays the last one"
     assert now[20] == was[5], "a new insert looks like the empty ones FL saved"
-    routes = [next(data for eid, data in now[n] if eid == flp.INSERT_ROUTES) for n in (17, 18, 24)]
-    assert routes == [b"\x01" + bytes(22) + b"\x01", b"\x01", b"\0"]
+    routes = [dict(now[n]).get(flp.INSERT_ROUTES) for n in (17, 18, 25)]
+    none = b"\0" if version.startswith("25") else None
+    assert routes == [b"\x01" + bytes(23) + b"\x01", b"\x01", none]
 
-    score["automation"][0]["target"] = "insert:24:vol"
-    with pytest.raises(flp.FlpError, match=r"insert 24 is not in the project \(0\.\.23\)"):
+    score["automation"][0]["target"] = "insert:25:vol"
+    with pytest.raises(flp.FlpError, match=r"insert 25 is not in the project \(0\.\.24\)"):
         flp.build_from_score(tpl, score, tmp_path / "o.flp")
 
 

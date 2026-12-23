@@ -109,13 +109,14 @@ def template(
     ev += [E(99, struct.pack("<H", 1)), E(233, b""), E(11, b"\x01")]
     if not inserts:  # the starter templates of earlier versions end like this
         ev += [E(203, txt("mixer slot name"))]
-    # as FL 24.2 saves an empty mixer: the master has no routes, and the "Current" track is last
+    # as FL saves an empty mixer: the "Current" track is last; it and the master play nowhere,
+    # which FL 25 writes and FL 24.2 leaves out
     ev += [E(103, struct.pack("<H", inserts + 1))] if inserts else []
     for n in range(inserts + 1 if inserts else 0):
         plays = 0 < n < inserts
         ev += [E(42, b"\0"), E(236, struct.pack("<III", 0, 0x4C if plays else 0x0C, 0))]
         ev += [E(98, struct.pack("<H", k)) for k in range(10)]
-        ev += [E(235, bytes([plays]))] if n else []
+        ev += [E(235, bytes([plays]))] if plays or version.startswith("25") else []
         ev += [E(165, b"\x03\0\0\0"), E(154, b"\xff" * 4), E(147, b"\xff" * 4)]
     body = b"".join(e.encode() for e in ev)
     header = b"FLhd" + struct.pack("<IHHH", 6, 0, len(channels) + int(sampler), ppq)

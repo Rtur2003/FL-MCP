@@ -505,7 +505,7 @@ def test_an_end_marker_is_reported_when_it_cuts_music_or_stands_far_behind():
     p = Flp.parse(template(version="25.2.5.5319", clips=0))
     p.put_pattern(2, [flp.note_record(at, 96, 60, 0, 100) for at in (0, 192)], "A")
     p.set_playlist([(384, 2, 384, 1)], mode="replace", synthesize=True)
-    for tick, fault in ((384 + 288, False), (384 + 287, True), (768 + 30 * 192, False)):
+    for tick, fault in ((384 + 276, False), (384 + 275, True), (768 + 30 * 192, False)):
         p.set_end_marker(tick)
         assert bool(said(p)) is fault, tick
     p.set_end_marker(768 + 30 * 192 + 1)
@@ -636,11 +636,11 @@ def test_markers_verify_and_build_with_fst_and_sf2(tmp_path, monkeypatch):
     monkeypatch.setattr(flp, "_find_soundfont_fst", lambda: fst_sf2)
 
     proj = Flp.parse(template(clips=1, sampler=True))
-    proj.set_end_marker(12, create=True)
+    proj.set_end_marker(11, create=True)
     # Truncated 'end' marker + unrouted channel triggers verify warnings
     bad_ver = proj.verify()
     assert bad_ver["ok"] is False
-    assert any("'end' marker at tick 12 cuts off" in w for w in bad_ver["warnings"])
+    assert any("'end' marker at tick 11 cuts off" in w for w in bad_ver["warnings"])
     assert any("route to Master" in w for w in bad_ver["warnings"])
 
     src = tmp_path / "template.flp"
@@ -749,14 +749,15 @@ def test_a_project_without_those_faults_is_not_touched():
     assert not any("arrangement" in line for line in named.mend())
 
 
-def test_a_channel_on_an_insert_the_mixer_lacks_is_named_and_mended():
-    p = Flp.parse(template(version="25.2.5.5319", sampler=True, inserts=17))
+@pytest.mark.parametrize("version", ["24.2.99.4720", "25.2.5.5319"])
+def test_a_channel_on_an_insert_the_mixer_lacks_is_named_and_mended(version):
+    p = Flp.parse(template(version=version, sampler=True, inserts=17))
     p.add_sampler("Cymbals", "C:/c.wav", 16)
     route = next(e for e in reversed(p.events) if e.id in (flp.CHAN_ROUTE, flp.CHAN_ROUTE_16))
     route.data, route.raw = (b"\x11" if route.id == flp.CHAN_ROUTE else b"\x11\0"), None
     at = [k for k, e in enumerate(p.events) if e.id == flp.INSERT_FLAGS][17]
     p.events.insert(at, Event(flp.INSERT_NAME, flp._utf16("Cymbals")))
-    current = [e.id for e in _insert_events(p, 17)]
+    shape = {n: [e.id for e in _insert_events(p, n)] for n in (16, 17)}
     said = "channels play into mixer inserts the project does not have (0..16): 17"
     assert said in p.verify()["warnings"]
     assert p.mend() == ["the mixer got its inserts after 16, which channels play into"]
@@ -766,10 +767,14 @@ def test_a_channel_on_an_insert_the_mixer_lacks_is_named_and_mended():
     assert names == {17: "Cymbals"}, "what the file says of the insert stays with it"
     for n, flags, plays in ((17, 0x4C, 1), (18, 0x0C, 0)):
         own = {e.id: e.data for e in _insert_events(p, n)}
-        assert [e.id for e in _insert_events(p, n)] == current
-        assert own[flp.INSERT_FLAGS][4] == flags and own[flp.INSERT_ROUTES][0] == plays
+        assert [e.id for e in _insert_events(p, n)] == shape[n - 1], "as FL writes these two"
+        assert own[flp.INSERT_FLAGS][4] == flags and own.get(flp.INSERT_ROUTES, b"\0")[0] == plays
     old = Flp.parse(template(inserts=126))
     assert old.last_insert() == 125 and old.add_inserts(200) is False
+    only = Flp.parse(template(version=version, inserts=1))
+    first, *_, end = [k for k, e in enumerate(only.events) if e.id == flp.INSERT_OUTPUT]
+    del only.events[first + 1 : end + 1]
+    assert only.last_insert() == 0 and only.add_inserts(5) is False, "nothing but the master"
 
 
 def test_names_and_colours_of_a_hand_written_project_reach_fl():
