@@ -1,4 +1,4 @@
-"""Tests for v2 high-leverage workflows: SF2 patcher, registry split-mixer, calibrator,
+"""Tests for v2 high-leverage workflows: SF2 patcher, calibrator,
 one-call score->FLP, 10-pass harmony audit, section arc/stem balance, plugin enums, dismiss & CLI.
 """
 
@@ -7,8 +7,6 @@ from __future__ import annotations
 import json
 import math
 import struct
-import sys
-import types
 import wave
 from pathlib import Path
 from typing import Any
@@ -207,126 +205,6 @@ def test_sf2_inspect_and_patch_release(tmp_path: Path, monkeypatch):
         sf2.patch_sf2_release(src, "nonexistent_preset")
     with pytest.raises(sf2.Sf2Error):
         sf2.patch_sf2_release(src, 0.001)
-
-
-# ---- 2. Windows Registry Headless Render Prefs (render._fl_render_prefs)
-
-
-@pytest.fixture
-def export_settings(monkeypatch):
-    """FL's export settings in a registry of the test."""
-    store: dict[str, tuple[Any, int]] = {
-        "Split mixer tracks": ("0", 1),  # REG_SZ
-        "Tail": (0, 4),  # REG_DWORD
-    }
-
-    class FakeKey:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_a):
-            return False
-
-    def opened(path):
-        assert path == r"Software\Image-Line\FL Studio 25\General\Render (master)", "FL reads it"
-        return FakeKey()
-
-    fake_winreg = types.SimpleNamespace(
-        HKEY_CURRENT_USER=0x80000001,
-        KEY_READ=0x20019,
-        KEY_WRITE=0x20006,
-        REG_SZ=1,
-        REG_DWORD=4,
-        CreateKeyEx=lambda _root, path, *_a: opened(path),
-        OpenKey=lambda _root, path, *_a: opened(path),
-        QueryValueEx=lambda _k, name: (
-            store[name] if name in store else (_ for _ in ()).throw(FileNotFoundError(name))
-        ),
-        SetValueEx=lambda _k, name, _res, typ, val: store.__setitem__(name, (val, typ)),
-        DeleteValue=lambda _k, name: store.pop(name, None),
-    )
-    monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.setitem(sys.modules, "winreg", fake_winreg)
-    monkeypatch.setattr(render.paths, "fl_registry_version_keys", lambda: ["FL Studio 25"])
-    return store
-
-
-def test_render_fl_prefs_saves_and_restores_registry(export_settings):
-    store = export_settings
-    with render._fl_render_prefs(split_mixer=True, tail="cut", trim_pdc=True) as applied:
-        assert applied is True
-        assert store["Split mixer tracks"] == ("1", 1)  # preserved REG_SZ
-        assert store["Tail"] == (2, 4)  # preserved REG_DWORD
-        assert store["Trim PDC silence"] == ("1", 1)  # inserted missing key
-
-    # Exact prior state restored, newly inserted key deleted
-    assert store == {"Split mixer tracks": ("0", 1), "Tail": (0, 4)}
-
-    # Also restores on exception
-    with pytest.raises(RuntimeError, match="boom"):
-        with render._fl_render_prefs(split_mixer=True):
-            assert store["Split mixer tracks"] == ("1", 1)
-            raise RuntimeError("boom")
-    assert store["Split mixer tracks"] == ("0", 1)
-
-    with pytest.raises(ValueError, match="tail must be"):
-        with render._fl_render_prefs(tail="invalid"):
-            pass
-
-
-def test_export_settings_come_back_after_a_render_that_was_ended(export_settings, monkeypatch):
-    """Ended half-way, a render with stems left "Split mixer tracks" on for every later export."""
-    before = dict(export_settings)
-    half_way = render._fl_render_prefs(split_mixer=True, trim_pdc=True)
-    half_way.__enter__()
-    assert export_settings["Split mixer tracks"] == ("1", 1)
-    render.restore_prefs()
-    assert export_settings["Split mixer tracks"] == ("1", 1), "that render still runs"
-
-    # its process is gone: the system has let the lock go, nobody has run its `finally`
-    monkeypatch.setattr(render.locks, "take", lambda *_a: True)
-    render.restore_prefs()
-    assert export_settings == before and not render._prefs_note().exists()
-    render.restore_prefs()
-    half_way.__exit__(None, None, None)
-    assert export_settings == before
-
-
-def test_export_settings_need_the_note_only_after_a_crash(export_settings, monkeypatch):
-    before = dict(export_settings)
-    with render._fl_render_prefs(split_mixer=True) as applied:
-        assert applied and export_settings["Split mixer tracks"] == ("1", 1)
-        render._prefs_note().unlink()  # as when somebody clears the folder
-    assert export_settings == before
-
-    def full(*_a):
-        raise OSError("disk full")
-
-    monkeypatch.setattr(render.paths, "write_whole", full)
-    with render._fl_render_prefs(split_mixer=True) as applied:
-        assert applied and export_settings["Split mixer tracks"] == ("1", 1)
-    assert export_settings == before
-
-
-def test_no_home_folder_does_not_stop_the_server(export_settings, monkeypatch, tmp_path):
-    def none():
-        raise RuntimeError("Could not determine home directory.")
-
-    monkeypatch.setenv("FL_MCP_DIR", str(tmp_path / "data"))
-    monkeypatch.setattr(render.Path, "home", none)
-    render.restore_prefs()
-    with render._fl_render_prefs(split_mixer=True) as applied:
-        assert applied and render._prefs_note() == tmp_path / "data" / "render_prefs.json"
-    assert export_settings["Split mixer tracks"] == ("0", 1)
-
-
-def test_a_second_process_waits_with_its_export_settings(export_settings, monkeypatch):
-    monkeypatch.setattr(render.locks, "take", lambda *_a: False)
-    before = dict(export_settings)
-    with pytest.raises(ValueError, match="another FL-MCP process is rendering"):
-        with render._fl_render_prefs(split_mixer=True):
-            pass
-    assert export_settings == before
 
 
 # ---- 3. Single-Channel FL Calibrator (calibrate.py)

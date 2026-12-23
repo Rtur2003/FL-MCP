@@ -481,8 +481,6 @@ def test_a_render_that_hangs_is_ended_with_everything_it_started(started):
 
 
 def test_what_wine_cannot_do_is_refused_before_anything_starts(linux, pfx, started, monkeypatch):
-    with pytest.raises(ValueError, match="not set through Wine"):
-        run_render(started, split_mixer=True)
     monkeypatch.setattr(wine, "running", lambda: [{"pid": 1, "name": "FL64.exe", "prefix": pfx}])
     with pytest.raises(ValueError, match="FL Studio is open"):
         run_render(started)

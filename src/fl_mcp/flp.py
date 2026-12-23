@@ -30,6 +30,7 @@ TEMPO, VERSION = 156, 199
 NEW_CHAN, CHAN_TYPE, CHAN_NAME, PLUGIN_NAME, SAMPLE_PATH = 64, 21, 203, 201, 196
 INSERT_NAME = 204
 INSERT_OUTPUT, INSERT_FLAGS = 147, 236  # last and first event of a mixer insert's block
+INSERT_EFFECTS_ON = 4  # in the second number of 236
 INSERT_ROUTES = 235  # one byte per target insert: 1 = this insert plays into it
 MIXER_BLOCKS = 103  # how many insert blocks follow, with the master and the current track
 SLOT_END = 98  # closes one of the ten effect slots of an insert; the effect's events precede it
@@ -1736,6 +1737,54 @@ class Flp:
         if ev is None:
             raise FlpError(f"channel {iid} has no on/off event to change")
         ev.data, ev.raw = bytes([1 if on else 0]), None
+
+    def _channel_insert(self, start: int, stop: int) -> int:
+        insert = 0
+        for ev in self.events[start:stop]:
+            if ev.id == CHAN_ROUTE:
+                insert = ev.data[0]
+            elif ev.id == CHAN_ROUTE_16:
+                insert = struct.unpack("<H", ev.data)[0]
+        return insert
+
+    def sounding_inserts(self) -> list[int]:
+        """The mixer inserts that channels with notes or clips in the playlist play into.
+
+        The notes of a Layer play other channels, so with one of those every channel counts."""
+        kinds = {c.iid: c.kind for c in self.channels()}
+        placed = set()
+        for e in self.events:
+            if e.id == PLAYLIST:
+                size = self._record_size(e.data)
+                placed |= {
+                    struct.unpack_from("<H", e.data, k + 6)[0] for k in range(0, len(e.data), size)
+                }
+        played = {n for n in placed if n < PL_BASE}
+        for pattern, block in self._pattern_blocks().items():
+            if PL_BASE + pattern in placed or not self.song_mode:
+                for s, e in block["notes"]:
+                    for x in self.events[s:e]:
+                        if x.id == NOTES:
+                            played |= {n[2] for n in NOTE.iter_unpack(x.data)}
+        layered = any(kinds.get(iid) == "layer" for iid in played)
+        found = set()
+        for iid, (s, e) in self._channel_spans().items():
+            on = next((x.data[0] for x in self.events[s:e] if x.id == CHAN_ENABLED), 1)
+            if on and kinds[iid] not in ("layer", "automation") and (layered or iid in played):
+                found.add(self._channel_insert(s, e))
+        return sorted(n for n in found if n <= self.last_insert())
+
+    def solo_insert(self, insert: int) -> None:
+        """Only the channels of one mixer insert play, and the effects on the master are off."""
+        kinds = {c.iid: c.kind for c in self.channels()}
+        for iid, (s, e) in self._channel_spans().items():
+            if kinds[iid] not in ("layer", "automation") and self._channel_insert(s, e) != insert:
+                self.set_channel_enabled(iid, False)
+        if self._has_mixer():
+            master = self.events[self._insert_blocks()[0]]
+            flags = struct.unpack_from("<I", master.data, 4)[0] & ~INSERT_EFFECTS_ON
+            master.data = master.data[:4] + struct.pack("<I", flags) + master.data[8:]
+            master.raw = None
 
     def set_song_mode(self, song: bool = True) -> None:
         """Song mode plays the playlist; in pattern mode FL plays and renders one pattern only."""

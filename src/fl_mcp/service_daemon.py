@@ -16,7 +16,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from fl_mcp import localonly, paths, render
+from fl_mcp import localonly, paths
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
@@ -627,7 +627,6 @@ def run_foreground(
     url = f"http://{host}:{actual_port}/"
     mcp_url = f"http://{host}:{actual_port}/mcp"
     sse_url = f"http://{host}:{actual_port}/sse"
-    render.restore_prefs()
     pid = os.getpid()
     pid_path().parent.mkdir(parents=True, exist_ok=True)
     _clear_runtime_files()

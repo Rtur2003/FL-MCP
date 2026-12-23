@@ -83,6 +83,7 @@ def template(
         ev += [
             E(64, struct.pack("<H", iid)),
             E(21, bytes([2])),
+            E(0, b"\x01"),
             E(201, txt(name)),
             E(203, txt(name)),
         ]
