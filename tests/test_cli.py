@@ -67,6 +67,7 @@ def test_cli_install(fl_home, tmp_path, capsys):
     cli.main(["install", "--fl-dir", str(fl_home), "--notes-dir", str(tmp_path / "n")])
     out = capsys.readouterr().out
     assert out.count("installed") == 2 and "Restart FL Studio" in out
+    assert out.rstrip().endswith(cli.SUPPORT)
 
 
 def test_cli_help_lists_commands(capsys):
@@ -75,6 +76,7 @@ def test_cli_help_lists_commands(capsys):
     assert info.value.code == 0
     out = capsys.readouterr().out
     assert all(word in out for word in ("serve", "install", "doctor"))
+    assert "https://github.com/sponsors/Rtur2003" in " ".join(out.split())
 
 
 def test_cli_says_its_version(capsys):

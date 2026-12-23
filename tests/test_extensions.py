@@ -307,8 +307,9 @@ def test_cli_desktop_status_and_setup_mode(tmp_path, monkeypatch, capsys):
     )
     with pytest.raises(SystemExit) as e2:
         cli.main(["setup", "--fl-dir", str(fl_home), "--desktop", "stealth"])
-    assert e2.value.code == 0
-    assert "stealth:" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert e2.value.code == 0 and out.rstrip().endswith(cli.SUPPORT)
+    assert "stealth:" in out
     assert desk.mode() == "stealth"
 
 

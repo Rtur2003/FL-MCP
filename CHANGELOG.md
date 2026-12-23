@@ -11,6 +11,7 @@ All notable changes to FL-MCP are documented here. The format follows
 ### Changed
 - **A score's notes stay as written**: the harmony solver ran on every score in seconds, moved and lengthened notes, and said nothing about it. It runs only with `"resolve_harmony": true` in the score, and the answer lists its changes under `harmony_audit.changed`. `fl-mcp score --no-harmony` keeps it off in any case.
 - **A score names its limits**: sends above 1, a pan beyond -1 and 1, and a tempo beyond 10 to 522 BPM are refused instead of written as FL's nearest value. The mixer inserts of a score go up to 500, as in FL 25; an automation or a send to one that nothing sets up is refused.
+- **The support link is where people meet the project**: the top of the README, `fl-mcp --help`, the end of `fl-mcp install` and of a `fl-mcp setup` that reaches FL Studio, the Studio's status bar and the release notes. FL-MCP stays free and MIT licensed.
 
 ### Fixed
 - **Most samples of FL Studio's own packs could not be read**: their `.wav` files hold Ogg Vorbis. `fl_audio` (`analyze`, `chop`, `compare` and the others) and `audio` in a score refused them, and `fl_library` ranked them by name alone and left them out of `similar`. They are read like any other file now.
@@ -100,6 +101,7 @@ All notable changes to FL-MCP are documented here. The format follows
 - **`fl-mcp service run` beside a running service** took over its files, so `service stop` could not find the first one. It says where the service runs instead.
 - **Edits made by hand in FL** were never reported when FL did not answer at that moment. The next `fl_status` asks again.
 - A clip shorter than 0.4 s is called too short for a loudness instead of silent. Long files need less memory, and their tempo is found faster.
+- **Listening on a computer with no sound server**: on Linux without a running PulseAudio or PipeWire (headless, WSL, over SSH), `fl_mix(action="listen")`, the Studio's live analyzer and `fl-mcp selftest` stopped on a bare `AssertionError` from inside the `soundcard` package, and `default_output` could raise one too. They now say that no sound server answered, and the self-test skips the check instead of failing it.
 
 ## [0.7.0] - 2026-12-22
 

@@ -20,6 +20,12 @@ def _disk_script_version(path: Path) -> int | None:
         return None
 
 
+SUPPORT = (
+    "FL-MCP is free and MIT licensed. If it saves you time, support the work: "
+    "https://github.com/sponsors/Rtur2003"
+)
+
+
 def _doctor() -> int:
     from fl_mcp import wine
     from fl_mcp.bridge import SCRIPT_VERSION, Bridge, FLError, find_port
@@ -476,6 +482,7 @@ def _setup(args: argparse.Namespace) -> int:
             print(f"FL Studio answers, but this step failed: {', '.join(failed)}. See [!!] above.")
             return 1
         print("FL Studio answers. Run `fl-mcp selftest` to check every feature.")
+        print(SUPPORT)
         return 0
     except FLError as exc:
         print(
@@ -608,7 +615,9 @@ def clients_sources() -> list[str]:
 def main(argv: list[str] | None = None) -> None:
     from fl_mcp.commerce.gate import service_url
 
-    parser = argparse.ArgumentParser(prog="fl-mcp", description="MCP server for FL Studio.")
+    parser = argparse.ArgumentParser(
+        prog="fl-mcp", description="MCP server for FL Studio.", epilog=SUPPORT
+    )
     parser.add_argument("--version", action="version", version=f"fl-mcp {__version__}")
     sub = parser.add_subparsers(dest="cmd", metavar="command")
     serve_p = sub.add_parser("serve", help="run the MCP server (stdio default, or http/sse)")
@@ -904,6 +913,7 @@ def main(argv: list[str] | None = None) -> None:
         for path in install(args.fl_dir, args.notes_dir):
             print(f"installed {path}")
         print("Restart FL Studio (or reload the script), then see README step 3.")
+        print(SUPPORT)
     elif args.cmd == "doctor":
         raise SystemExit(_doctor())
     elif args.cmd == "selftest":

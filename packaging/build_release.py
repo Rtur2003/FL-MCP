@@ -373,6 +373,10 @@ def extract_release_notes(version: str = __version__) -> str:
         "\nEvery file is signed by the workflow that built it: "
         "`gh attestation verify <file> --repo Rtur2003/FL-MCP`. How to check a download: "
         f"https://github.com/Rtur2003/FL-MCP/blob/v{version}/docs/VERIFY.md\n"
+        "\n## Support\n\n"
+        "FL-MCP is free and MIT licensed, and every release is checked against a running "
+        "FL Studio. If it saves you time, [sponsor the work]"
+        "(https://github.com/sponsors/Rtur2003), one time or monthly.\n"
     )
     return header
 
