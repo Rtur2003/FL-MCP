@@ -327,6 +327,8 @@ def test_only_fls_own_window_counts_as_its_window(monkeypatch):
     states[3] = "blocked"
     windows[2] = ("Missing sample", "fl64.exe")
     assert "The dialog 'Missing sample' is open" in b._fl_window_hint()
+    windows[2] = ("FL Studio", "fl64.exe")
+    assert "The dialog 'FL Studio' is open" in b._fl_window_hint()
     windows[4] = ("Welcome to FL Studio", "fl64.exe")
     assert "blocking dialog 'Welcome to FL Studio'" in b._fl_window_hint()
 

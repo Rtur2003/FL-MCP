@@ -254,23 +254,25 @@ def _fl_window_hint() -> str:
         # a chat, a browser tab or a folder can have FL Studio in its title as well
         own = [(hwnd, title) for hwnd, title in _titled_windows() if _program_of(hwnd) in wine.EXES]
         main = [(h, t) for h, t in own if re.search("fl studio|welcome to fl", t, re.IGNORECASE)]
-        states = {h: _window_state(h) for h, _ in own}
+        # a dialog can be called "FL Studio" too; it is the one window that is not disabled then
+        states = [(_window_state(hwnd), title) for hwnd, title in main]
+        state, title = next((s for s in states if s[0]), states[0] if states else ("", ""))
+        asking = [t for h, t in own if not _window_state(h)] if state == "blocked" else []
     except Exception:
         return ""
     if not main:
         return " (No visible FL Studio window found — launch FL Studio first.)"
-    for _, title in main:
-        if "welcome" in title.lower():
-            return f" (Detected blocking dialog '{title}' — dismiss it to enter the project.)"
-    hwnd, title = main[0]
-    if states[hwnd] == "busy":
+    for _, name in main:
+        if "welcome" in name.lower():
+            return f" (Detected blocking dialog '{name}' — dismiss it to enter the project.)"
+    if state == "busy":
         return (
             f" ('{title}' does not react: FL Studio is busy, as while it loads a project or a "
             "large SoundFont. Wait and ask again; do not end it.)"
         )
-    if states[hwnd] == "blocked":
-        asking = next((f" '{t}'" for h, t in own if h != hwnd and not states[h]), "")
-        return f" (The dialog{asking} is open in FL Studio and waits for the user.)"
+    if state == "blocked":
+        name = f" '{asking[0]}'" if asking else ""
+        return f" (The dialog{name} is open in FL Studio and waits for the user.)"
     return f" (Visible FL window: '{title}'.)"
 
 
