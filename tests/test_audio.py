@@ -739,6 +739,21 @@ def test_a_dialog_nobody_can_see_is_closed_and_reported(tmp_path, monkeypatch):
     assert {message for _, message in sent} == {0x0010}
 
 
+def test_the_list_of_missing_files_is_closed_and_the_progress_window_is_not(tmp_path, monkeypatch):
+    """Seen in FL 25.2.5: a missing sample held an unseen render until its time was up."""
+
+    def looks(t):
+        if t < 3:
+            return [(20, "TMissingPluginsForm", render._MISSING, True), MAIN_BLOCKED]
+        return [(21, "TWAVRenderForm", "Rendering to song.wav", True), MAIN_BLOCKED]
+
+    run, sent = desktop_render(tmp_path, monkeypatch, looks, writes_at=6)
+    out = run()
+    assert out["dialogs"] == [render._MISSING]
+    assert "action=audit names the samples" in " ".join(out["warnings"])
+    assert {hwnd for hwnd, _ in sent[:-1]} == {20}
+
+
 def test_a_dialog_that_stays_ends_the_wait_with_its_name(tmp_path, monkeypatch):
     stuck = [(20, "TMsgForm", "Trial version", True), MAIN_BLOCKED]
     run, sent = desktop_render(tmp_path, monkeypatch, lambda t: stuck, timeout=900)

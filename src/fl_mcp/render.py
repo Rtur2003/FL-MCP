@@ -31,7 +31,6 @@ _RENDER_DIR_LOCK = threading.Lock()
 _RENDER_PREFS_LOCK = threading.Lock()
 _RENDER_SEQ = itertools.count(1)
 _DESK_SEQ = itertools.count(1)
-_PREFS_WAIT = 900.0  # a render of another process may take that long
 _TAIL_MODES = {"leave": 0, "remainder": 0, "wrap": 1, "cut": 2}
 _STARTF_USESHOWWINDOW = 0x00000001
 _SW_HIDE = 0
@@ -44,7 +43,10 @@ _KILL_ON_JOB_CLOSE = 0x00002000
 _EXTENDED_LIMITS = 9  # JobObjectExtendedLimitInformation
 _WM_CLOSE = 0x0010
 _FL_MAIN = "TFruityLoopsMainForm"
-_DIALOGS = ("TMsgForm", "#32770")  # FL's own message box and the one Windows draws
+# FL's own message box, its list of missing files and plugins, and the box that Windows draws. No
+# pattern: the progress of a render is such a window too (TWAVRenderForm), and closing it stops it
+_DIALOGS = ("TMsgForm", "TMissingPluginsForm", "#32770")
+_MISSING = "Problems loading the project"  # the title of TMissingPluginsForm
 _DIALOG_TRIES = 8  # a dialog that is still there after this many looks does not close
 _FL_CRASHED = 0x0EEDFADE  # an unhandled Delphi exception: copies that start together can die of it
 _STARTS = 3
@@ -623,6 +625,7 @@ def _fl_render_prefs(
     trim_pdc: bool | None = None,
     save_markers: bool | None = None,
     save_tempo: bool | None = None,
+    wait: float = 900.0,
 ) -> Iterator[bool]:
     """Temporarily override FL Studio's Windows `General\\Render (master)` registry prefs.
 
@@ -659,45 +662,52 @@ def _fl_render_prefs(
         yield False
         return
 
-    subkey = f"{ver_keys[0]}\\General\\Render (master)"
-    with _RENDER_PREFS_LOCK, _prefs_turn(_PREFS_WAIT) as turn:
+    subkey = rf"Software\Image-Line\{ver_keys[0]}\General\Render (master)"
+    with _RENDER_PREFS_LOCK, _prefs_turn(wait) as turn:
         if turn is False:
             raise ValueError(
                 "another FL-MCP process is rendering with export settings of its own: render "
                 "again when it is done"
             )
-        _put_prefs_back()
+        _undo_note()
+        saved: dict[str, Any] = {}
         applied = False
         try:
             with winreg.CreateKeyEx(
                 winreg.HKEY_CURRENT_USER, subkey, 0, winreg.KEY_READ | winreg.KEY_WRITE
             ) as k:
-                saved: dict[str, tuple[Any, int] | None] = {}
                 for name in updates:
                     try:
                         saved[name] = winreg.QueryValueEx(k, name)
                     except FileNotFoundError:
                         saved[name] = None
-                paths.write_whole(_prefs_note(), json.dumps({"key": subkey, "values": saved}))
-                applied = True
+                with contextlib.suppress(OSError, TypeError):  # only a crash needs the note
+                    note = json.dumps({"key": subkey, "values": saved})
+                    paths.write_whole(_prefs_note(), note)
                 for name, val in updates.items():
                     before = saved[name]
                     # Preserve FL Studio's existing registry type (REG_SZ vs REG_DWORD)
                     kind = winreg.REG_SZ if before is None else before[1]
                     out_v: Any = str(val) if kind == winreg.REG_SZ else int(val)
                     winreg.SetValueEx(k, name, 0, kind, out_v)
-        except (OSError, TypeError):
-            _put_prefs_back()
-            applied = False
+                applied = True
+        except OSError:
+            _put_back(subkey, saved)
         try:
             yield applied
         finally:
-            _put_prefs_back()
+            _put_back(subkey, saved)
+            with contextlib.suppress(OSError):
+                _prefs_note().unlink(missing_ok=True)
 
 
 def _prefs_note() -> Path:
     # not under FL_MCP_DIR: FL has one set of export settings for all clients
-    return Path.home() / ".fl-mcp" / "render_prefs.json"
+    try:
+        folder = Path.home() / ".fl-mcp"
+    except RuntimeError:  # a client that starts the server without any of the user's variables
+        folder = paths.data_dir()
+    return folder / "render_prefs.json"
 
 
 @contextlib.contextmanager
@@ -720,22 +730,27 @@ def _prefs_turn(wait: float) -> Iterator[bool | None]:
                 locks.give(fh)
 
 
-def _put_prefs_back() -> None:
-    """Write the export settings of the note back into FL's registry and drop the note."""
-    note = _prefs_note()
-    if not note.is_file():
-        return
+def _put_back(key: str, values: dict[str, Any]) -> None:
     import winreg
 
-    with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
-        kept = json.loads(note.read_text("utf-8"))
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, kept["key"], 0, winreg.KEY_WRITE) as k:
-            for name, before in kept["values"].items():
+    with contextlib.suppress(OSError):
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key, 0, winreg.KEY_WRITE) as k:
+            for name, before in values.items():
                 with contextlib.suppress(OSError):
                     if before is None:
                         winreg.DeleteValue(k, name)
                     else:
                         winreg.SetValueEx(k, name, 0, before[1], before[0])
+
+
+def _undo_note() -> None:
+    """Put back the export settings that a render noted and did not live to put back itself."""
+    note = _prefs_note()
+    if not note.is_file():
+        return
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
+        kept = json.loads(note.read_text("utf-8"))
+        _put_back(kept["key"], kept["values"])
     with contextlib.suppress(OSError):
         note.unlink()
 
@@ -744,11 +759,11 @@ def restore_prefs() -> None:
     """Undo what a render left in FL's export settings when its program was ended half-way."""
     if sys.platform != "win32":
         return
-    with contextlib.suppress(OSError):
+    with contextlib.suppress(OSError, RuntimeError):
         if _prefs_note().is_file():
             with _prefs_turn(0.5) as turn:  # Windows lets the lock of a dead process go late
                 if turn is not False:  # else that render still runs
-                    _put_prefs_back()
+                    _undo_note()
 
 
 def _wait_readable(path: Path, sleep: Callable[[float], None], tries: int = 20) -> bool:
@@ -823,7 +838,9 @@ def render(
         restore_prefs()
     want_prefs = popen is None and (split_mixer or tail is not None or trim_pdc is not None)
     prefs_ctx = (
-        _fl_render_prefs(split_mixer=True if split_mixer else None, tail=tail, trim_pdc=trim_pdc)
+        _fl_render_prefs(
+            split_mixer=True if split_mixer else None, tail=tail, trim_pdc=trim_pdc, wait=timeout
+        )
         if want_prefs
         else contextlib.nullcontext(False)
     )
@@ -925,12 +942,26 @@ def render(
                             res["stems"] = [str(s) for s in stems]
                         _wait_readable(found, sleep)
                         res.update(_examine(found))
+                        if want_prefs and sys.platform == "win32" and not prefs_applied:
+                            res.setdefault("warnings", []).append(
+                                "FL's export settings could not be changed: split_mixer, tail and "
+                                "trim_pdc did not apply"
+                            )
+                        elif split_mixer and not stems:
+                            res.setdefault("warnings", []).append(
+                                "FL wrote one file, not one for each mixer track"
+                            )
                         if code:
                             res.setdefault("warnings", []).append(
                                 f"FL Studio exited with code {code}: the end may be missing"
                             )
                         if dialogs:
                             res["dialogs"] = dialogs
+                        if _MISSING in dialogs:
+                            res.setdefault("warnings", []).append(
+                                "FL did not find files or plugins of the project, so they are not "
+                                "heard: fl_produce action=audit names the samples"
+                            )
                         if not keep and out_dir is not None and base != out:
                             shutil.rmtree(base, ignore_errors=True)
                         return res

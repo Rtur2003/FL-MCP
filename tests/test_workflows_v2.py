@@ -227,14 +227,18 @@ def export_settings(monkeypatch):
         def __exit__(self, *_a):
             return False
 
+    def opened(path):
+        assert path == r"Software\Image-Line\FL Studio 25\General\Render (master)", "FL reads it"
+        return FakeKey()
+
     fake_winreg = types.SimpleNamespace(
         HKEY_CURRENT_USER=0x80000001,
         KEY_READ=0x20019,
         KEY_WRITE=0x20006,
         REG_SZ=1,
         REG_DWORD=4,
-        CreateKeyEx=lambda *_a: FakeKey(),
-        OpenKey=lambda *_a: FakeKey(),
+        CreateKeyEx=lambda _root, path, *_a: opened(path),
+        OpenKey=lambda _root, path, *_a: opened(path),
         QueryValueEx=lambda _k, name: (
             store[name] if name in store else (_ for _ in ()).throw(FileNotFoundError(name))
         ),
@@ -243,11 +247,7 @@ def export_settings(monkeypatch):
     )
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setitem(sys.modules, "winreg", fake_winreg)
-    monkeypatch.setattr(
-        render.paths,
-        "fl_registry_version_keys",
-        lambda: [r"Software\Image-Line\FL Studio 25"],
-    )
+    monkeypatch.setattr(render.paths, "fl_registry_version_keys", lambda: ["FL Studio 25"])
     return store
 
 
@@ -292,8 +292,35 @@ def test_export_settings_come_back_after_a_render_that_was_ended(export_settings
     assert export_settings == before
 
 
+def test_export_settings_need_the_note_only_after_a_crash(export_settings, monkeypatch):
+    before = dict(export_settings)
+    with render._fl_render_prefs(split_mixer=True) as applied:
+        assert applied and export_settings["Split mixer tracks"] == ("1", 1)
+        render._prefs_note().unlink()  # as when somebody clears the folder
+    assert export_settings == before
+
+    def full(*_a):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(render.paths, "write_whole", full)
+    with render._fl_render_prefs(split_mixer=True) as applied:
+        assert applied and export_settings["Split mixer tracks"] == ("1", 1)
+    assert export_settings == before
+
+
+def test_no_home_folder_does_not_stop_the_server(export_settings, monkeypatch, tmp_path):
+    def none():
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setenv("FL_MCP_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(render.Path, "home", none)
+    render.restore_prefs()
+    with render._fl_render_prefs(split_mixer=True) as applied:
+        assert applied and render._prefs_note() == tmp_path / "data" / "render_prefs.json"
+    assert export_settings["Split mixer tracks"] == ("0", 1)
+
+
 def test_a_second_process_waits_with_its_export_settings(export_settings, monkeypatch):
-    monkeypatch.setattr(render, "_PREFS_WAIT", 0.0)
     monkeypatch.setattr(render.locks, "take", lambda *_a: False)
     before = dict(export_settings)
     with pytest.raises(ValueError, match="another FL-MCP process is rendering"):
