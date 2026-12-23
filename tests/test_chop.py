@@ -372,7 +372,9 @@ def test_a_stretched_file_does_not_keep_the_tempo_in_its_name(clicks, tmp_path):
         ("Amen_174bpm", 174.0),
         ("Drum_Loop_45_BPM120", 120.0),
         ("SO_100_bpm90", 90.0),
-        ("Loop 98 BPM 120", None),
+        ("Loop 98 BPM 120", 98.0),
+        ("Loop 98 BPM-92abcdef", 98.0),
+        ("Break_140_bpm-44k", 140.0),
         ("Loop 98 BPM 02", 98.0),
         ("Loop 92.5 BPM", 92.5),
         ("BPM128 Top", 128.0),
@@ -391,6 +393,12 @@ def test_a_named_tempo_beats_a_guess(clicks, tmp_path):
     named.write_bytes(clicks.read_bytes())
     res = chop.run(named, "reverse", out_dir=tmp_path / "o")
     assert (res["bpm"], res["bpm_source"]) == (60.0, "file name")
+
+
+def test_the_audio_chooses_between_two_tempos_in_a_name(clicks, tmp_path):
+    named = tmp_path / "Loop 98 BPM 120.wav"
+    named.write_bytes(clicks.read_bytes())
+    assert chop.run(named, "reverse", out_dir=tmp_path / "o")["bpm"] == 120.0
 
 
 def test_the_tempo_is_found_when_it_is_not_given(clicks, tmp_path):

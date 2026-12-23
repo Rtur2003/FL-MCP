@@ -11,6 +11,7 @@ import json
 import math
 import re
 import zlib
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -887,18 +888,20 @@ _OPS = {
 _TEMPO = r"(?<![\d.])(\d{2,3}(?:\.\d+)?)(?!\d)"
 
 
-def named_tempo(name: str) -> float | None:
+def named_tempo(name: str, fits: Callable[[float], float] | None = None) -> float | None:
     """The tempo a sample pack writes into its names: "Amen_174bpm", "Loop 92.5 BPM". A number
-    that touches "bpm" counts before one that does not."""
+    that touches "bpm" counts before one that does not, and one in front of it before one behind;
+    `fits` says how well the audio keeps a tempo, for names with several."""
+    name = re.sub(r"-[0-9a-f]{8}$", "", name)  # what `run` adds
     for near in ("", "[ _-]"):
         found = [
             float(m[1])
             for pattern in (rf"{_TEMPO}{near}bpm", rf"bpm{near}{_TEMPO}")
             for m in re.finditer(pattern, name, re.I)
         ]
-        found = [bpm for bpm in found if 30.0 <= bpm <= 300.0]
-        if found:  # "Loop 98 BPM 120" can mean both
-            return found[0] if len(set(found)) == 1 else None
+        found = list(dict.fromkeys(bpm for bpm in found if 30.0 <= bpm <= 300.0))
+        if found:
+            return max(found, key=fits) if fits and len(found) > 1 else found[0]
     return None
 
 
@@ -1016,7 +1019,9 @@ def run(
         if not 30.0 <= bpm <= 300.0:
             raise ValueError("bpm must be between 30 and 300")
         tempo, origin = float(bpm), "given"
-    elif named := named_tempo(Path(path).stem):
+    elif named := named_tempo(
+        Path(path).stem, lambda bpm: round(_keeps(np, x.mean(axis=1), fs, bpm), 1)
+    ):
         tempo, origin = named, "file name"
     else:
         guess, sure = None, False
