@@ -305,3 +305,57 @@ def test_dashboard_and_doctor_expose_desktop_mode(tmp_path, monkeypatch):
     state = dashboard.build_state(refresh_templates=False)
     assert doc["desktop_mode"] == "stealth" and doc["desktop_enabled"] is True
     assert state["meta"]["desktop_mode"] == "stealth"
+
+
+def test_read_only_refuses_every_action_that_writes_or_deletes(monkeypatch):
+    from fl_mcp import dashboard
+
+    monkeypatch.setenv("FL_MCP_READONLY", "1")
+    monkeypatch.setattr(dashboard, "_act_cleanup_renders", lambda *a: pytest.fail("ran"))
+    for action in ("cleanup_renders", "install_scripts", "vault_rules", "produce_plan", "note"):
+        res = dashboard.dispatch_action({"action": action, "workspace": "x", "text": "a"})
+        assert res["ok"] is False and "read-only" in res["error"], action
+
+
+def test_an_action_path_is_checked_like_the_tools(tmp_path, monkeypatch):
+    from fl_mcp import dashboard
+
+    inside, outside = tmp_path / "music", tmp_path / "private"
+    inside.mkdir()
+    outside.mkdir()
+    monkeypatch.delenv("FL_MCP_READONLY", raising=False)
+    monkeypatch.setenv("FL_MCP_ALLOWED_DIRS", str(inside))
+    monkeypatch.setenv("FL_MCP_DIR", str(tmp_path / "data"))
+    res = dashboard.dispatch_action({"action": "vault_rules", "workspace": str(outside)})
+    assert res["ok"] is False and "none of the folders" in res["error"]
+
+
+def test_autostart_takes_the_port_of_the_service_and_not_of_the_window(monkeypatch):
+    from fl_mcp import service_daemon
+
+    monkeypatch.delenv("FL_MCP_READONLY", raising=False)
+    monkeypatch.setattr(service_daemon, "service_status", lambda: {"port": 8765})
+    monkeypatch.setattr(service_daemon, "enable_autostart", lambda port: {"port": port})
+    res = dashboard.dispatch_action({"action": "autostart"}, http_port=53211)
+    assert res["autostart"] == {"port": 8765}
+
+
+def test_desktop_mode_reports_when_the_environment_keeps_it_off(tmp_path, monkeypatch):
+    monkeypatch.setenv("FL_MCP_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("FL_MCP_DESKTOP", "0")
+    res = dashboard.dispatch_action({"action": "desktop_mode", "mode": "stealth"})
+    assert res["ok"] is False and "FL_MCP_DESKTOP" in res["error"]
+
+    monkeypatch.delenv("FL_MCP_DESKTOP")
+    res = dashboard.dispatch_action({"action": "desktop_mode", "mode": "stealth"})
+    assert res["ok"] is True and res["desktop_mode"] == "stealth"
+
+
+def test_vault_download_refuses_an_unknown_target(tmp_path, monkeypatch):
+    monkeypatch.setenv("FL_MCP_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(
+        "fl_mcp.vault.download",
+        lambda **kw: pytest.fail("download must not run for an unknown target"),
+    )
+    res = dashboard.dispatch_action({"action": "vault_download", "target": "../../x"})
+    assert res["ok"] is False and "unknown download" in res["error"]

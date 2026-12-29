@@ -118,6 +118,14 @@ def test_export_without_queue(roll):
     assert roll.score.noteCount == 1
 
 
+def test_muted_and_grouped_notes_come_back_as_they_were(roll):
+    roll.queue([[60, 0, 1, 100, {"muted": True, "group": 3}], [62, 0, 1, 100]])
+    roll.load().apply(None)
+    first, second = roll.score.notes
+    assert first.muted is True and first.group == 3 and not hasattr(second, "muted")
+    assert roll.state()["extras"] == {"0": {"group": 3, "muted": True}}
+
+
 def test_errors_are_shown_not_raised(roll):
     (roll.dir / "inbox.json").write_text("{broken", encoding="utf-8")
     roll.load().apply(None)
@@ -168,6 +176,11 @@ def test_digest_idempotency_preserves_manual_edits(roll):
     n.append(manual)
     scr.apply()
     assert [x.number for x in roll.score.notes] == [67]
+
+    # The empty roll of another channel does not get the notes that were applied
+    roll.score.clearNotes(all=True)
+    scr.apply()
+    assert roll.score.notes == []
 
     # New serial overwrites cleanly
     roll.queue([[72, 0, 1, 100]], replace=True, serial=12)

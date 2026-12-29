@@ -5,6 +5,7 @@ import json
 import math
 import os
 import random
+import shutil
 import struct
 import sys
 import wave
@@ -164,6 +165,26 @@ def test_features_decide_whether_a_sound_fits_its_role(packs):
     assert library.fit("kick", None) == 0.5 and library.fit("fx", k) == 0.5
 
 
+def test_a_rim_shot_is_no_snare_and_a_long_closed_hat_is_no_hat(tmp_path):
+    """Same pitch, different ring: the decay tells a rim shot from a snare, a short hat from a
+    ringing one."""
+
+    def ringing(hz, decay, seconds=0.6):
+        return [
+            0.8 * math.sin(2 * math.pi * hz * i / SR) * math.exp(-i / SR * decay)
+            for i in range(int(SR * seconds))
+        ]
+
+    rim = library.analyze(write(tmp_path / "rim.wav", ringing(1800, 80, 0.3)))
+    snare = library.analyze(write(tmp_path / "snare.wav", ringing(1800, 12)))
+    assert rim["decay_ms"] < 90 < 180 < snare["decay_ms"]
+    assert library.fit("snare", snare) == pytest.approx(1.0)
+    assert library.fit("snare", rim) < 0.6 < library.fit("snare", snare)
+    short = library.analyze(write(tmp_path / "hat.wav", ringing(6000, 60, 0.3)))
+    long = library.analyze(write(tmp_path / "ring.wav", ringing(6000, 10)))
+    assert library.fit("hat", short) > library.fit("hat", long)
+
+
 def test_unreadable_audio_has_no_features(tmp_path):
     bad = tmp_path / "bad.wav"
     bad.write_bytes(b"RIFFnonsense")
@@ -211,7 +232,8 @@ def test_a_plain_wav_is_measured_without_soundfile(tmp_path, monkeypatch):
     file = write(tmp_path / "a.wav", kick())
     before = library.analyze(file)
     monkeypatch.setitem(sys.modules, "soundfile", None)
-    assert library.analyze(file) == before
+    alone = library.analyze(file)
+    assert alone["dur"] == 0.45 and alone == {k: before[k] for k in alone}
 
 
 def test_scanning_indexes_audio_and_counts_roles(packs):
@@ -373,6 +395,21 @@ def test_a_kit_comes_from_one_pack_so_it_sounds_like_it_belongs(packs):
     assert {r: c["p"] for r, c in again.items()} == {r: c["p"] for r, c in kit.items()}
 
 
+def test_thirty_takes_of_one_drum_leave_room_for_the_other_packs(packs, monkeypatch):
+    """Of equal names only the first are measured: they were all takes of one rim shot."""
+    for take in range(1, 31):
+        write(packs / "A Pack" / f"snare 1 rim v{take} rr1.wav", noise(0.2, 14, seed=take))
+    library.scan()
+    measured = []
+    analyze = library.analyze
+    monkeypatch.setattr(library, "analyze", lambda p: measured.append(Path(p).name) or analyze(p))
+    found = [Path(s["p"]).name for s in library.find("snare", "dnb", limit=4, measure=4)]
+    assert sum("rim" in name for name in measured) <= 2
+    assert {"Snare Tight 01.wav", "SD House.wav"} == set(found[:2])
+    named = library.find("snare", None, "rim", limit=3)  # who asks for it still gets it
+    assert len(named) == 3 and all("rim" in Path(s["p"]).name for s in named)
+
+
 def test_a_kit_falls_back_to_other_packs_for_missing_roles(packs):
     library.scan()
     kit = library.pick_kit("house", ["kick", "ohat"], seed=2)
@@ -455,12 +492,8 @@ async def test_fl_library_errors_are_plain(packs):
 
 def test_sounds_are_parsed_from_text_and_checked_against_the_plan(packs, tmp_path):
     plan = compose("house", seed=3, length="sketch")
-    from tests.flpgen import template
-
-    tpl = tmp_path / "t.flp"
-    tpl.write_bytes(template(sampler=True))
     kick_path = str(packs / "Drums" / "Kicks" / "Kick Dark 01.wav")
-    got = produce.parse_sounds(plan, str(tpl), None, f"kick={kick_path}; clap = {kick_path}")
+    _, got = produce.parse_sounds(plan, f"kick={kick_path}; clap = {kick_path}")
     assert got == {"kick": kick_path, "clap": kick_path}
     for text, message in [
         ("kick", "should look like role=path"),
@@ -468,10 +501,9 @@ def test_sounds_are_parsed_from_text_and_checked_against_the_plan(packs, tmp_pat
         ("kick=/nope.wav", "sample not found"),
     ]:
         with pytest.raises(ValueError, match=message):
-            produce.parse_sounds(plan, str(tpl), None, text)
-    assert produce.parse_sounds(plan, str(tpl), None, "kick=%FLStudioFactoryData%\\x.wav") == {
-        "kick": "%FLStudioFactoryData%\\x.wav"
-    }
+            produce.parse_sounds(plan, text)
+    own = {"kick": "%FLStudioFactoryData%\\x.wav"}
+    assert produce.parse_sounds(plan, "auto; kick=%FLStudioFactoryData%\\x.wav") == (True, own)
 
 
 def test_auto_fills_only_the_drum_roles_the_template_lacks(packs, tmp_path):
@@ -480,14 +512,10 @@ def test_auto_fills_only_the_drum_roles_the_template_lacks(packs, tmp_path):
     library.scan()
     plan = compose("house", seed=3, length="sketch")
     tpl = tmp_path / "t.flp"
-    tpl.write_bytes(template(channels=("Kick", "Sub Bass", "Lead"), sampler=True))
-    got = produce.parse_sounds(plan, str(tpl), None, "auto")
-    assert (
-        set(got) == {"clap", "hat", "ohat"} & set(plan.roles) | ({"perc"} & set(plan.roles))
-        or "kick" not in got
-    )
-    assert "kick" not in got and "bass" not in got
-    assert all(Path(p).is_file() for p in got.values())
+    tpl.write_bytes(template(channels=("Kick", "Sub Bass", "Lead"), sampler=True, inserts=20))
+    made = produce.export_flp(plan, str(tpl), sounds="auto")
+    got = made["instruments"]
+    assert {"clap", "hat"} <= set(got) and not {"kick", "bass", "lead"} & set(got)
 
 
 def test_non_dict_features_cache_is_rebuilt_cleanly(packs):
@@ -522,3 +550,57 @@ async def test_multi_role_find_and_audio_similarity(packs):
         )
     assert res["seed"] == seed_kick and len(res["rows"]) >= 1
     assert res["rows"][0][0].endswith("BD House.wav")
+
+
+async def test_samples_are_found_by_words_about_their_sound(packs, monkeypatch):
+    pytest.importorskip("numpy")
+    library.scan()
+    got = library.find_by_words("kick", None, "", "long deep")
+    assert Path(got["rows"][0]["p"]).name.startswith("Kick Long") and not got["unmeasured"]
+    assert got["compared"] == len(library.find("kick", limit=50))
+    short = library.find_by_words("kick", None, "", "short")["rows"]
+    assert not Path(short[0]["p"]).name.startswith("Kick Long")
+    assert library.find_by_words("kick", None, "nothing", "short")["rows"] == []
+    with pytest.raises(ValueError, match="no measure for 'purple'"):
+        library.find_by_words("kick", None, "", "purple")
+    late = library.find_by_words("hat", None, "", "bright", seconds=-1)
+    assert late["unmeasured"] and not late["rows"] and not late["compared"]
+
+
+def test_a_file_that_is_cut_short_or_gone_does_not_stop_a_kit(packs):
+    library.scan()
+    drums = packs / "Drums"
+    whole = (drums / "Claps" / "Clap 01.wav").read_bytes()
+    at = whole.index(b"data")
+    (drums / "Claps" / "Clap 01.wav").write_bytes(
+        whole[: at - 8] + b"junk" + (10**6).to_bytes(4, "little") + whole[at:]
+    )
+    for file in drums.rglob("*Kick*.wav"):
+        file.unlink()
+    kit = library.pick_kit(None, ["kick", "clap"], seed=1)
+    assert all(Path(c["p"]).is_file() for c in kit.values())
+
+
+def test_a_query_word_is_a_word_of_the_name_not_a_piece_of_one(packs):
+    write(packs / "Vox" / "Honey Pluck.wav", tone(0.6, 440))
+    write(packs / "Vox" / "Money Loop.wav", tone(1.0, 200))
+    library.scan()
+    names = {Path(g["p"]).name for g in library.find(query="ney")}
+    assert names == set(), "'ney' is inside Honey and Money, not a word of either"
+    assert {Path(g["p"]).name for g in library.find(query="money")} == {"Money Loop.wav"}
+
+
+def test_turkish_letters_are_found_without_them(packs):
+    write(packs / "Saz" / "Bağlama Pluck.wav", tone(0.7, 300))
+    library.scan()
+    assert {Path(g["p"]).name for g in library.find(query="baglama")} == {"Bağlama Pluck.wav"}
+    assert {Path(g["p"]).name for g in library.find(query="bağlama")} == {"Bağlama Pluck.wav"}
+
+
+def test_a_sample_moved_after_the_scan_is_no_hit(packs):
+    library.scan()
+    moved = packs / "Drums" / "Kicks" / "Kick Dark 01.wav"
+    shutil.move(str(moved), str(packs / "Kick Dark 01 moved.wav"))
+    got = library.find(role="kick", limit=10)
+    assert all(Path(g["p"]).exists() for g in got)
+    assert "Kick Dark 01.wav" not in {Path(g["p"]).name for g in got}

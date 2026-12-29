@@ -300,10 +300,55 @@ def test_markers_of_a_project_give_the_times(tmp_path):
     marks = sections.project_marks(tmp_path / "song.flp")
     assert marks == [(0.0, "Intro"), (8.0, "Verse"), (24.0, "Drop")]
 
-    project.set_tempo_map([(0, 120.0), (8 * bar, 90.0)])
+    project.set_playlist([(0, 1, 16 * bar, 1)])
+    project.set_tempo_map([(0, 120.0), (8 * bar, 60.0)])
     (tmp_path / "ritardando.flp").write_bytes(project.dumps())
-    with pytest.raises(ValueError, match="changes tempo"):
-        sections.project_marks(tmp_path / "ritardando.flp")
+    marks = sections.project_marks(tmp_path / "ritardando.flp")
+    assert marks == [(0.0, "Intro"), (8.0, "Verse"), (pytest.approx(32.0, abs=0.01), "Drop")]
+
+
+def test_arc_says_what_changes_and_what_does_not(wav):
+    path = wav("song.wav", song(("v", 12), ("c", 12), ("v", 12)))
+    out = sections.arc(path)
+    assert [s["name"] for s in out["sections"]] == ["verse", "chorus", "verse"]
+    up, down = out["steps"]
+    assert up["from"] == "verse" and up["to"] == "chorus" and up["at_s"] == pytest.approx(12, abs=1)
+    assert any(c.startswith("louder by") for c in up["changes"])
+    assert any(c.startswith("wider by") for c in up["changes"])
+    assert any(c.startswith("quieter by") for c in down["changes"])
+    assert not any("does not lift" in n for n in out["notes"])
+    assert out["sections"][1]["width_db"] > out["sections"][0]["width_db"]
+
+
+def test_arc_names_a_flat_chorus_and_a_verse_that_comes_twice(wav):
+    one = verse(12, 1)
+    marks = [(0, "Verse 1"), (12, "Chorus"), (24, "Verse 2")]
+    out = sections.arc(wav("flat.wav", np.concatenate([one, verse(12, 2), one])), marks)
+    assert out["steps"][0]["changes"] == ["nothing that is heard"]
+    flat, again = out["notes"]
+    assert "Chorus at 12 s does not lift off Verse 1: take 2-3 dB off" in flat
+    assert "Verse 2 at 24 s sounds the same as Verse 1 at 0 s" in again
+
+
+def test_a_chorus_that_is_only_much_louder_lifts(wav):
+    marks = [(0, "Verse"), (12, "Chorus")]
+    part = verse(12, 1)
+    for db, lifts in ((2, False), (4, True)):
+        x = np.concatenate([part, verse(12, 2) * 10 ** (db / 20)])
+        notes = sections.arc(wav(f"{db}.wav", x), marks).get("notes", [])
+        assert lifts != any("does not lift" in n for n in notes)
+
+
+def test_a_build_that_empties_out_at_its_end_makes_the_drop_lift(wav):
+    full = verse(24, 1)
+    spectrum = np.fft.rfft(full[: 8 * FS], axis=0)
+    spectrum[: 8 * 200] = 0  # its last eight seconds have nothing under 200 Hz
+    thin = np.fft.irfft(spectrum, axis=0)
+    build = np.concatenate([full[: 20 * FS], thin])
+    marks = [(0, "Build"), (28, "Drop")]
+    out = sections.arc(wav("build.wav", np.concatenate([build, verse(12, 2)])), marks)
+    assert any(c.startswith("more low end by") for c in out["steps"][0]["changes"])
+    assert not [n for n in out.get("notes", []) if "does not lift" in n]
 
 
 @pytest.mark.anyio

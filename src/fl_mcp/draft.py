@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from fl_mcp import locks
-from fl_mcp.paths import data_dir, patiently
+from fl_mcp.paths import data_dir, patiently, unused
 
 MAX_PENDING = 200
 CLAIM_S = 300.0  # an apply that has not finished after this long is taken for dead
@@ -85,12 +85,17 @@ def _load() -> dict[str, Any]:
     return state
 
 
+def _kept() -> Path:
+    """Where a damaged file goes: a name that no earlier damaged copy has."""
+    return unused(_path().with_suffix(".bad"))
+
+
 def _damage() -> str:
     path = _path()
     return (
         f"the file with the staged edits is damaged ({path}): no edit is made until "
         "fl_transport action=discard, or action=draft with value 1 or 0, starts a new one. "
-        f"The damaged file is kept as {path.with_suffix('.bad').name}"
+        f"The damaged file is kept as {_kept().name}"
     )
 
 
@@ -98,7 +103,7 @@ def _save(state: dict[str, Any], wait: float = 1.0) -> None:
     global _CACHE
     path = _path()
     if state.pop("damaged", False):
-        patiently(lambda: os.replace(path, path.with_suffix(".bad")))
+        patiently(lambda: os.replace(path, _kept()))
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(f".{os.getpid()}.tmp")
     tmp.write_text(json.dumps(state, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
@@ -169,10 +174,11 @@ def claim() -> tuple[str, list[dict[str, Any]]]:
         state = dict(_load())
         held = state.get("applying")
         age = time.time() - float(held.get("t") or 0) if isinstance(held, dict) else CLAIM_S
-        if 0 <= age < CLAIM_S:
+        if age < CLAIM_S:  # a clock that went back makes the age negative: still held
             raise Busy(
-                f"another client started applying the staged edits {age:.0f} s ago; wait for "
-                "it, or fl_transport action=discard drops the queue and frees it"
+                "another client started applying the staged edits "
+                f"{max(age, 0):.0f} s ago; wait for it, or fl_transport action=discard drops the "
+                "queue and frees it"
             )
         mine = secrets.token_hex(8)
         state["applying"] = {"pid": os.getpid(), "t": time.time(), "id": mine}

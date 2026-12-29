@@ -13,7 +13,7 @@ np = pytest.importorskip("numpy")
 pytest.importorskip("scipy")
 sf = pytest.importorskip("soundfile")
 
-from fl_mcp import audio, render  # noqa: E402
+from fl_mcp import audio, locks, render  # noqa: E402
 from fl_mcp import flp as flpfile  # noqa: E402
 from tests.flpgen import template  # noqa: E402
 
@@ -409,6 +409,53 @@ def test_a_lone_project_is_rendered_where_it_is_with_flps_own_switches(tmp_path)
     assert out["audio"].endswith("song.wav") and out["copied"] is False and out["seconds"] >= 3
 
 
+def test_hidden_renders_take_turns(tmp_path):
+    flp = tmp_path / "s" / "song.flp"
+    flp.parent.mkdir()
+    flp.write_bytes(b"FLhd")
+    (tmp_path / "work").mkdir()
+    other, slept = open(tmp_path / "work" / "turn.lock", "ab+"), []
+    assert locks.take(other, 0)
+
+    def fl_writes(cmd, clock):
+        out = Path(cmd.split('/O"')[1].rstrip('"'))
+        (out / "song.wav").write_bytes(b"x" * 3000)
+        os.utime(out / "song.wav", (1001, 1001))
+
+    def sleep(s):
+        slept.append(s)
+        if len(slept) == 3:
+            other.close()
+
+    assert render._wait_for_turn(tmp_path / "work", sleep).close() is None and len(slept) == 3
+    assert run_render(tmp_path, flp, writes=fl_writes)[0]["audio"]  # it gave its turn back
+    assert run_render(tmp_path, flp, writes=fl_writes)[0]["audio"]
+
+
+def test_a_file_of_a_batch_that_grows_for_ever_ends_the_render(tmp_path):
+    for name in ("a", "b", "c"):
+        (tmp_path / f"{name}.flp").write_bytes(b"FLhd" + name.encode())
+    beside = [tmp_path / "b.flp", tmp_path / "c.flp"]
+
+    def fl_writes(cmd, clock):
+        out = Path(cmd.split('/O"')[1].rstrip('"'))
+        for n, name in enumerate("abc"):
+            begins = (50, 60, 70)[n]  # the start of FL is no fault of the first file
+            if clock.t >= begins and (crawls or n == 0 or clock.t < 80):
+                size = int(clock.t - begins) + 1 if name == "b" and crawls else 9
+                if name != "c" or not crawls:  # FL plays one after the other
+                    (out / f"{name}.flac").write_bytes(b"x" * size)
+                    os.utime(out / f"{name}.flac", (1001 + n, 1001 + n))
+
+    how = {"fmt": "flac", "writes": fl_writes, "beside": beside, "per_file": 30.0}
+    crawls = True
+    with pytest.raises(render.TooSlow, match="b was not rendered within 30 s") as found:
+        run_render(tmp_path, tmp_path / "a.flp", timeout=900, **how)
+    assert found.value.name == "b"
+    crawls = False
+    assert len(run_render(tmp_path, tmp_path / "a.flp", timeout=900, **how)[0]["stems"]) == 2
+
+
 def test_a_project_among_others_is_copied_to_a_folder_of_its_own(tmp_path):
     for name in ("a", "b", "song"):
         (tmp_path / f"{name}.flp").write_bytes(b"FLhd" + name.encode())
@@ -569,8 +616,8 @@ def test_a_render_without_stems_to_make_says_why(tmp_path):
     empty.write_bytes(project.dumps())
     with pytest.raises(ValueError, match="no channel of empty.flp is on and has notes or clips"):
         run_render(tmp_path, empty, split_mixer=True)
-    with pytest.raises(ValueError, match="stems are audio"):
-        run_render(tmp_path, empty, fmt="mid", split_mixer=True)
+    with pytest.raises(ValueError, match="format must be one of wav, mp3, ogg, flac"):
+        run_render(tmp_path, empty, fmt="mid")
 
 
 def test_a_file_is_whole_when_fl_has_exited_not_when_it_pauses(tmp_path):
@@ -599,6 +646,150 @@ def test_a_file_is_whole_when_fl_has_exited_not_when_it_pauses(tmp_path):
 
     with pytest.raises(ValueError, match="left an empty file"):
         run_render(tmp_path, flp, writes=nothing, proc=FakeProc(0))
+
+
+def four_bars(tmp_path, sample="tone.wav", **score):
+    """A project of 8 seconds: a note on every beat at 120 BPM."""
+    tone = tmp_path / "tone.wav"
+    sf.write(str(tone), sine(-12, 0.1), FS)
+    base = tmp_path / "base.flp"
+    base.write_bytes(template(sampler=True, version="25.2.5.5319", inserts=5))
+    events = [[beat, 1, 60, 90] for beat in range(16)]
+    part = {"kind": "wav", "wav": str(tmp_path / sample), "name": "Tone", "events": events}
+    folder = tmp_path / "song"
+    folder.mkdir(exist_ok=True)
+    flpfile.build_from_score(
+        base, {"time_unit": "beats", "channels": [part], **score}, folder / "song.flp"
+    )
+    return folder / "song.flp"
+
+
+def fl_writes_a_wav(cmd, seconds, finished=True, amp_db=-12):
+    """The render as FL leaves it. Its WAV says that it holds nothing until the last moment."""
+    source, out = (Path(cmd.split(f'/{k}"')[1].split('"')[0]) for k in "FO")
+    for project in source.glob("*.flp"):
+        wav = out / f"{project.stem}.wav"
+        sf.write(str(wav), sine(amp_db, seconds), FS)
+        if not finished:
+            raw = bytearray(wav.read_bytes())
+            raw[4:8] = (68).to_bytes(4, "little")
+            wav.write_bytes(raw)
+        os.utime(wav, (1001 + seconds, 1001 + seconds))
+
+
+def test_a_pause_of_fl_does_not_end_a_render_that_is_not_done(tmp_path):
+    """On a busy computer FL wrote nothing for more than 30 s; the render was cut there and
+    reported as done."""
+    proc = FakeProc()
+
+    def fl_writes(cmd, clock):
+        fl_writes_a_wav(cmd, 3 if clock.t < 300 else 9, finished=clock.t >= 300)
+        proc.code = 0 if clock.t > 302 else None
+
+    out, calls = run_render(tmp_path, four_bars(tmp_path), writes=fl_writes, proc=proc, timeout=900)
+    assert out["length_s"] == 9 and "warnings" not in out and len(calls) == 1
+
+
+def test_a_render_that_grows_has_all_the_time_it_needs(tmp_path):
+    proc = FakeProc()
+
+    def fl_writes(cmd, clock):
+        fl_writes_a_wav(cmd, 1 + clock.t // 20, finished=clock.t >= 200)
+        proc.code = 0 if clock.t > 200 else None
+
+    out, _ = run_render(tmp_path, four_bars(tmp_path), writes=fl_writes, proc=proc, timeout=60)
+    assert out["seconds"] > 180
+    with pytest.raises(ValueError, match="wrote 1 of 1 files in 61 s and did not finish"):
+        run_render(tmp_path, four_bars(tmp_path), writes=lambda c, _: fl_writes_a_wav(c, 3, False))
+
+
+def test_a_render_that_ends_before_its_song_is_made_again(tmp_path):
+    """FL can leave in the middle with exit code 0. The second start was whole."""
+    song, starts = four_bars(tmp_path), []
+
+    def render_with(*tries):
+        starts.clear()
+
+        def fl_writes(cmd, clock):
+            starts.append(clock.t)
+            fl_writes_a_wav(cmd, *tries[0 if clock.t < 3 else 1])
+
+        return run_render(tmp_path, song, writes=fl_writes, proc=FakeProc(0))
+
+    out, calls = render_with((3, False), (9, True))
+    assert out["starts"] == 2 == len(calls) and out["length_s"] == 9 and "warnings" not in out
+    out, _ = render_with((3, True), (9, True))
+    assert out["starts"] == 2 and out["length_s"] == 9
+    out, _ = render_with((3, True), (4, True))
+    assert "song.wav is 4 s long, the song 8 s, in two tries" in out["warnings"][0]
+    with pytest.raises(ValueError, match="ended twice before its render was done .exit code 0"):
+        render_with((3, False), (4, False))
+
+
+def test_a_render_names_the_files_it_did_not_find(tmp_path):
+    song = four_bars(tmp_path)
+    (tmp_path / "tone.wav").unlink()
+    out, _ = run_render(
+        tmp_path, song, writes=lambda cmd, _: fl_writes_a_wav(cmd, 9), proc=FakeProc(0)
+    )
+    assert out["warnings"] == [f"not on this computer, so not heard: {tmp_path / 'tone.wav'}"]
+
+
+def test_a_stem_that_is_silent_is_named(tmp_path):
+    def fl_writes(cmd, clock):
+        fl_writes_a_wav(cmd, 9, amp_db=-90)
+
+    out, _ = run_render(
+        tmp_path, four_bars(tmp_path), writes=fl_writes, proc=FakeProc(0), split_mixer=True
+    )
+    assert "the stem song_Tone.wav is silent, though its channels" in out["warnings"][1]
+
+
+def test_fl_says_how_far_a_render_is(tmp_path, monkeypatch):
+    told = []
+    monkeypatch.setattr(render.jobs, "say", lambda text, share=None: told.append((text, share)))
+
+    def looks(t):
+        title = "FL Studio 2025" if t < 3 else f"Rendering: {int(t)}/400"
+        return [(1, "TFruityLoopsMainForm", title, True)]
+
+    desktop_render(tmp_path, monkeypatch, looks, writes_at=4)[0]()
+    assert told[0] == ("FL Studio loads the project", None)
+    assert ("FL Studio renders bar 100 of 400", 0.25) not in told
+    assert told[9] == ("FL Studio renders bar 10 of 400", 0.025)
+    told.clear()
+    render._tell((100, 400), 2, 4)
+    assert told == [("FL Studio renders bar 100 of 400, file 2 of 4", 0.3125)]
+
+
+def test_the_priority_and_the_time_of_a_render_can_be_set(tmp_path, monkeypatch):
+    assert render._priority() == render._BELOW_NORMAL_PRIORITY_CLASS
+    monkeypatch.setenv("FL_MCP_RENDER_PRIORITY", "Normal")
+    assert render._priority() == 0x20
+    monkeypatch.setenv("FL_MCP_RENDER_PRIORITY", "fast")
+    with pytest.raises(ValueError, match="must be one of idle, below, normal"):
+        render._priority()
+    monkeypatch.setenv("FL_MCP_RENDER_TIMEOUT", "7")
+    with pytest.raises(ValueError, match="no audio appeared within 7 s"):
+        run_render(tmp_path, four_bars(tmp_path), timeout=None)
+    monkeypatch.setenv("FL_MCP_RENDER_TIMEOUT", "soon")
+    with pytest.raises(ValueError, match="FL_MCP_RENDER_TIMEOUT must be a number of seconds"):
+        run_render(tmp_path, four_bars(tmp_path), timeout=None)
+
+
+def test_a_folder_with_a_thousand_others_is_not_walked_to_its_end(tmp_path, monkeypatch):
+    """A project in a home folder: the look for others in it took minutes."""
+    song, seen = tmp_path / "song.flp", []
+    song.write_bytes(b"FLhd")
+    assert render._alone(song)
+
+    def walk(top):
+        for n in range(100_000):
+            seen.append(n)
+            yield str(top) if n == 0 else f"{top}/{n}", [f"d{k}" for k in range(50)], []
+
+    monkeypatch.setattr(render.os, "walk", walk)
+    assert not render._alone(song) and len(seen) < 30
 
 
 def test_without_fl_the_reason_is_given(tmp_path, monkeypatch):
@@ -770,7 +961,8 @@ def desktop_render(tmp_path, monkeypatch, looks, writes_at=None, timeout=60):
         def PostMessageW(self, hwnd, message, w, p):  # noqa: N802
             sent.append((hwnd.value, message))
 
-    fake = type("Windll", (), {"user32": User32()})()
+    kernel32 = type("Kernel32", (), {"GetProcessTimes": lambda self, *a: 0})()
+    fake = type("Windll", (), {"user32": User32(), "kernel32": kernel32})()
     monkeypatch.setattr(render.ctypes, "windll", fake, raising=False)
 
     def sleep(s):
@@ -887,21 +1079,15 @@ def test_a_render_is_checked_for_silence_gaps_clipping_and_mono(tmp_path):
     assert render._examine(tmp_path / "broken.wav") == {}
 
 
-def test_transcribe_masking_active_rms_and_cli_mid_zip(tmp_path):
-    # 1. CLI /M and /Z command line flags
-    mid_cmd = render.command_line(Path("C:/FL/FL64.exe"), "mid", tmp_path / "in", tmp_path / "out")
-    zip_cmd = render.command_line(Path("C:/FL/FL64.exe"), "zip", tmp_path / "in", tmp_path / "out")
-    assert " /M " in mid_cmd and " /E" not in mid_cmd
-    assert " /Z " in zip_cmd and " /E" not in zip_cmd
-
-    # 2. Active-region RMS ignores leading/trailing silence
+def test_transcribe_masking_active_rms(tmp_path):
+    # 1. Active-region RMS ignores leading/trailing silence
     sil = np.zeros(FS * 2, dtype="float32")
     body = sine(-12, 2.0)
     padded = stereo_of(np.concatenate([sil, body, sil]))
     pk = audio.peaks(padded)
     assert pk["active_rms_db"] > pk["rms_db"] + 3.0
 
-    # 3. Transcribe BPM + C major melody (C5-E5-G5-C5 on quarter-note 120 BPM pulses)
+    # 2. Transcribe BPM + C major melody (C5-E5-G5-C5 on quarter-note 120 BPM pulses)
     n_beat = int(FS * 0.5)
     t_b = np.arange(n_beat) / FS
     env = np.minimum(1.0, t_b / 0.01) * np.exp(-t_b * 3.5)
@@ -951,3 +1137,48 @@ def test_render_waits_for_a_file_fl_still_holds(tmp_path, monkeypatch):
     assert len(calls) == 4 and naps == [0.5, 0.5, 0.5]
     calls.clear()
     assert render._wait_readable(wav, naps.append, tries=2) is False
+
+
+def _two_channels(seconds=3.3, seed=7):
+    from scipy import signal
+
+    rng = np.random.default_rng(seed)
+    t = np.arange(int(seconds * 44100)) / 44100
+    left = np.sin(2 * np.pi * 220 * t) + 0.1 * rng.normal(size=len(t))
+    right = 0.8 * np.sin(2 * np.pi * 220 * t + 0.3) + 0.05 * rng.normal(size=len(t))
+    return np.stack([left, right], 1).astype("float32"), signal
+
+
+def test_the_block_welch_is_scipys_welch():
+    x, signal = _two_channels()
+    freqs, power = audio._psd(x, 44100, 8192)
+    ref_f, ref_p = signal.welch(x.mean(axis=1, dtype="float64"), 44100, nperseg=8192)
+    assert np.allclose(freqs, ref_f) and np.allclose(power, ref_p, rtol=1e-5, atol=0)
+    _, short = audio._psd(x[:3000], 44100, 4096)
+    _, short_ref = signal.welch(x[:3000].mean(axis=1, dtype="float64"), 44100, nperseg=3000)
+    assert np.allclose(short, short_ref, rtol=1e-5, atol=0)
+
+
+def test_the_block_stereo_is_the_whole_file_formula():
+    x, signal = _two_channels()
+    left, right = x[:, 0].astype("float64"), x[:, 1].astype("float64")
+    mid, side = (left + right) / 2, (left - right) / 2
+    sos = signal.butter(4, 120, "lowpass", fs=44100, output="sos")
+    low_mid, low_side = signal.sosfilt(sos, mid), signal.sosfilt(sos, side)
+    db = lambda a, b: 10 * math.log10(a / b)  # noqa: E731
+    got = audio.stereo(x, 44100)
+    assert got["side_db"] == pytest.approx(db((side**2).sum(), (mid**2).sum()), abs=0.05)
+    assert got["low_side_db"] == pytest.approx(
+        db((low_side**2).sum(), (low_mid**2).sum()), abs=0.05
+    )
+    loss = db((mid**2).mean(), ((left**2).mean() + (right**2).mean()) / 2)
+    assert got["mono_loss_db"] == pytest.approx(loss, abs=0.05)
+    assert got["corr"] == pytest.approx(np.corrcoef(left, right)[0, 1], abs=0.01)
+
+
+def test_a_master_is_the_one_named_master_of_its_set(tmp_path):
+    names = ["Song_Master", "Song_Sub_Master", "Song_Drum Master", "Song_Kick"]
+    files = [tmp_path / f"{name}.wav" for name in names]
+    assert [f.stem for f in files if audio.is_master(f, files)] == ["Song_Master"]
+    assert audio.is_master(tmp_path / "master.wav")
+    assert not audio.is_master(tmp_path / "Sub_Master.wav")

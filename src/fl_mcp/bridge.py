@@ -40,6 +40,7 @@ BOX_MIN, BOX_MAX = 96, 4_000_000
 ECHO_GAP_MIN, ECHO_GAP_PER_CC, ECHO_GAP_MAX = 0.003, 0.00012, 0.06
 FRAMES_KEPT = 8  # of the answers that nobody waits for
 TURN_S = 20.0  # how long to wait for other processes that use the port
+ABSENT_S = 0.5  # without an answer for this long: look whether FL Studio runs at all
 DEFAULT_PORT = "FL MCP"
 
 
@@ -246,6 +247,24 @@ def _window_state(hwnd: int) -> str:
     return "" if u32.IsWindowEnabled(hwnd) else "blocked"
 
 
+def _midi_fix() -> str:
+    """The next step for a computer without a working MIDI library."""
+    if sys.platform == "win32":
+        return (
+            "Install loopMIDI, or run `fl-mcp onboard --install-midi` to have it installed with "
+            "winget; then restart FL Studio and run `fl-mcp doctor`."
+        )
+    if sys.platform == "darwin":
+        return (
+            "Open Audio MIDI Setup, choose Window > Show MIDI Studio, double-click IAC Driver and "
+            "tick Device is online; then run `fl-mcp doctor`."
+        )
+    return (
+        "The MIDI library needs ALSA: on Debian or Ubuntu run `sudo apt install libasound2-dev`, "
+        "then `pip install --force-reinstall python-rtmidi`; then run `fl-mcp doctor`."
+    )
+
+
 def _fl_window_hint() -> str:
     """What FL Studio's windows say about a missing answer: not running, busy or asking."""
     if sys.platform != "win32":
@@ -290,6 +309,13 @@ class Bridge:
 
     echo_gap = True  # False where the answer does not come back to FL (the test loopback)
 
+    @staticmethod
+    def _absent() -> bool:
+        """No FL Studio runs here, so no answer can come. Only Windows tells for sure."""
+        from fl_mcp import install
+
+        return sys.platform == "win32" and not install.is_fl_running()
+
     def __init__(self, port: str | None = None, timeout: float | None = None) -> None:
         self.port = port or os.environ.get("FL_MCP_PORT") or DEFAULT_PORT
         self.timeout = timeout or _env_float("FL_MCP_TIMEOUT", 2.5)
@@ -317,7 +343,7 @@ class Bridge:
 
             outs, ins = mido.get_output_names(), mido.get_input_names()
         except Exception as exc:
-            raise FLError(f"MIDI backend unavailable: {exc}") from exc
+            raise FLError(f"MIDI backend unavailable: {exc}. {_midi_fix()}") from exc
         out_name, in_name = find_port(outs, self.port), find_port(ins, self.port)
         try:
             if out_name and in_name:
@@ -515,7 +541,10 @@ class Bridge:
                 res=res,
             )
 
+        absent = None  # not looked yet
         for _ in range(2):
+            if absent:
+                break
             attempts += 1
             while not self._frames.empty():
                 self._frames.get_nowait()
@@ -533,9 +562,15 @@ class Bridge:
             end = time.monotonic() + wait
             while (left := end - time.monotonic()) > 0:
                 try:
-                    got, data = self._frames.get(timeout=left)
+                    got, data = self._frames.get(
+                        timeout=min(left, ABSENT_S) if absent is None else left
+                    )
                 except queue.Empty:
-                    break
+                    if absent is None:
+                        absent = self._absent()
+                    if absent:
+                        break
+                    continue
                 if got != fid:
                     continue
                 if data is None:
@@ -565,6 +600,14 @@ class Bridge:
                 msg = str(res.get("e") or "unknown FL Studio error")
                 finish(ok=False, error=msg)
                 raise FLError(msg)
+        if absent:
+            msg = (
+                "No answer from FL Studio: it is not running, so nothing was changed. Start it, "
+                "open the project and call again. Files need no FL: fl_produce (make, flp, score, "
+                "arrange, midi, diff), fl_audio, fl_library and fl_api."
+            )
+            finish(ok=False, error=msg)
+            raise FLError(msg)
         hint = _fl_window_hint()
         msg = (
             f"No answer from FL Studio on MIDI port '{self.port}'.{hint} Check: FL Studio is "

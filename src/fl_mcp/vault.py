@@ -338,8 +338,11 @@ def _is_whole(item: dict[str, Any], dest: Path, least: int) -> bool:
 def _put(dest: Path, data: bytes) -> None:
     """Write a file so that a stop halfway leaves no part of it under its name."""
     part = dest.with_name(dest.name + ".part")
-    part.write_bytes(data)
-    part.replace(dest)
+    try:
+        part.write_bytes(data)
+        part.replace(dest)
+    finally:
+        part.unlink(missing_ok=True)
 
 
 def _generate_default_midi(midi_dir: Path) -> int:
@@ -536,7 +539,7 @@ def _fetch_wavs(
             if blob[:4] != b"RIFF":
                 raise ValueError("not a WAV file")
             dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(blob)
+            _put(dest, blob)
         except Exception as exc:
             return "", f"{name}: {exc}"
         return name, ""

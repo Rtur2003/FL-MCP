@@ -235,6 +235,19 @@ def _time_stretch(np: Any, x: Any, fs: int, rate: float, semitones: float = 0.0)
         return _resample(np, _wsola(np, x, fs, rate / ratio), ratio)
 
 
+def _rms(np: Any, x: Any, n: int) -> Any:
+    return np.sqrt(np.convolve(x.astype("float64") ** 2, np.ones(n) / n, mode="same"))
+
+
+def _peak(np: Any, x: Any, n: int) -> Any:
+    env = np.abs(x.astype("float64"))
+    pad = np.pad(env, n // 2)
+    out = env.copy()
+    for k in range(n):
+        out = np.maximum(out, pad[k : k + len(env)])
+    return out
+
+
 def find_onsets(mono: Any, fs: int, sensitivity: str = "medium", min_ms: float = 60.0) -> list[int]:
     """Sample positions where a new sound starts, from spectral flux."""
     np, signal, _ = audio._libs()
@@ -272,22 +285,34 @@ def find_onsets(mono: Any, fs: int, sensitivity: str = "medium", min_ms: float =
             continue
         if all(abs(i - j) >= gap for j in picked):
             picked.append(i)
-    # The flux frame is 23 ms wide; the cut goes where the level climbs fastest inside it,
-    # so a slice does not start with the tail of the hit before.
-    env = np.abs(mono)
-    smooth = max(2, int(fs * 0.001))
+    # Log scaling makes the flux peak as soon as a hit enters the frame, so the hit lies
+    # anywhere from the frame's middle to just past its end. A hit is a rise: a decaying tail
+    # of an earlier hit is not one, so the level must be at least 1.3 times higher just after
+    # the point than just before it, unless the flux is strong (a new note on a steady level).
+    # The cut is where the level rises fastest in the frame
+    # around the flux peak, taken on the peak envelope and on the RMS, whichever is earlier.
+    slow_n = max(2, int(fs * 0.02))
+    fast_n = max(2, int(fs * 0.001))
     lag = max(2, int(fs * 0.002))
     out: list[int] = []
     for i in sorted(picked):
-        # Log scaling makes the flux peak as soon as a hit enters the frame, so the hit lies
-        # anywhere from the frame's middle to just past its end.
         centre = (i + 1) * hop + win // 2
-        a, b = max(smooth, centre - win // 2), min(len(mono), centre + win // 2 + hop)
-        local = np.convolve(env[a - smooth : b], np.ones(smooth) / smooth, mode="valid")[1:]
-        if len(local) <= lag:
-            out.append(centre)
+        a, b = max(0, centre - win // 2 - slow_n), min(len(mono), centre + win // 2 + hop + slow_n)
+        seg = mono[a:b]
+        rel = centre - a
+        slow = _rms(np, seg, slow_n)
+        before, after = slow[max(0, rel - slow_n) : rel], slow[rel : rel + 2 * slow_n]
+        rising = len(before) and len(after) and after.max() >= 1.3 * (before.min() + 1e-4)
+        if not rising and flux[i] < 0.5:
             continue
-        out.append(a + int(np.argmax(local[lag:] - local[:-lag])))
+        lo, hi = max(0, rel - win), min(len(seg) - lag, rel + win // 2 + hop)
+        if hi <= lo:
+            continue
+        cuts = []
+        for env in (_peak(np, seg, fast_n), _rms(np, seg, fast_n)):
+            rise = env[lo + lag : hi + lag] - env[lo:hi]
+            cuts.append(lo + int(np.argmax(rise)))
+        out.append(a + min(cuts) + lag // 2)
     apart = int(min_ms / 1000.0 * fs)
     kept: list[int] = []
     for at in out:
@@ -485,7 +510,9 @@ def _op_order(ctx: _Ctx, x: Any, op: dict[str, Any]) -> Any:
 def _op_shuffle(ctx: _Ctx, x: Any, op: dict[str, Any]) -> Any:
     np = ctx.np
     count = len(_slices(ctx, x))
-    keep = {int(k) for k in str(op.get("keep", "0")).split(",") if k.strip().isdigit()}
+    keep = op.get("keep", "0")
+    named = keep if isinstance(keep, list) else str(keep).split(",")
+    keep = {int(k) for k in named if str(k).strip().isdigit()}
     rng = np.random.default_rng(int(_num(op, "seed", 1.0) or 1))
     free = [i for i in range(count) if i not in keep]
     mixed = iter(rng.permutation(free).tolist())
@@ -1038,6 +1065,7 @@ def run(
         tempo, origin = loop_tempo(seconds, guess, sure)
     ctx = _Ctx(np, signal, fs, tempo)
     source, table, score_at = x, None, None
+    exports = any(op["op"] == "export" for op in ops)
     for op in ops:
         if op["op"] == "export":
             score_at = (source, list(ctx.cuts or []), ctx.fades, ctx.placed, ctx.bpm)
@@ -1046,6 +1074,9 @@ def run(
             continue
         if op["op"] in ("order", "shuffle"):
             source = x
+        if exports and ctx.cuts and op["op"] in ("pitch", "stretch"):
+            # the cuts move with the audio, so what an export cuts has to move as well
+            source = _OPS[op["op"]](_Ctx(np, signal, fs, ctx.bpm), source, op)
         x = _OPS[op["op"]](ctx, x, op)
         if op["op"] == "slice":
             source, table = x, _slice_table(ctx, x)

@@ -630,6 +630,11 @@ class Desk:
         """Launch FL Studio on the interactive desktop (optionally opening a .flp project)."""
         from fl_mcp import render
 
+        if self.platform != "darwin" and any(self.is_fl(w) for w in self.backend.windows()):
+            raise DeskError(
+                "FL Studio is open already, and a second one would fight it for the MIDI ports"
+                + (": macro=open loads the project into it" if path else "")
+            )
         try:
             return render.launch_fl(path)
         except ValueError as exc:

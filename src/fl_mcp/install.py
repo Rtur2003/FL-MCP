@@ -664,7 +664,7 @@ def bake_piano_roll_script(
                 count=1,
                 flags=re.MULTILINE,
             )
-        script_dst.write_text(updated, encoding="utf-8")
+        paths.write_whole(script_dst, updated)
         return script_dst
     except (OSError, wine.WineError):
         return None

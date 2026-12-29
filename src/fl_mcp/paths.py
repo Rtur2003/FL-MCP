@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Callable
@@ -12,6 +13,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 T = TypeVar("T")
+_SCRATCH = "fl-mcp-scratch-"
 
 
 def patiently(action: Callable[[], T], wait: float = 1.0) -> T:
@@ -42,10 +44,82 @@ def data_dir() -> Path:
     return Path(os.environ.get("FL_MCP_DIR") or Path.home() / ".fl-mcp").expanduser().resolve()
 
 
-def unused(path: Path) -> Path:
-    """`path`, or `path` with a number when a file of that name is already there."""
+def scratch(folder: Path | None = None) -> tempfile.TemporaryDirectory[str]:
+    """A working folder in `folder` or among the computer's own. It goes away with its `with`
+    block; one that a crash left behind goes when the next is made, a day later."""
+    root = folder or Path(tempfile.gettempdir())
+    for old in root.glob(f"{_SCRATCH}*"):
+        try:
+            if time.time() - old.stat().st_mtime > 86400:
+                shutil.rmtree(old, ignore_errors=True)
+        except OSError:
+            continue
+    return tempfile.TemporaryDirectory(prefix=_SCRATCH, dir=root, ignore_cleanup_errors=True)
+
+
+def allowed_dirs() -> list[Path] | None:
+    """The folders that files may be read from and written to: FL_MCP_ALLOWED_DIRS, FL-MCP's own
+    and FL Studio's. None while FL_MCP_ALLOWED_DIRS is not set: any folder."""
+    named = os.environ.get("FL_MCP_ALLOWED_DIRS", "").strip()
+    if not named:
+        return None
+    more = [
+        os.environ.get(k, "") for k in ("FL_MCP_SAMPLES", "FL_MCP_PROJECTS", "FL_MCP_TEMPLATES")
+    ]
+    given = [p for text in (named, *more) for p in text.split(os.pathsep) if p.strip()]
+    installs = [d for d in fl_install_dirs() if not _too_broad(d)]
+    own = [data_dir(), models_dir(), assets_dir(), fl_user_dir(), *installs]
+    return [Path(os.path.realpath(Path(p).expanduser())) for p in (*given, *own)]
+
+
+_DEVICES = frozenset(
+    {"CON", "PRN", "AUX", "NUL", *(f"{n}{i}" for n in ("COM", "LPT") for i in range(1, 10))}
+)
+
+
+def device_name(path: str | Path) -> bool:
+    """True for a Windows device name, also with an extension or a stream: CON, nul.txt, COM1.wav.
+    Reading one waits on the console or a port, so it is never a file. Elsewhere it is one."""
+    return os.name == "nt" and any(
+        re.split(r"[.:]", part, maxsplit=1)[0].rstrip(" ").upper() in _DEVICES
+        for part in Path(path).parts
+    )
+
+
+def _too_broad(folder: Path) -> bool:
+    """A folder that holds the user's home, such as a drive root or the Users folder: allowing it
+    would allow everything in it."""
+    home = Path(os.path.realpath(Path.home()))
+    return home.is_relative_to(os.path.realpath(folder))
+
+
+def allowed(path: str | Path) -> Path:
+    """`path`, when FL_MCP_ALLOWED_DIRS lets this server use it. A link counts as its target."""
+    file = Path(path).expanduser()
+    if device_name(file):
+        raise ValueError(f"{file} is a Windows device name, not a file")
+    folders = allowed_dirs()
+    if folders is not None:
+        real = Path(os.path.realpath(file))
+        if not any(real.is_relative_to(folder) for folder in folders):
+            raise ValueError(
+                f"{file} is in none of the folders this server may use. Its owner sets them with "
+                "FL_MCP_ALLOWED_DIRS"
+            )
+    return file
+
+
+def fl_folder(path: str) -> bool:
+    """Whether a path starts at one of FL's own folders (`%FLStudioFactoryData%/...`), which only
+    FL knows, and stays in it."""
+    return bool(re.match(r"%\w+%[\\/]", path)) and ".." not in re.split(r"[\\/]", path)
+
+
+def unused(path: Path, *also: str) -> Path:
+    """`path`, or `path` with a number when a file of that name is already there. `also` are
+    suffixes of files that get the same name and must not be there either."""
     found, k = path, 1
-    while found.exists():
+    while found.exists() or any(found.with_suffix(suffix).exists() for suffix in also):
         k += 1
         found = path.with_name(f"{path.stem}-{k}{path.suffix}")
     return found
@@ -67,6 +141,8 @@ def read_whole(path: str | Path) -> bytes:
     """A file the user named. A ValueError says in words why it cannot be read."""
     try:
         file = Path(path).expanduser()
+        if device_name(file):
+            raise ValueError(f"{path} is a Windows device name, not a file")
         if file.is_dir():
             raise ValueError(f"{file} is a folder, not a file")
         return file.read_bytes()
@@ -90,6 +166,8 @@ def write_whole(target: Path, text: str) -> None:
     """Replace a text file in one step, so that a crash or a full disk leaves the old one. A link
     stays a link, and the file keeps its line ends and its rights."""
     real = Path(os.path.realpath(target))
+    if device_name(real):
+        raise ValueError(f"{target} is a Windows device name, not a file")
     real.parent.mkdir(parents=True, exist_ok=True)
     newline = None
     if real.exists():
@@ -292,6 +370,8 @@ def diagnostics() -> dict[str, object]:
         "FL_MCP_TEMPLATES",
         "FL_MCP_PROJECTS",
         "FL_MCP_DESKTOP",
+        "FL_MCP_ALLOWED_DIRS",
+        "FL_MCP_MIC",
     )
     user_dir = fl_user_dir()
     installs = fl_install_dirs()

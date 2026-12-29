@@ -258,9 +258,9 @@ class Site:
     @staticmethod
     def _effect(tool: dict) -> tuple[str, str]:
         hints = tool["annotations"]
-        if hints["readOnlyHint"]:
+        if hints.get("readOnlyHint"):
             return "reads", "Only reads"
-        if hints["destructiveHint"]:
+        if hints.get("destructiveHint", True):
             return "deletes", "Can delete or overwrite"
         return "edits", "Makes changes"
 
@@ -348,7 +348,7 @@ class Site:
             schema = tool["inputSchema"]
             choice = self._choice(tool)
             facts = effect
-            if tool["annotations"]["idempotentHint"] and light != "reads":
+            if tool["annotations"].get("idempotentHint") and light != "reads":
                 facts += ". The same call twice does nothing more"
             page.headings.append((2, name, name))
             page.entries.append([name, "Tool", f"{page.path}#{name}", "tool", tool["description"]])

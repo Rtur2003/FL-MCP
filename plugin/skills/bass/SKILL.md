@@ -29,6 +29,8 @@ One element owns everything under 100 Hz, it is mono, and it agrees with the kic
 
 - Keep it in key: `transform="snap:A minor"` moves every note to the scale.
 - Glides: a fifth element marks a slide note, `[45,3,1,100,{"slide":true}]`. Put it over the end of the note it bends; an octave up is the classic 808 move. `{"porta":true}` glides from the note before.
+- From chords: `fl_notes channel=<bass> chords="Am7@0:4, Fmaj7@4:4" transform="bass=octave"` writes the line under them (`root`, `octave`, `fifth` or `walk`, with `:1/8` for the note length).
+- From a recording: `fl_audio action=transcribe path=<bass.wav> ops=bass` returns the notes for `notes=`.
 - Tighten or loosen: `transform="legato"` closes gaps, `transform="humanize:8"` varies velocity.
 
 Notes are queued; they arrive when the user runs Tools > Scripting > FL MCP in the piano roll, or with `apply=true` when `fl_desk` is on. Check with `fl_notes read=true`.

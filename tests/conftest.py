@@ -22,6 +22,7 @@ def no_real_menu(monkeypatch):
 def no_real_window(monkeypatch):
     # an open FL Studio would give its project's name to the fake one
     monkeypatch.setattr("fl_mcp.capture.fl_windows", lambda: [])
+    monkeypatch.setattr("fl_mcp.tap.program", lambda: None)
 
 
 @pytest.fixture(autouse=True)

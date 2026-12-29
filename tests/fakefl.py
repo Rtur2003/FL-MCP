@@ -824,10 +824,13 @@ class FakeFL:
         return position in self._ch(index, useGlobalIndex)["steps"].setdefault(self.pat, set())
 
     def channels_setGridBit(self, index, position, value, useGlobalIndex):
-        steps = self._ch(index, useGlobalIndex)["steps"].setdefault(self.pat, set())
+        ch = self._ch(index, useGlobalIndex)
+        steps = ch["steps"].setdefault(self.pat, set())
         if value and position >= self.step_limit:
             return  # FL ignores steps beyond the pattern
         (steps.add if value else steps.discard)(position)
+        if not value:  # the note is gone, and what it was set to with it
+            ch["sp"] = {k: v for k, v in ch["sp"].items() if k[:2] != (self.pat, position)}
         self.pats.setdefault(self.pat, self._pattern(self.pat))
 
     def channels_setStepParameterByIndex(self, index, patNum, step, param, value, useGlobalIndex):
@@ -1095,6 +1098,10 @@ class LoopbackBridge(Bridge):
         self.tamper = None
         self.fake = fake
         fake.out_hook = self._from_fl
+
+    @staticmethod
+    def _absent():
+        return False
 
     def _open(self):
         self._out = object()

@@ -7,6 +7,7 @@ from pathlib import Path
 
 import mido
 import pytest
+from mcp.server.mcpserver.exceptions import ToolError
 
 from fl_mcp import deliver, flp, server
 from fl_mcp.music import reference
@@ -289,3 +290,73 @@ def test_a_score_in_beats_is_delivered_in_its_own_tempo(tmp_path):
             tempi.append((at / mid.ticks_per_beat, round(mido.tempo2bpm(msg.tempo))))
     assert notes == [(0, 60), (16, 64), (80, 65)]
     assert tempi == [(0, 60), (16, 120)]
+
+
+def in_short(**channel):
+    score = {"tempo": 120, "time_unit": "beats", "channels": [{"name": "Keys", **channel}]}
+    return scores.written(score)["channels"][0]
+
+
+def test_a_channel_can_give_its_notes_in_short():
+    keys = in_short(chords="Am@0:4, F@4:4", transform="bass=root:1/4", insert=2)
+    assert keys["insert"] == 2 and not {"chords", "transform"} & set(keys)
+    assert [e[2] for e in keys["events"]] == [33] * 4 + [29] * 4
+    assert keys["events"][1] == [1.0, 0.95, 33, 88]
+    kick = in_short(grid=["z...*3", "z.x."], note=36)["events"]
+    assert [e[0] for e in kick] == [0, 1, 2, 3, 3.5]
+    assert kick[0] == [0, 0.25, 36, 127] and kick[-1][3] == 120
+    both = in_short(events=[[0, 1, 60, 90]], transform="transpose=12")
+    assert both["events"] == [[0, 1, 72, 90]]
+
+
+def test_short_notes_follow_the_tempo_of_a_score_in_seconds():
+    score = {"tempo": 90, "channels": [{"name": "Keys", "chords": "C@3:3"}]}
+    event = scores.written(score)["channels"][0]["events"][0]
+    assert event[:3] == [pytest.approx(2.0), pytest.approx(2.0), 60]
+    score["tempo_map"] = [[4, 100]]
+    with pytest.raises(ValueError, match=r'channels\[0\] \(Keys\): .*"time_unit": "beats"'):
+        scores.written(score)
+
+
+@pytest.mark.parametrize(
+    ("channel", "message"),
+    [
+        ({"chords": "H@0:4"}, r"channels\[0\] \(Keys\): unknown"),
+        ({"grid": "x!"}, r"channels\[0\] \(Keys\): a grid is"),
+        ({"events": [[0, 1, 60]], "transform": "dance"}, "unknown transform 'dance'"),
+        ({"events": [["a", 1, 60]], "transform": "reverse"}, r"channels\[0\] \(Keys\): "),
+    ],
+)
+def test_short_notes_that_are_wrong_are_named_by_their_place(tmp_path, channel, message):
+    score = {"time_unit": "beats", "channels": [{"name": "Keys", "sf2": "C:/x.sf2", **channel}]}
+    with pytest.raises(flp.FlpError, match=message):
+        flp.build_from_score(_make_sf_template(tmp_path / "t.flp"), score, tmp_path / "o.flp")
+
+
+@pytest.mark.anyio
+async def test_a_score_can_be_given_as_it_is(tmp_path, monkeypatch):
+    base = _make_sf_template(tmp_path / "t.flp")
+    (tmp_path / "x.sf2").write_bytes(b"sf")
+    keys = {"name": "Keys", "sf2": str(tmp_path / "x.sf2"), "chords": "C@0:4"}
+    score = {"tempo": 100, "time_unit": "beats", "channels": [keys]}
+    made = json.loads(await server.fl_produce("score", template=str(base), plan=json.dumps(score)))
+    assert json.loads(Path(made["score"]).read_text(encoding="utf-8")) == score
+    assert sum(map(len, flp.Flp.open(made["file"]).song_notes().values())) == 3
+    with pytest.raises(ToolError, match="no whole JSON object"):
+        await server.fl_produce("score", template=str(base), plan='{"tempo": 1')
+
+
+def test_short_notes_count_the_bars_of_the_score():
+    def notes(signatures, **channel):
+        score = {"time_unit": "beats", "time_signatures": signatures, "channels": [channel]}
+        return scores.written(score)["channels"][0]["events"]
+
+    waltz = notes([[0, 3, 4]], chords="C@1|1:3, F@2|1:1/8")
+    assert {e[0] for e in waltz} == {0, 3} and waltz[-1][1] == 0.5  # an eighth is an eighth
+    assert [e[0] for e in notes([[0, 6, 8]], grid="x...", transform="reverse")] == [2.75]
+    with pytest.raises(ValueError, match="here they change"):
+        notes([[0, 3, 4], [12, 4, 4]], chords="C@1|1:3")
+    with pytest.raises(ValueError, match="here they change"):  # 4/4 up to the first signature
+        notes([[8, 3, 4]], chords="C@1|1:3")
+    with pytest.raises(ValueError, match="denominator must be"):
+        notes([[0, 3, 0]], chords="C@1|1:3")

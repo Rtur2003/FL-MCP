@@ -438,6 +438,21 @@ def test_audio_qa_integrity_detects_abrupt_cut_dropout_and_lead_silence(tmp_path
     assert any("abrupt note-off cut" in a for a in rep["advice"])
 
 
+def test_a_drum_that_falls_fast_is_no_cut_note(tmp_path):
+    np = pytest.importorskip("numpy")
+    fs = 48000
+    t = np.arange(fs // 2) / fs
+    kick = 0.8 * np.sin(2 * np.pi * 55 * t) * np.exp(-t * 60)  # 20 dB in 40 ms
+    loop = np.tile(kick, 16)
+    stereo = np.stack([loop, loop], axis=1)
+    assert audio._qa_integrity_samples(stereo, fs)["abrupt_cuts"] == []
+    held = 0.5 * np.sin(2 * np.pi * 440 * t) * (t < 0.3)
+    stops = np.tile(held, 16)
+    found = audio._qa_integrity_samples(np.stack([stops, stops], axis=1), fs)
+    assert len(found["abrupt_cuts"]) >= 14
+    assert found["ok"] is False
+
+
 def test_capture_module_surface_and_gfxcapture_filtergraph():
     assert callable(capture.capture_fl_video)
     assert callable(capture.set_fl_app_mute)

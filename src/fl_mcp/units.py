@@ -1,9 +1,18 @@
 """The compact `settings` syntax of fl_param: 'Threshold=-18 dB, Ratio=4:1, Gain=0.6'."""
 
 import re
+import unicodedata
 
 NUMBER = re.compile(r"[-+]?(\d+\.?\d*|\.\d+)")
 MAX_ITEMS = 40
+
+
+def plain(text: str) -> str:
+    """Text in small letters without accents and signs, for finding words in it: 'Yaylılar (2)' ->
+    'yaylilar 2'."""
+    bare = unicodedata.normalize("NFKD", text.replace("\u0131", "i"))
+    bare = "".join(c for c in bare if not unicodedata.combining(c))
+    return re.sub(r"[^a-z0-9]+", " ", bare.lower()).strip()
 
 
 def point(text: str) -> str:
@@ -74,7 +83,7 @@ _FIRST_NUMBER = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)")
 
 def parse_value(text: str) -> tuple[float, str] | None:
     """'2.5 kHz' -> (2500.0, 'hz'); '-6 dB' -> (-6.0, 'db'); 'Off' -> None."""
-    s = str(text).strip()
+    s = point(str(text).strip())
     if not s:
         return None
     low = s.lower()

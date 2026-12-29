@@ -8,6 +8,7 @@ not at all, which is reported rather than hidden."""
 import contextlib
 import ctypes
 import itertools
+import math
 import os
 import re
 import shlex
@@ -17,16 +18,16 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Sequence
 from ctypes import wintypes
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
 
 from fl_mcp import flp as flpfile
-from fl_mcp import paths, wine
+from fl_mcp import jobs, locks, paths, samplefile, wine
 
 FORMATS = ("wav", "mp3", "ogg", "flac")
-EXPORT_FORMATS = (*FORMATS, "mid", "zip")
 _RENDER_DIR_LOCK = threading.Lock()
 _RENDER_SEQ = itertools.count(1)
 _DESK_SEQ = itertools.count(1)
@@ -35,6 +36,7 @@ _SW_HIDE = 0
 _SW_SHOWNORMAL = 1
 _CREATE_NO_WINDOW = 0x08000000
 _BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
+_PRIORITIES = {"idle": 0x00000040, "below": _BELOW_NORMAL_PRIORITY_CLASS, "normal": 0x00000020}
 _DESKTOP_ALL = 0x000F01FF
 _WAIT_OBJECT_0 = 0x00000000
 _KILL_ON_JOB_CLOSE = 0x00002000
@@ -49,8 +51,18 @@ _DIALOG_TRIES = 8  # a dialog that is still there after this many looks does not
 _FL_CRASHED = 0x0EEDFADE  # an unhandled Delphi exception: copies that start together can die of it
 _STARTS = 3
 _STILL_LOOKS = 30  # FL exits when its file is whole; if it stays open, the file must rest this long
+_TIMEOUT_S = 900.0  # without a file, or without a byte more in it
+_LOADS_S = 60.0  # what the start of FL may add to the first file
+_STARVED = 0.6  # of one core: a render that gets less waits for other programs
+_BARS = re.compile(r"(\d+)/(\d+)\s*$")  # FL's title while it renders: "Rendering: 42/400"
 _SILENT = 10 ** (-70 / 20)
 _GAP_S = 4  # a silence this long inside a song is no pause any more
+# Plugins that load their samples while the song already plays. A render is faster than real time,
+# so without a lead-in the first 5 to 47 s of FL Keys were silent (FL 25.2.5). The cut needs a
+# format that loses nothing when it is written again.
+_LATE = {"fl keys"}
+_LEAD_S = 60.0
+_EXACT = ("wav", "flac")
 
 
 class _STARTUPINFOW(ctypes.Structure):
@@ -182,12 +194,29 @@ class _DesktopProcess:
         u32.EnumDesktopWindows(wintypes.HANDLE(self.hdesk), kind(look), wintypes.LPARAM(0))
         return out
 
-    def close_dialogs(self) -> list[tuple[int, str]]:
+    def bars(self, windows: list[tuple[int, str, str, bool]]) -> tuple[int, int] | None:
+        """(bar, bars of the song) that FL's main window shows while it renders."""
+        titles = (title for _, name, title, _ in windows if name == _FL_MAIN)
+        hit = next((m for t in titles if (m := _BARS.search(t))), None)
+        return (int(hit[1]), int(hit[2])) if hit and int(hit[2]) else None
+
+    def cpu_seconds(self) -> float:
+        """The processor time FL has used so far."""
+        spent = [wintypes.FILETIME() for _ in range(4)]
+        if self._closed or not ctypes.windll.kernel32.GetProcessTimes(
+            wintypes.HANDLE(self.hproc), *map(ctypes.byref, spent)
+        ):
+            return 0.0
+        return sum((t.dwHighDateTime << 32 | t.dwLowDateTime) / 1e7 for t in spent[2:])
+
+    def close_dialogs(
+        self, found: list[tuple[int, str, str, bool]] | None = None
+    ) -> list[tuple[int, str]]:
         """Close the message boxes FL waits on, where nobody can see them; (handle, title) each.
 
         FL's main window is disabled while one is open. A dialog window that shows while it is
         enabled belongs to a plugin and is left alone. Closing answers "cancel"."""
-        found = self.windows()
+        found = self.windows() if found is None else found
         if any(name == _FL_MAIN and enabled for _, name, _, enabled in found):
             return []
         closed = []
@@ -265,10 +294,20 @@ def _hidden_startupinfo(desktop: str | None = None) -> _STARTUPINFOW:
     return si
 
 
+def _priority() -> int:
+    """Below normal, so that a render leaves the computer to its user. On a busy one that can
+    take many times as long; FL_MCP_RENDER_PRIORITY=normal gives FL its full share."""
+    name = os.environ.get("FL_MCP_RENDER_PRIORITY", "").strip().lower() or "below"
+    if name not in _PRIORITIES:
+        raise ValueError(f"FL_MCP_RENDER_PRIORITY must be one of {', '.join(_PRIORITIES)}")
+    return _PRIORITIES[name]
+
+
 def hidden_popen(cmd: str, *, isolated_desktop: bool = True) -> Any:
     """Spawn `cmd` without showing a window or flashing on the user's active desktop."""
     if sys.platform != "win32":
         return subprocess.Popen(shlex.split(cmd))
+    flags = _CREATE_NO_WINDOW | _priority()
     if isolated_desktop:
         u32 = ctypes.windll.user32
         k32 = ctypes.windll.kernel32
@@ -284,7 +323,7 @@ def hidden_popen(cmd: str, *, isolated_desktop: bool = True) -> Any:
                 None,
                 None,
                 False,
-                _CREATE_NO_WINDOW | _BELOW_NORMAL_PRIORITY_CLASS,
+                flags,
                 None,
                 None,
                 ctypes.byref(si),
@@ -304,7 +343,7 @@ def hidden_popen(cmd: str, *, isolated_desktop: bool = True) -> Any:
     return subprocess.Popen(
         cmd,
         startupinfo=si_sub,
-        creationflags=_CREATE_NO_WINDOW | _BELOW_NORMAL_PRIORITY_CLASS,
+        creationflags=flags,
     )
 
 
@@ -476,26 +515,35 @@ def status() -> dict[str, Any]:
         "fl_exe": str(exe) if exe else None,
         "command_line_render": exe is not None,
         "recent_project": str(project) if project else None,
+        "kept": _kept(paths.data_dir() / "renders"),
     }
 
 
-def _siblings(project: Path) -> list[Path]:
-    """Other projects FL's folder render would also pick up (its Backup folder is skipped)."""
-    out = []
-    for f in project.parent.rglob("*.flp"):
-        inside = {part.lower() for part in f.relative_to(project.parent).parts[:-1]}
-        if f != project and "backup" not in inside:
-            out.append(f)
-    return out
+def _kept(folder: Path) -> dict[str, Any]:
+    """What the renders that nobody deleted take up."""
+    sizes = [f.stat().st_size for f in folder.rglob("*") if f.is_file()]
+    return {"folder": str(folder), "files": len(sizes), "mb": round(sum(sizes) / 1e6)}
 
 
-def _mode(fmt: str) -> str:
-    return {"mid": "/M", "zip": "/Z"}.get(fmt, f"/E{fmt}")
+def _alone(project: Path) -> bool:
+    """Whether FL's folder render finds only this project (it skips Backup folders). A folder
+    with more than a thousand others in it, such as a home or a drive, is not walked to its end."""
+    walked = 0
+    for folder, inner, files in os.walk(project.parent):
+        inner[:] = [d for d in inner if d.lower() != "backup"]
+        others = {f.lower() for f in files if f.lower().endswith(".flp")}
+        if Path(folder) == project.parent:
+            others.discard(project.name.lower())
+        walked += len(inner)
+        if others or walked > 1000:
+            return False
+    return True
 
 
 def command_line(exe: Path, fmt: str, source: Path, out: Path) -> str:
-    """FL's documented batch render: /R renders, /E<fmt> or /M (MIDI) or /Z (zipped package)."""
-    return f'"{exe}" /R {_mode(fmt)} /F"{source}" /O"{out}"'
+    """FL's documented batch render. Its /M (MIDI) and /Z (zipped package) write a WAV with /R and
+    nothing without it (FL 24.2), so those two files are made in deliver.py."""
+    return f'"{exe}" /R /E{fmt} /F"{source}" /O"{out}"'
 
 
 def wine_render(
@@ -503,7 +551,7 @@ def wine_render(
 ) -> _WineProcess:
     """The same through Wine. Wine quotes each argument as a whole, which FL reads the same way."""
     folders = [f"/F{wine.for_fl(source)}", f"/O{wine.for_fl(out)}"]
-    return _WineProcess(*wine.command(exe, "/R", _mode(fmt), *folders, hidden=hidden))
+    return _WineProcess(*wine.command(exe, "/R", f"/E{fmt}", *folders, hidden=hidden))
 
 
 def _alloc_render_dir(root: Path, ts: int) -> tuple[Path, Path]:
@@ -514,6 +562,21 @@ def _alloc_render_dir(root: Path, ts: int) -> tuple[Path, Path]:
         out = base / "audio"
         out.mkdir(parents=True, exist_ok=True)
         return base, out
+
+
+def _wait_for_turn(root: Path, sleep: Callable[[float], None]) -> Any:
+    """One hidden FL Studio at a time on a computer, whichever AI client asked for it: two of them
+    take longer than one after the other, and twice the memory. The turn ends when the file that
+    comes back is closed, or its process ends."""
+    file = open(root / "turn.lock", "ab+")  # noqa: SIM115
+    try:
+        while locks.take(file, 0) is False:
+            jobs.say("waits for another render to end")
+            sleep(1.0)
+    except BaseException:  # stopped while it waits: the lock is not kept
+        file.close()
+        raise
+    return file
 
 
 def cleanup_renders(
@@ -576,6 +639,7 @@ def _examine(audio_path: Path, threshold_db: float = -60.0) -> dict[str, Any]:
             return {}
         peak = max(tops)
         out: dict[str, Any] = {
+            "length_s": round(frames / float(fs), 2),
             "start_offset_s": round((frames if first is None else first) / float(fs), 3),
             "peak_db": audio._db(peak),
         }
@@ -604,27 +668,165 @@ def _examine(audio_path: Path, threshold_db: float = -60.0) -> dict[str, Any]:
         return {}
 
 
-def _write_stem_projects(project: Path, folder: Path) -> list[str]:
-    """One copy of a project for each mixer insert that sounds, in which nothing else plays.
+def _ready(song: flpfile.Flp, folder: Path) -> int:
+    """Change a copy of a project for a render: files that only its own `folder` has are named in
+    full, and SoundFonts that are not heard are not loaded. Returns how many it changed."""
+    return song.use_files_beside(folder) + song.drop_unheard_banks()
 
-    FL's command line renders the master only. It does not read "Split mixer tracks" from the
-    export settings (FL 25.2.5), but it renders every project of a folder in one start."""
-    song = flpfile.Flp.open(project)
+
+def _copy(project: Path, folder: Path, always: bool, leads: dict[str, float] | None = None) -> bool:
+    """Put the copy of a project that FL renders into `folder`, if it needs one. With `leads` it
+    may get a lead-in, whose seconds are noted there under the name of the project."""
+    try:
+        song = flpfile.Flp.open(project)
+        changed = _ready(song, project.parent)
+        if leads is not None and _late(song):
+            leads[project.stem] = song.start_later(_LEAD_S)
+            changed += 1
+    except Exception:  # FL may read what this parser does not
+        changed = 0
+    if not (changed or always):
+        return False
+    folder.mkdir(parents=True, exist_ok=True)
+    if changed:
+        (folder / project.name).write_bytes(song.dumps())
+    else:
+        shutil.copy2(project, folder / project.name)
+    return True
+
+
+def _late(song: flpfile.Flp) -> bool:
+    """Whether a plugin of the song would be silent at its start."""
+    return bool(song.generators_on() & _LATE) and song.song_seconds() is not None
+
+
+def _cut(files: list[Path], leads: dict[str, float]) -> None:
+    """Take the lead-in off the start of the files that have one."""
+    for file in files:
+        if file.stem not in leads:
+            continue
+        import soundfile
+
+        short = file.with_name(f"{file.stem}.cut{file.suffix}")
+        try:
+            with soundfile.SoundFile(str(file)) as long:
+                long.seek(round(leads[file.stem] * long.samplerate))
+                with soundfile.SoundFile(
+                    str(short), "w", long.samplerate, long.channels, long.subtype,
+                    format=long.format,
+                ) as out:  # fmt: skip
+                    for block in long.blocks(1 << 16, dtype="float64"):
+                        out.write(block)
+            os.replace(short, file)
+        finally:
+            short.unlink(missing_ok=True)
+        del leads[file.stem]
+
+
+def stem_names(song: flpfile.Flp, title: str) -> dict[int, str]:
+    """What the stem of each mixer insert that sounds is called."""
     names = {n: flpfile._text(e.data) for n, e in song.insert_names().items()}
-    out: list[str] = []
+    out: dict[int, str] = {}
     for insert in song.sounding_inserts():
         name = names.get(insert) or ("Master" if insert == 0 else f"Insert {insert}")
         name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", name).strip(" .") or f"Insert {insert}"
-        name = f"{project.stem}_{name}"
-        if name.lower() in (o.lower() for o in out):
+        name = f"{title}_{name}"
+        while name.lower() in (o.lower() for o in out.values()):
             name += f" {insert}"
-        solo = flpfile.Flp.open(project)
-        solo.solo_insert(insert)
-        (folder / f"{name}.flp").write_bytes(solo.dumps())
-        out.append(name)
+        out[insert] = name
+    return out
+
+
+def _write_stem_projects(
+    project: Path, folder: Path, leads: dict[str, float], only: Collection[int] | None = None
+) -> list[str]:
+    """One copy of a project for each mixer insert that sounds, in which nothing else plays. With
+    `only`, a copy only for those inserts.
+
+    FL's command line renders the master only. It does not read "Split mixer tracks" from the
+    export settings (FL 25.2.5), but it renders every project of a folder in one start."""
+    out = stem_names(flpfile.Flp.open(project), project.stem)
     if not out:
         raise ValueError(f"no stems: no channel of {project.name} is on and has notes or clips")
-    return out
+    chosen = {insert: name for insert, name in out.items() if only is None or insert in only}
+    for insert, name in chosen.items():
+        solo = flpfile.Flp.open(project)
+        solo.solo_insert(insert)
+        _ready(solo, project.parent)
+        if project.stem in leads:  # all of them, so that they stay together to the sample
+            leads[name] = solo.start_later(_LEAD_S)
+        (folder / f"{name}.flp").write_bytes(solo.dumps())
+    return list(chosen.values())
+
+
+def _whole(path: Path) -> bool:
+    """Whether FL is done with a file: it locks the one it writes, and a WAV states its own size
+    only at the end. The lock is not seen from outside Wine."""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(8)
+        size = path.stat().st_size
+    except OSError:
+        return False
+    stated = int.from_bytes(head[4:], "little") + 8
+    return head[:4] != b"RIFF" or size >= 1 << 32 or stated >= size - 1
+
+
+def _too_short(files: list[Path], song: float | None, leads: dict[str, float]) -> str:
+    """Which file ends before the song does, '' when none is known to."""
+    for file in files:
+        if not _whole(file):
+            return f"{file.name} was not finished"
+        try:
+            frames, rate = samplefile.length(file)
+        except Exception:
+            continue  # no soundfile, or a format it cannot read
+        seconds = frames / rate - leads.get(file.stem, 0.0)
+        if song and seconds < song - max(1.0, song / 50):
+            return f"{file.name} is {seconds:.0f} s long, the song {song:.0f} s"
+    return ""
+
+
+def whole(file: Path, project: Path) -> bool:
+    """Whether a file has all of a project's song."""
+    return not _too_short([file], _facts(project)[0], {})
+
+
+def _tell(bars: tuple[int, int] | None, files: int, of: int) -> None:
+    """How far a render is, for the client that waits. FL writes `files` files of `of`."""
+    if bars is None:
+        jobs.say("FL Studio loads the project" if not files else "FL Studio renders")
+        return
+    which = f", file {max(1, files)} of {of}" if of > 1 else ""
+    share = (max(0, files - 1) + min(1.0, bars[0] / bars[1])) / of
+    jobs.say(f"FL Studio renders bar {bars[0]} of {bars[1]}{which}", share)
+
+
+def _list(names: list[str], most: int = 8) -> str:
+    more = f" and {len(names) - most} more" if len(names) > most else ""
+    return ", ".join(names[:most]) + more
+
+
+def _env_seconds(name: str, default: float) -> float:
+    given = os.environ.get(name, "").strip()
+    try:
+        seconds = float(given or default)
+    except ValueError:
+        seconds = -1.0
+    if not 1 <= seconds < math.inf:
+        raise ValueError(f"{name} must be a number of seconds, not {given!r}")
+    return seconds
+
+
+def _facts(project: Path) -> tuple[float | None, list[str], bool]:
+    """The length of a project's song, the files it needs that are not there, and whether one of
+    its plugins loads too late for a render."""
+    try:
+        song = flpfile.Flp.open(project)
+        song.use_files_beside(project.parent)
+        return song.song_seconds(), song.missing_files(), _late(song)
+    except Exception:  # FL may read what this parser does not
+        return None, [], False
 
 
 def _wait_readable(path: Path, sleep: Callable[[float], None], tries: int = 20) -> bool:
@@ -639,10 +841,18 @@ def _wait_readable(path: Path, sleep: Callable[[float], None], tries: int = 20) 
     return False
 
 
+class TooSlow(ValueError):
+    """One file of a render took longer than `per_file`; `name` is the stem of it."""
+
+    def __init__(self, name: str, seconds: float) -> None:
+        super().__init__(f"{name} was not rendered within {seconds:.0f} s")
+        self.name = name
+
+
 def render(
     flp: str | Path,
     fmt: str = "wav",
-    timeout: float = 900.0,
+    timeout: float | None = None,
     exe: Path | None = None,
     popen: Callable[..., Any] | None = None,
     sleep: Callable[[float], None] = time.sleep,
@@ -655,17 +865,30 @@ def render(
     out_dir: str | Path | None = None,
     keep: bool = True,
     split_mixer: bool = False,
+    beside: Sequence[Path] = (),
+    per_file: float | None = None,
+    only: Collection[int] | None = None,
 ) -> dict[str, Any]:
     """Render one saved project with FL's command line (on a hidden desktop, or under Wine on a
-    screen of its own when xvfb-run is there). `timeout` is for each file: `split_mixer` adds one
-    for each mixer insert that sounds."""
+    screen of its own when xvfb-run is there).
+
+    `timeout` (900 s, or FL_MCP_RENDER_TIMEOUT) is for each file, `split_mixer` adds one for each
+    mixer insert that sounds, and it starts again whenever a file grows. A file that ends before
+    the song does is rendered once more. The projects `beside` it, each with a name of its own,
+    are rendered in the same start of FL; their files come back as `stems`. With `per_file` a
+    file that takes more seconds than that, though it grows, ends the render with `TooSlow`.
+
+    With `split_mixer` and `only` (mixer inserts) the whole song is rendered as always, but the
+    stems only of those inserts: a stem costs as much as a render of the song."""
+    if timeout is None:
+        timeout = _env_seconds("FL_MCP_RENDER_TIMEOUT", _TIMEOUT_S)
+    if only is not None and not split_mixer:
+        raise ValueError("only= picks mixer stems, so it needs split_mixer")
     project = Path(flp).expanduser().resolve()
     if project.suffix.lower() != ".flp" or not project.is_file():
         raise ValueError(f"not an existing .flp project: {project}")
-    if fmt not in EXPORT_FORMATS:
-        raise ValueError(f"format must be one of {', '.join(EXPORT_FORMATS)}")
-    if split_mixer and fmt not in FORMATS:
-        raise ValueError(f"stems are audio: format must be one of {', '.join(FORMATS)}")
+    if fmt not in FORMATS:
+        raise ValueError(f"format must be one of {', '.join(FORMATS)}")
     exe = exe or find_fl()
     if exe is None:
         why = (
@@ -680,19 +903,32 @@ def render(
             "FL Studio is open, and its command-line renderer starts its own copy: save and "
             "close it, then render again"
         )
-    base, temp_out = _alloc_render_dir(workdir or paths.data_dir() / "renders", int(wall()))
+    root = workdir or paths.data_dir() / "renders"
+    base, temp_out = _alloc_render_dir(root, int(wall()))
     out = Path(out_dir).expanduser().resolve() if out_dir is not None else temp_out
-    out.mkdir(parents=True, exist_ok=True)
-    source, copied = project.parent, False
-    if always_copy or split_mixer or _siblings(project):
-        source, copied = base / "project", True
-        source.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(project, source / project.name)
-    started = wall()
-    cmd = command_line(exe, fmt, source, out)
-    parts = (
-        [out / f"{n}.{fmt}" for n in _write_stem_projects(project, source)] if split_mixer else []
-    )
+    try:
+        out.mkdir(parents=True, exist_ok=True)
+        alone = not (always_copy or split_mixer or beside) and _alone(project)
+        # The seconds of silence before the song, by the name of the file that has them
+        leads: dict[str, float] = {}
+        exact = fmt in _EXACT and find_spec("soundfile") is not None
+        copied = _copy(project, base / "project", not alone, leads if exact else None)
+        source = base / "project" if copied else project.parent
+        started = wall()
+        cmd = command_line(exe, fmt, source, out)
+        for other in beside:
+            _copy(other, source, True, leads if exact else None)
+        if split_mixer:
+            names = _write_stem_projects(project, source, leads, only)
+        else:
+            names = [b.stem for b in beside]
+        parts = [out / f"{n}.{fmt}" for n in names]
+        song, missing, late = _facts(project)
+        turn = _wait_for_turn(root, sleep)
+    except BaseException:  # the copies of a render that never starts are not kept
+        if not keep:
+            shutil.rmtree(base, ignore_errors=True)
+        raise
 
     def launch() -> Any:
         if popen is not None:
@@ -703,29 +939,93 @@ def render(
             return wine_render(exe, fmt, source, out, hidden=isolate)
         return subprocess.Popen(shlex.split(cmd))
 
-    proc = launch()
+    try:
+        proc = launch()
+    except BaseException:
+        turn.close()
+        raise
     starts = 1
-    wanted = [
-        out / f"{project.stem}.{fmt}",
-        project.with_suffix(f".{fmt}"),
-    ]  # /O, or beside it
+    wanted = [out / f"{project.stem}.{fmt}"]  # /O, or beside it
+    if not copied:  # beside a project that was copied lies what the user exported
+        wanted.append(project.with_suffix(f".{fmt}"))
     began, last_size, stable = clock(), -1, 0
     deadline = began + timeout * (1 + len(parts))
     finished = False
     code: int | None = None
     exited_grace = 0
+    short = ""  # what was wrong with the length of the first try
+    used = 0.0  # processor time
     dialogs: list[str] = []
     looks: dict[int, int] = {}
+    seen, since = 0, began  # files that FL has begun, and when the last one was
     left: dict[Path, tuple[int, int]] = {}  # what a start that crashed wrote
 
     def state(f: Path) -> tuple[int, int]:
         return f.stat().st_mtime_ns, f.stat().st_size
 
+    def answer(found: Path, stems: list[Path], wrong: str) -> dict[str, Any]:
+        took = clock() - began
+        res: dict[str, Any] = {
+            "audio": str(found),
+            "fmt": fmt,
+            "seconds": round(took, 1),
+            "copied": copied,
+            "isolated_desktop": isinstance(proc, _DesktopProcess) or getattr(proc, "hidden", False),
+        }
+        if starts > 1:
+            res["starts"] = starts
+        if stems:
+            res["stems"] = [str(s) for s in stems]
+        res.update(_examine(found))
+        warnings: list[str] = res.pop("warnings", [])
+        if wrong:
+            warnings.append(
+                f"{wrong}, in two tries: listen to its end. A song whose tempo an "
+                "automation clip changes can be shorter than counted here"
+            )
+        if late and not exact:
+            warnings.append(
+                "FL Keys loads its samples while the song plays, so its first seconds can be "
+                "missing here: render wav or flac, which get a lead-in that is cut off again"
+            )
+        if len(stems) < len(parts):
+            warnings.append(f"FL Studio wrote {len(stems)} of {len(parts)} stems")
+        warnings += [
+            f"the stem {s.name} is silent, though its channels have notes or clips: "
+            "look at their level, sample or plugin"
+            for s in stems
+            if _examine(s).get("peak_db", 0.0) < 20 * math.log10(_SILENT)
+        ]
+        if code:
+            warnings.append(f"FL Studio exited with code {code}: the end may be missing")
+        if dialogs:
+            res["dialogs"] = list(dict.fromkeys(dialogs)) if parts else dialogs
+        if missing:
+            warnings.append(f"not on this computer, so not heard: {_list(missing)}")
+        elif _MISSING in dialogs:
+            warnings.append(
+                "FL did not find files or plugins of the project, so they are not "
+                "heard: fl_produce action=audit names the samples"
+            )
+        if warnings:
+            res["warnings"] = warnings
+        if 0 < used < _STARVED * took and _priority() != _PRIORITIES["normal"]:
+            share = round(100 * used / took)
+            res["slow"] = (
+                f"the audio is right, it only took longer: other programs left FL {share} % of one "
+                "core. Render when they are done, or set FL_MCP_RENDER_PRIORITY=normal (then they "
+                "wait for FL)"
+            )
+        return res
+
     try:
         while clock() < deadline:
             sleep(1.0)
+            bars = None
             if isinstance(proc, _DesktopProcess):
-                shown = proc.close_dialogs()
+                windows = proc.windows()
+                bars = proc.bars(windows)
+                shown = proc.close_dialogs(windows)
                 looks = {hwnd: looks.get(hwnd, 0) + 1 for hwnd, _ in shown}
                 for hwnd, title in shown:
                     if looks[hwnd] == 1:
@@ -736,6 +1036,8 @@ def render(
                             "Open the project in FL Studio, answer it there, save and render "
                             "again"
                         )
+                if clock() - began > 60:
+                    used = proc.cpu_seconds() or used
             found = next(
                 (
                     f
@@ -749,6 +1051,14 @@ def render(
                 for p in parts
                 if p.is_file() and p.stat().st_mtime >= started - 1 and left.get(p) != state(p)
             ]
+            files = [*([found] if found else []), *stems]
+            _tell(bars, len(files), 1 + len(parts))
+            if len(files) != seen:
+                seen, since = len(files), clock()
+            waited = clock() - since - (0 if files else _LOADS_S)
+            if per_file and waited > per_file and (seen <= len(parts) or stable < 1):
+                last = max(files, key=lambda f: f.stat().st_mtime_ns, default=None)
+                raise TooSlow(last.stem if last else project.stem, per_file)
             code = proc.poll()
             if code == (_FL_CRASHED & 0xFF if under_wine else _FL_CRASHED):
                 if starts >= _STARTS:
@@ -756,48 +1066,39 @@ def render(
                         f"FL Studio crashed on all {starts} starts (code {code}) and wrote no "
                         "whole file: open the project in FL Studio to see what it fails on"
                     )
-                left.update((f, state(f)) for f in {*stems, *([found] if found else [])})
+                left.update((f, state(f)) for f in files)
                 starts, last_size, stable = starts + 1, -1, 0
                 proc = launch()
                 continue
             if found is not None:
-                size = found.stat().st_size + sum(p.stat().st_size for p in stems)
+                size = sum(f.stat().st_size for f in files)
                 stable = stable + 1 if size == last_size else 0
+                if size > last_size:
+                    deadline = max(deadline, clock() + timeout)
                 last_size = size
                 if code is not None and stable >= _DIALOG_TRIES and not size:
                     raise ValueError(f"FL Studio exited (code {code}) and left an empty file")
-                whole = code is not None or len(stems) == len(parts)
-                if size and whole and stable >= (_STILL_LOOKS if code is None else 1):
-                    finished = True
-                    res: dict[str, Any] = {
-                        "audio": str(found),
-                        "fmt": fmt,
-                        "seconds": round(clock() - began, 1),
-                        "copied": copied,
-                        "isolated_desktop": isinstance(proc, _DesktopProcess)
-                        or getattr(proc, "hidden", False),
-                    }
-                    if starts > 1:
-                        res["starts"] = starts
-                    if stems:
-                        res["stems"] = [str(s) for s in stems]
+                done = code is not None or len(stems) == len(parts) and all(map(_whole, files))
+                if size and done and stable >= (_STILL_LOOKS if code is None else 1):
                     _wait_readable(found, sleep)
-                    res.update(_examine(found))
-                    if len(stems) < len(parts):
-                        res.setdefault("warnings", []).append(
-                            f"FL Studio wrote {len(stems)} of {len(parts)} stems"
+                    wrong = _too_short(files, song, leads)
+                    if wrong and not short:
+                        short = wrong
+                        if code is None and hasattr(proc, "terminate"):
+                            proc.terminate()
+                        left.update((f, state(f)) for f in files)
+                        starts, last_size, stable = starts + 1, -1, 0
+                        deadline = clock() + timeout * (1 + len(parts))
+                        proc = launch()
+                        continue
+                    if wrong and not all(map(_whole, files)):
+                        raise ValueError(
+                            f"FL Studio ended twice before its render was done (exit code {code}): "
+                            f"{wrong}. Open the project in FL Studio to see what it fails on"
                         )
-                    if code:
-                        res.setdefault("warnings", []).append(
-                            f"FL Studio exited with code {code}: the end may be missing"
-                        )
-                    if dialogs:
-                        res["dialogs"] = list(dict.fromkeys(dialogs)) if parts else dialogs
-                    if _MISSING in dialogs:
-                        res.setdefault("warnings", []).append(
-                            "FL did not find files or plugins of the project, so they are not "
-                            "heard: fl_produce action=audit names the samples"
-                        )
+                    _cut(files, leads)
+                    finished = True
+                    res = answer(found, stems, wrong)
                     if not keep and out_dir is not None and base != out:
                         shutil.rmtree(base, ignore_errors=True)
                     return res
@@ -810,9 +1111,9 @@ def render(
                         "FL Studio exited (code 0) without writing audio — another FL "
                         "instance may have absorbed the launch or export failed"
                     )
-        if parts and found is not None:
+        if found is not None:
             raise ValueError(
-                f"FL Studio wrote {1 + len(stems)} of {1 + len(parts)} files in "
+                f"FL Studio wrote {len(files)} of {1 + len(parts)} files in "
                 f"{clock() - began:.0f} s and did not finish: they are in {out}"
             )
         said = f" FL Studio showed: {', '.join(dialogs)}." if dialogs else ""
@@ -830,5 +1131,11 @@ def render(
                     proc.terminate()
             except Exception:
                 pass
+        turn.close()
+        if not finished and leads:  # the caller may use the files that FL did finish
+            for file in wanted[:1] + parts:
+                with contextlib.suppress(Exception):
+                    if file.stat().st_mtime >= started - 1 and _whole(file):
+                        _cut([file], leads)
         if not finished and not keep:
             shutil.rmtree(base, ignore_errors=True)

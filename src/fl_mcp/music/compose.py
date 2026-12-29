@@ -4,6 +4,7 @@ import hashlib
 import random
 import re
 import secrets
+from collections.abc import Sequence
 from dataclasses import replace
 
 from fl_mcp.music import theory as th
@@ -56,6 +57,12 @@ def tidy_mono(events: list[Ev], end: float) -> list[Ev]:
     return events
 
 
+def clashes(p: int, pcs: list[int]) -> bool:
+    """A semitone or a tritone between a note and a chord it is no part of: the seventh of a
+    chord is a semitone from its root."""
+    return p % 12 not in pcs and any((p - c) % 12 in (1, 6, 11) for c in pcs)
+
+
 class Composer:
     def __init__(
         self,
@@ -67,9 +74,11 @@ class Composer:
         progression: tuple[str, ...],
         energy: float,
         roles: set[str],
+        picks: dict[str, int],
     ) -> None:
         self.g, self.seed, self.tonic, self.scale = g, seed, tonic, scale
         self.family, self.prog, self.energy, self.roles = family, progression, energy, roles
+        self.picks = picks
         self.per = g.chords.per
         self.prev_voicing: dict[str, list[int] | None] = {}
 
@@ -102,11 +111,11 @@ class Composer:
         variants = self.g.drums.get("kick", ())
         if not variants:
             return []
-        vi = (
-            0
-            if bar % 4 == 0
-            else rng.choices(range(len(variants)), [3] + [1] * (len(variants) - 1))[0]
-        )
+        main = self.picks.get("drum:kick", 0)
+        vi = main
+        if bar % 4:
+            weights = [3 if i == main else 1 for i in range(len(variants))]
+            vi = rng.choices(range(len(variants)), weights)[0]
         hits = bar_hits(variants[vi], rng, dens)
         if bar == unit_bars - 1 and rng.random() < 0.22 and len(hits) > 1:
             hits = [h for h in hits if h[0] < 12]  # drop the last beat before the next phrase
@@ -121,30 +130,24 @@ class Composer:
         u: int,
         dens: float,
         prev_kind: str | None,
+        fill: bool = False,
     ) -> list[Ev]:
         variants = self.g.drums[role]
+        main = self.picks.get(f"drum:{role}", 0)
         events: list[Ev] = []
         for bar in range(unit_bars):
             rng = self.rng(role, key, bar)
             last = bar == unit_bars - 1
             if role == "kick":
                 hits = self.kick_hits(key, bar, unit_bars, dens)
-                if sec.kind == "build" and bar == unit_bars - 1 and unit_bars >= 4:
-                    hits = [h for h in hits if h[0] < 8]
             elif sec.kind == "build" and role == self.build_roll_role(sec):
                 hits = self.roll(bar, unit_bars)
             else:
                 alt = len(variants) > 1 and (
                     bar % 4 == 3 or (bar % 2 and rng.random() < 0.25 * (u + 1))
                 )
-                hits = bar_hits(
-                    variants[1 if alt else 0]
-                    if len(variants) < 3
-                    else variants[rng.randrange(len(variants)) if bar % 4 else 0],
-                    rng,
-                    dens,
-                )
-                if last and role in ("snare", "clap") and rng.random() < 0.3 + 0.4 * dens:
+                hits = bar_hits(variants[(main + alt) % len(variants)], rng, dens)
+                if last and role in ("snare", "clap") and (fill or rng.random() < 0.3 + 0.4 * dens):
                     hits = [h for h in hits if h[0] < 12] + [
                         (s, 60 + 15 * i)
                         for i, s in enumerate((12, 13, 14, 15))
@@ -181,7 +184,7 @@ class Composer:
             rng = self.rng("bass", key, bar)
             root_pc, _ = self.chord(bar)
             root = b.lo + (root_pc - b.lo) % 12
-            pat = b.patterns[0] if len(b.patterns) == 1 else b.patterns[1 if bar % 4 == 3 else 0]
+            pat = b.patterns[(self.picks.get("bass", 0) + (bar % 4 == 3)) % len(b.patterns)]
             if pat == "follow":
                 kicks = self.kick_hits(key, bar, unit_bars, dens)
                 steps = sorted({s: v for s, v in kicks}.items())
@@ -230,8 +233,8 @@ class Composer:
             steps = [(0, 100)] if sustained else bar_hits(pat, rng, dens)
             span = 4.0 * (self.per if sustained else 1)
             for i, (s, v) in enumerate(steps):
-                nxt = steps[i + 1][0] * STEP if i + 1 < len(steps) else 4.0
-                d = min(spec.gate * STEP if spec.gate else nxt - s * STEP, span - s * STEP)
+                gap = (steps[i + 1][0] * STEP if i + 1 < len(steps) else span) - s * STEP
+                d = min(spec.gate * STEP, gap) if spec.gate else gap
                 for vi, pitch in enumerate(voicing):
                     off = (rng.randint(0, spec.strum) * vi) / PPQ if spec.strum else 0.0
                     start = self.at(bar, s, rng, role) + off
@@ -244,6 +247,10 @@ class Composer:
                             jitter_vel(round(v * 0.82), rng, 4),
                         )
                     )
+        for pitch in {e.p for e in events}:  # a stab a little early does not run into the last one
+            line = sorted((e for e in events if e.p == pitch), key=lambda e: e.t)
+            for e, after in zip(line, line[1:], strict=False):
+                e.d = min(e.d, after.t - e.t)
         return events
 
     def arp(self, key: str, unit_bars: int, dens: float) -> list[Ev]:
@@ -280,27 +287,130 @@ class Composer:
             return min(options, key=lambda p: abs(p - pitch))
         return pitch
 
+    @staticmethod
+    def shifted(
+        notes: list[tuple[int, int]], by: int, pool: list[int], tones: list[int], prev: int
+    ) -> list[int]:
+        """The pitches of notes (step, place in the pool) moved by so many degrees, the ones on
+        a beat to the nearest tone of the chord."""
+        row = []
+        for s, k in notes:
+            pitch = pool[max(0, min(len(pool) - 1, k + by))]
+            if s % 4 == 0 and pitch % 12 not in tones:
+                near = [q for q in pool if q % 12 in tones] or [pitch]
+                pitch = min(near, key=lambda q: abs(q - pitch) + 3 * (q == prev))
+            row.append(pitch)
+            prev = pitch
+        return row
+
+    def again(
+        self, phrase: list[tuple[int, int, int, int]], later: int, pool: list[int], before: int
+    ) -> list[tuple[int, int, int, int]]:
+        """The phrase once more `later` bars on: the same rhythm and shape, moved in the scale as
+        far as its chords have moved, or nearly, where that would leap. `before` is the note it
+        follows."""
+        degrees = list(dict.fromkeys(p % 12 for p in pool))
+
+        def degree(pc: int) -> int:
+            near = min(degrees, key=lambda d: min((d - pc) % 12, (pc - d) % 12))
+            return degrees.index(near)
+
+        size, last, out = len(degrees), before, []
+        for bar in sorted({row[0] for row in phrase}):
+            here = [row for row in phrase if row[0] == bar]
+            notes = [(s, pool.index(p)) for _, s, p, _ in here]
+            low, high = min(k for _, k in notes), max(k for _, k in notes)
+            moved = (degree(self.chord(bar + later)[0]) - degree(self.chord(bar)[0])) % size
+            tones = self.chord_pcs(bar + later)
+            best = []
+            for by in range(-size, size + 1):
+                row = self.shifted(notes, by, pool, tones, last)
+                off = min((by - moved) % size, (moved - by) % size)
+                steps = zip([last, *row], row, strict=False)
+                leaps = sum(max(0, abs(q - p) - 7) for p, q in steps)
+                beyond = max(0, -low - by) + max(0, high + by - len(pool) + 1)
+                best.append((off + 4 * leaps + 3 * beyond + 0.1 * abs(by), by, row))
+            row = min(best)[2]
+            out += [(bar + later, s, p, v) for (_, s, _, v), p in zip(here, row, strict=True)]
+            last = row[-1]
+        return out
+
+    def settle(
+        self, phrase: list[tuple[int, int, int, int]], pool: list[int], end: float, before: int
+    ) -> None:
+        """A note on a beat that clashes with its chord and is held a beat or more moves to the
+        nearest tone that does not, on the side the line was going. After a leap of more than a
+        fifth the line turns back by step where that clashes with nothing; the last note stays."""
+        for i, (bar, s, p, v) in enumerate(phrase):
+            onset = bar * 4 + s * STEP
+            held = phrase[i + 1][0] * 4 + phrase[i + 1][1] * STEP if i + 1 < len(phrase) else end
+            pcs = self.chord_pcs(bar)
+            if s % 4 == 0 and held - onset >= 1.0 and clashes(p, pcs):
+                way = p - (phrase[i - 1][2] if i else before)
+                left = phrase[i - 1][2] if i else before
+                right = phrase[i + 1][2] if i + 1 < len(phrase) else left
+                options = [q for q in pool if 0 < abs(q - p) <= 7 and not clashes(q, pcs)]
+                options = [q for q in options if abs(q - left) <= 5] or options
+                if options:
+                    best = min(
+                        options,
+                        key=lambda q: (
+                            abs(q - p),
+                            max(abs(q - left), abs(q - right)),
+                            (q - p) * way < 0,
+                        ),
+                    )
+                    phrase[i] = (bar, s, best, v)
+        for i in range(1, len(phrase) - 2):
+            a, b, c = phrase[i - 1][2], phrase[i][2], phrase[i + 1][2]
+            if abs(b - a) > 7 and abs(c - b) > 2:
+                bar, s, _, v = phrase[i + 1]
+                back = [
+                    q
+                    for q in pool
+                    if 0 < abs(q - b) <= 2
+                    and (q - b) * (a - b) > 0
+                    and not (s % 4 == 0 and clashes(q, self.chord_pcs(bar)))
+                ]
+                if back:
+                    phrase[i + 1] = (bar, s, min(back, key=lambda q: abs(q - b)), v)
+
     def lead(self, sec: Sec, key: str, unit_bars: int, occurrence: int, dens: float) -> list[Ev]:
         spec, events = self.g.lead, []
         pool = th.scale_pitches(self.tonic, self.scale, spec.lo, spec.hi)
-        prev, hist = pool[len(pool) // 2], []
+        prev = before = pool[len(pool) // 2]
+        hist = []
         theme = {"hook": "h", "drop": "h", "verse": "v", "bridge": "b"}.get(sec.kind, "i")
+        motifs: dict[int, list[tuple[int, int, int, int]]] = {}
         for ph in range(0, unit_bars, 2):
             base = self.rng("lead", theme, ph % 8)  # same theme every time this kind returns
             var = self.rng("leadvar", key, ph, occurrence)  # but varied by occurrence
-            cells = [base.choice(spec.cells), base.choice(spec.cells)]
-            phrase = []
-            for bi in range(min(2, unit_bars - ph)):
+            opening = spec.cells[(self.picks.get("lead", 0) + ph // 2) % len(spec.cells)]
+            cells = [opening, base.choice(spec.cells)]
+            # a hook is one idea: two bars, their answer on the next chords, both again, an end
+            nth = ph // 2 % 4 if theme == "h" else 0
+            first = motifs.get(ph - {1: 2, 2: 4, 3: 4}.get(nth, 0), [])
+            phrase = self.again(first, 2 if nth == 1 else 4, pool, before) if nth and first else []
+            motifs[ph] = phrase
+            for i, (bar, s, pitch, v) in enumerate(phrase):
+                if nth == 3 and var.random() < 0.25 * min(1, occurrence):
+                    pitch = var.choice([q for q in pool if abs(q - pitch) <= 2])
+                    phrase[i] = (bar, s, pitch, v)
+                hist.append(pitch)
+                prev = pitch
+            for bi in range(0 if phrase else min(2, unit_bars - ph)):
                 bar = ph + bi
                 tones = set(self.chord_pcs(bar))
                 for s, v in bar_hits(cells[bi], base, 1.0):
                     strong = s % 4 == 0
                     cands = ([p for p in pool if p % 12 in tones] if strong else pool) or pool
-                    near = [p for p in cands if 0 < abs(p - prev) <= (5 if strong else 4)] or cands
+                    reach = 5 if strong else 4
+                    near = [p for p in cands if 0 < abs(p - prev) <= reach]
+                    near = near or sorted(cands, key=lambda p: abs(p - prev))[:3]
                     weights = [3 if abs(p - prev) <= 2 else 1 for p in near]
                     pitch = base.choices(near, weights)[0]
                     if var.random() < 0.25 * min(1, occurrence):  # return visits vary the line
-                        pitch = var.choice([q for q in pool if abs(q - pitch) <= 4] or [pitch])
+                        pitch = var.choice([q for q in pool if abs(q - pitch) <= 2] or [pitch])
                     pitch = self.avoid_run(pitch, hist, pool)
                     hist.append(pitch)
                     phrase.append((bar, s, pitch, v))
@@ -308,11 +418,19 @@ class Composer:
             if phrase:  # cadence: land the last note of the phrase on a chord tone
                 bar, s, _, v = phrase[-1]
                 end = [p for p in pool if p % 12 in self.chord_pcs(bar)] or pool
+                if nth == 3:  # the end of the idea comes to rest on the root
+                    root = self.chord(bar)[0]
+                    near = phrase[-2][2] if len(phrase) > 1 else prev
+                    end = [p for p in end if p % 12 == root and abs(p - near) <= 7] or end
                 final = self.avoid_run(min(end, key=lambda p: abs(p - prev)), hist[:-1], pool, end)
                 hist[-1] = final
                 phrase[-1] = (bar, s, final, v)
             if sec.intensity < 0.6:
                 phrase = phrase[::2]
+            phrase = list(phrase)
+            self.settle(phrase, pool, (ph + 2) * 4.0, before)
+            if phrase:
+                before = phrase[-1][2]
             for i, (bar, s, pitch, v) in enumerate(phrase):
                 nxt = (
                     (phrase[i + 1][0] * 4 + phrase[i + 1][1] * STEP)
@@ -342,6 +460,20 @@ class Composer:
         if sec.kind == "break" and unit_index == 0 and prev_kind in ("drop", "hook"):
             out.append(Ev(0.0, 4.0, ONE_SHOT, 80))  # downlifter
         return out
+
+
+def song_picks(g: Genre, seed: int, family: str) -> dict[str, int]:
+    """The grooves a seed plays: a progression, one variant per drum role, a bass pattern and
+    the opening lead cell. The seed is counted in mixed radix over them, so neighbouring seeds
+    differ in the first choice that has more than one option."""
+    radix = [("prog", len(g.progressions[family]))]
+    radix += [(f"drum:{r}", len(v)) for r, v in sorted(g.drums.items()) if len(v) > 1]
+    radix += [("bass", len(g.bass.patterns)), ("lead", len(g.lead.cells))]
+    picks, n = {}, seed
+    for name, count in radix:
+        picks[name] = n % count
+        n //= count
+    return picks
 
 
 def pick_key(
@@ -384,13 +516,19 @@ def compose(
     energy: float = 0.75,
     seed: int | None = None,
     roles: list[str] | None = None,
+    progression: Sequence[str] | None = None,
+    sung: bool = False,
 ) -> Plan:
+    """`progression` instead of one that the seed picks; `sung`: a voice takes the place of the
+    lead, over chords."""
     if genre not in GENRES:
         raise ValueError(f"unknown genre '{genre}'; use one of {', '.join(GENRES)}")
     if mood is not None and mood not in MOODS:
         raise ValueError(f"mood must be one of {', '.join(MOODS)}")
     if not 0.0 <= energy <= 1.0:
         raise ValueError("energy must be between 0 and 1")
+    if seed is not None and not 0 <= seed < 2**64:
+        raise ValueError("seed must be a whole number from 0 to 18446744073709551615")
     g = GENRES[genre]
     if seed is None:
         seed = secrets.randbelow(2**31)
@@ -401,12 +539,13 @@ def compose(
         raise ValueError("bpm must be between 40 and 220")
     if not g.bpm[0] <= bpm <= g.bpm[2]:
         notes.append(f"{bpm} BPM is outside the usual {g.bpm[0]}-{g.bpm[2]} for {g.name}")
-    progression = rng.choice(g.progressions[family])
+    picks = song_picks(g, seed, family)
+    progression = tuple(progression or g.progressions[family][picks["prog"]])
     allowed = set(roles) if roles else set(ROLE_ORDER)
     unknown = allowed - set(ROLE_ORDER)
     if unknown:
         raise ValueError(f"unknown roles {sorted(unknown)}; use {', '.join(ROLE_ORDER)}")
-    cp = Composer(g, seed, tonic, scale, family, progression, energy, allowed)
+    cp = Composer(g, seed, tonic, scale, family, progression, energy, allowed, picks)
 
     sections: list[Section] = []
     patterns: list[Pattern] = []
@@ -416,7 +555,10 @@ def compose(
     bar = 0
     prev_kind: str | None = None
     occurrences: dict[str, int] = {}
-    for sec in fit_sections(g, length):
+    song = fit_sections(g, length)
+    for si, sec in enumerate(song):
+        if sung:
+            sec = replace(sec, roles=tuple("chords" if r == "lead" else r for r in sec.roles))
         active = [r for r in ROLE_ORDER if r in sec.roles and r in allowed]
         occ = occurrences[sec.kind] = occurrences.get(sec.kind, -1) + 1
         sections.append(Section(sec.name, sec.kind, bar, sec.bars, sec.intensity, active))
@@ -432,7 +574,10 @@ def compose(
                     if role not in active and not (role == "fx" and "fx" in allowed):
                         continue
                     if role in DRUM_ROLES and role in g.drums:
-                        ev = cp.drums(role, sec, key_, ubars, ui + 2 * occ, dens, prev_kind)
+                        last_unit = ui == len(sizes) - 1 and si < len(song) - 1
+                        ev = cp.drums(
+                            role, sec, key_, ubars, ui + 2 * occ, dens, prev_kind, last_unit
+                        )
                     elif role == "bass":
                         ev = tidy_mono(cp.bass(sec, key_, ubars, dens), ubars * 4.0)
                     elif role == "chords":
@@ -447,6 +592,12 @@ def compose(
                         ev = cp.fx(sec, ui, len(sizes), ubars, prev_kind)
                     else:
                         continue
+                    if role in ("kick", "bass") and sec.kind == "build" and ui == len(sizes) - 1:
+                        # the low end leaves before the drop, so that its return is heard
+                        out_at = (ubars - min(2, ubars // 2)) * 4.0
+                        ev = [e for e in ev if e.t < out_at - 0.05]
+                        for e in ev:
+                            e.d = min(e.d, max(0.05, out_at - e.t))
                     if ev:
                         parts[role] = Part(
                             role,

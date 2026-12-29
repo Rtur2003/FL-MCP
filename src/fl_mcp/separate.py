@@ -18,7 +18,10 @@ _OVERLAP = 0.25
 
 def _model() -> dict[str, Any]:
     """The separation model of the catalog."""
-    return next(m for m in vault.load_catalog()["models"] if m.get("stems"))
+    found = [m for m in vault.load_catalog()["models"] if m.get("stems")]
+    if not found:
+        raise ValueError("the vault catalog has no separation model: update fl-mcp")
+    return found[0]
 
 
 def _session(spec: dict[str, Any], file: Path) -> Any:
@@ -162,6 +165,8 @@ def _folder(base: Path, source: Path) -> Path:
             whose = {note.read_text(encoding="utf-8").strip()}
         except OSError:
             whose = {key[0] for key in _JOBS if key[2] == str(folder)}
+            if not whose and folder.exists():
+                continue  # a folder of the user's own: its files must not be written over
         if whose <= {str(source)}:
             return folder
     raise ValueError(f"too many songs named {source.stem} in {base}")

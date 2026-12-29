@@ -353,6 +353,29 @@ async def test_notes_validation(wired, notes, message):
     assert not (wired.dir / "inbox.json").exists()
 
 
+async def test_notes_that_wait_for_another_roll_are_not_written_over(wired):
+    first = {"notes": [[60, 0, 1]], "channel": 2, "pattern": 3}
+    await run("fl_notes", first)
+    state = {"ts": 0, "count": 0, "serial": None, "notes": []}
+    (wired.dir / "state.json").write_text(json.dumps(state))
+    other = {"notes": [[36, 0, 1]], "channel": 1, "pattern": 3}
+    error = await run("fl_notes", other, expect_error=True)
+    assert "1 notes still wait for channel 2, pattern 3" in error and "clear=queue" in error
+    queue = json.loads((wired.dir / "inbox.json").read_text())
+    assert queue["notes"] == [[60, 0.0, 1.0, 100]]
+    await run("fl_notes", {**first, "notes": [[61, 0, 1]]})  # the same roll: a correction
+    state["serial"] = json.loads((wired.dir / "inbox.json").read_text())["serial"]
+    (wired.dir / "state.json").write_text(json.dumps(state))
+    assert (await run("fl_notes", other))["queued"] == 1
+
+
+async def test_a_transform_says_when_the_roll_of_the_export_is_not_known(wired):
+    state = {"ts": 0, "count": 1, "serial": None, "notes": [[60, 0, 1, 100]]}
+    (wired.dir / "state.json").write_text(json.dumps(state))
+    out = await run("fl_notes", {"transform": "transpose=2", "channel": 2, "pattern": 3})
+    assert "does not say which roll" in out["note"] and "channel 2, pattern 3" in out["note"]
+
+
 async def test_notes_read_back(wired):
     assert "No export yet" in await run("fl_notes", {"read": True}, expect_error=True)
     await run("fl_notes", {"notes": [[60, 0, 1]]})
@@ -448,7 +471,7 @@ async def test_audio_render_exports_with_fl_then_analyzes(mixdown, monkeypatch, 
     flp.write_bytes(b"FLhd")
     calls = []
 
-    def fake_render(project, fmt):
+    def fake_render(project, fmt, **how):
         calls.append((str(project), fmt))
         return {"audio": str(mixdown), "fmt": fmt, "seconds": 12.0}
 
@@ -729,10 +752,10 @@ async def test_fl_audio_master_brings_the_mix_to_the_target(screen, wired, tmp_p
 async def test_parallel_hidden_render_works_while_fl_is_open(wired, mixdown, monkeypatch, tmp_path):
     flp = tmp_path / "song.flp"
     flp.write_bytes(b"FLhd")
-    seen: list[tuple[str, str, bool, bool]] = []
+    seen: list[tuple[str, str, bool]] = []
 
-    def fake_render(project, fmt, *, always_copy=False, isolate=False):
-        seen.append((str(project), fmt, always_copy, isolate))
+    def fake_render(project, fmt, *, always_copy=False, **how):
+        seen.append((str(project), fmt, always_copy))
         return {
             "audio": str(mixdown),
             "fmt": fmt,
@@ -745,7 +768,7 @@ async def test_parallel_hidden_render_works_while_fl_is_open(wired, mixdown, mon
     monkeypatch.setattr(server.render, "find_fl", lambda: Path("C:/FL/FL64.exe"))
     monkeypatch.setattr(server.render, "render", fake_render)
     out = await run("fl_audio", {"action": "render", "project": str(flp), "fmt": "wav"})
-    assert seen == [(str(flp), "wav", True, True)]
+    assert seen == [(str(flp), "wav", True)]
     assert out["render"]["parallel"] is True and out["render"]["isolated_desktop"] is True
 
 
@@ -808,6 +831,10 @@ async def test_status_include_bar_beat_transform_steps_param_cat_and_profiles(wi
 
     # 3. fl_steps grid tiling (*2) & short-grid warning
     s_res = await run("fl_steps", {"channel": 0, "grid": "x...x...x...x...*2"})
+    for swing, ticks in ((62.4, 6), (49, None), (6, 6)):
+        await run("fl_steps", {"channel": 0, "grid": "xx..", "swing": swing})
+        steps = wired.fake.chans[0]["sp"]
+        assert {v for k, v in steps.items() if k[2] == 7} == ({ticks} if ticks else set()), swing
     assert len(s_res["on"]) == 8 and s_res["on"][-1] == 28
     short_res = await run("fl_steps", {"channel": 0, "grid": "x...", "length": 32})
     assert "warning" in short_res
@@ -908,3 +935,16 @@ async def test_clearing_the_queue_also_clears_the_copy_in_the_script(wired, monk
     assert "[61, 0.0, 1.0, 100]" in script.read_text(encoding="utf-8")
     assert await run("fl_notes", {"clear": "queue"}) == {"cleared_queue": True}
     assert "_BAKED = {}  # @BAKED@" in script.read_text(encoding="utf-8")
+
+
+async def test_an_error_nobody_foresaw_is_told_to_the_client(wired, monkeypatch):
+    def broken(*_):
+        return {}["gone"]
+
+    monkeypatch.setattr(server.library, "classify_name", broken)
+    monkeypatch.setattr(server.library, "measure", lambda path: {})
+    said = await run("fl_library", {"action": "info", "path": "a.wav"}, expect_error=True)
+    assert "a fault in FL-MCP" in said and "KeyError 'gone' (test_server.py:" in said
+    monkeypatch.setattr(server.library, "measure", lambda path: open(path))
+    said = await run("fl_library", {"action": "info", "path": "gone.wav"}, expect_error=True)
+    assert "gone.wav" in said and "a fault" not in said

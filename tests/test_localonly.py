@@ -12,7 +12,7 @@ import time
 import pytest
 from starlette.testclient import TestClient
 
-from fl_mcp import dashboard, localonly, service_daemon
+from fl_mcp import cli, dashboard, localonly, server, service_daemon
 
 HERE = "http://127.0.0.1:8765"
 
@@ -153,6 +153,20 @@ def test_mcp_is_guarded_by_the_same_rule(studio, monkeypatch):
     assert status(Host="fl.lan") == 421
     monkeypatch.setenv("FL_MCP_ALLOWED_HOSTS", "fl.lan")  # a proxy in front of the service
     assert status(Host="fl.lan") == 200
+
+
+@pytest.mark.parametrize("transport, path", [("streamable-http", "/mcp"), ("sse", "/messages/")])
+def test_serve_on_the_network_has_the_rule_of_the_service(transport, path, monkeypatch):
+    made = {}
+    monkeypatch.setattr(server.mcp, "run", lambda **kw: pytest.fail("served without the rule"))
+    monkeypatch.setattr("uvicorn.run", lambda app, **kw: made.update(kw, app=app))
+    cli.main(["serve", "--transport", transport, "--host", "0.0.0.0", "--port", "8799"])
+    assert made["host"] == "0.0.0.0" and made["port"] == 8799
+    with TestClient(made["app"], base_url="http://192.168.1.5:8799") as client:
+        rebound = {"Host": "evil.example:8799", "Origin": "http://evil.example:8799"}
+        assert client.post(path, json={}, headers=rebound).status_code == 421
+        assert client.post(path, json={}, headers={"Origin": "http://a.b"}).status_code == 403
+        assert client.post(path, json={}).status_code not in (403, 421)  # a program is answered
 
 
 def test_a_huge_body_from_another_page_is_not_read(tmp_path, monkeypatch):

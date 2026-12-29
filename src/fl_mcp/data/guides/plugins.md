@@ -1,6 +1,6 @@
 # Plugins and sounds
 
-Every plugin FL can host is reachable by name, stock or third party. Read what is there, set values in real units, load a preset, and choose instruments by role.
+Every plugin FL can host is reachable by name, stock or third party.
 
 ## Read
 
@@ -18,6 +18,14 @@ Every plugin FL can host is reachable by name, stock or third party. Read what i
 - 0-1 position: `param=<name or index> value=0.5`.
 - Presets: `view=presets` lists names; `preset="Warm Pad"` loads one; `preset="+1"` or `"-1"` steps through them.
 - Meaning instead of names: `fl_mix action=chain apply=true` finds the threshold, ratio, attack, release, makeup, ceiling, wet, decay, pre-delay, low cut, high cut, feedback, time, width and drive parameters of a plugin by meaning and unit and sets them for the track's role.
+
+## A new sound from the one you have
+
+Before each change the state of the open plugin is kept as `before`, so nothing is lost.
+
+- `settings="mutate=0.1"` moves up to 40 of the sounding knobs by about a tenth of their range, a few by twice that; level, pitch, tuning and tempo knobs are left alone. `find="cat:filter"` or `find="osc"` limits it, `seed=3` in the same text repeats a result.
+- `settings="keep=soft"` keeps the state under a name, `settings="back=soft"` or `"back=before"` returns to it, `settings="blend=0.5:soft"` goes half of the way there.
+- Small steps, and let the user listen each time. Only what the plugin shows as a parameter is kept, not a wavetable or sample it loaded by itself.
 
 ## Stock effects (starting points)
 
@@ -57,4 +65,9 @@ FL's API cannot create plugins, so load them the way a person does, driven from 
 
 ## Sounds on disk
 
-`fl_library action=scan` indexes FL's sample packs, SoundFonts, `.fst` presets, and `FL_MCP_SAMPLES`. `find` accepts one role or several (`role="kick,snare,hat"`; the roles are kick, snare, clap, hat, ohat, perc, cymbal, bass, fx, chords, pad, lead, vocal, loop and other) and ranks by name and acoustic features; `query="guitar"` finds only files with that word in their name or folder; `similar path=<wav>` finds acoustically closest samples by weighted Euclidean distance (`dur`, `decay_ms`, `zcr_hz`, `low`, `rms_db`); `kit genre=<g>` picks one coherent drum kit; `info path=<file>` measures one file; `action=plugins role=soundfont` and `role=preset` list SoundFonts and `.fst` presets. `scan` also reads the plugin list again.
+`fl_library action=scan` indexes FL's sample packs, SoundFonts, `.fst` presets and `FL_MCP_SAMPLES`, and reads the plugin list again.
+
+- `find` by role: `role="kick,snare,hat"` (kick, snare, clap, hat, ohat, perc, cymbal, bass, fx, chords, pad, lead, vocal, loop, other). `query="guitar"` finds only files with that word in their name or folder.
+- `find` by sound: words after a colon are heard, not read. `role=kick query=": short dark punchy"` or `query="808: deep long"` ranks by measured length, brightness, attack, noise, width and low end. New files are measured first: call again when the answer says some are left.
+- `similar path=<wav>`: the nearest samples to a recording. `info path=<file>` measures one file, `kit genre=<g>` picks one coherent drum kit.
+- `action=plugins role=soundfont` and `role=preset` list SoundFonts and `.fst` presets. `find role=preset query="bell: dark short"` plays the presets of that name in a hidden FL Studio and ranks them by sound; `similar role=preset path=<sound.wav>` looks for the preset nearest to a recording.

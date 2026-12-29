@@ -657,3 +657,17 @@ def test_no_sound_server_on_linux_is_named(monkeypatch):
     monkeypatch.setattr(sys, "platform", "linux")
     with pytest.raises(listen.ListenError, match="no PulseAudio or PipeWire sound server"):
         listen.capture(0.1)
+
+
+def test_a_capture_is_judged_only_on_what_it_has(monkeypatch):
+    monkeypatch.setattr(listen, "missing", lambda: None)
+
+    def idle(req):
+        return {"play": True} if req.get("o") == "status" else {}
+
+    short = tone(0.1)[:, :1]
+    out = listen.hear(idle, 0.1, record=lambda s: (short, listen.RATE, "dev"), sleep=lambda s: None)
+    assert "too short" in out["note"] and "width" not in out["note"]
+    full = tone(4.0)
+    out = listen.hear(idle, 4.0, record=lambda s: (full, listen.RATE, "dev"), sleep=lambda s: None)
+    assert "trust the balance, width and dynamics" in out["note"]

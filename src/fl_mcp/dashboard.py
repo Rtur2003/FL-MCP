@@ -388,6 +388,15 @@ def _act_onboard(body: dict[str, Any], _http_port: int) -> dict[str, Any]:
 def _act_desktop_mode(body: dict[str, Any], _http_port: int) -> dict[str, Any]:
     mode = body.get("mode", "stealth")
     flag_path = desk.set_enabled(mode)
+    asked = "on" if mode is True else "off" if mode is False else str(mode).strip().lower()
+    want = desk.DEFAULT_ON_MODE if asked == "on" else asked
+    if desk.mode() != want:  # FL_MCP_DESKTOP in the environment outranks the saved mode
+        return {
+            "ok": False,
+            "action": "desktop_mode",
+            "error": f"saved as '{want}', but FL_MCP_DESKTOP is set in the environment and "
+            f"keeps the mode at '{desk.mode()}': unset it to change the mode here",
+        }
     return {
         "ok": True,
         "action": "desktop_mode",
@@ -397,12 +406,12 @@ def _act_desktop_mode(body: dict[str, Any], _http_port: int) -> dict[str, Any]:
     }
 
 
-def _act_autostart(body: dict[str, Any], http_port: int) -> dict[str, Any]:
+def _act_autostart(body: dict[str, Any], _http_port: int) -> dict[str, Any]:
     from fl_mcp import service_daemon
 
     enable = bool(body.get("enable", True))
     res = (
-        service_daemon.enable_autostart(port=http_port)
+        service_daemon.enable_autostart(port=service_daemon.service_status()["port"])
         if enable
         else service_daemon.disable_autostart()
     )
@@ -419,6 +428,8 @@ def _act_vault_download(body: dict[str, Any], _http_port: int) -> dict[str, Any]
     from fl_mcp import vault
 
     target = str(body.get("target") or "all").strip()
+    if target.lower() not in (*vault.TARGETS, "stems"):  # download() would quietly fetch nothing
+        raise ValueError(f"unknown download: {target!r}; choose one of {', '.join(vault.TARGETS)}")
     res = vault.download(target=target, force=bool(body.get("force", False)))
     return {"ok": res["ok"], "action": "vault_download", "result": res, "vault": vault.status()}
 
@@ -702,6 +713,20 @@ _HOST_ACTIONS = {
 
 
 _LIVE = ("play", "pause", "stop", "record", "loop", "metronome", "position")
+_PATH_FIELDS = ("project", "workspace", "notes_dir", "fl_dir", "path", "out_dir", "reference")
+_WRITES = {  # host actions that write or delete files
+    "install_scripts": "install the scripts into FL",
+    "install_client": "write the AI client settings",
+    "desktop_mode": "change the desktop mode",
+    "autostart": "change autostart",
+    "app_shortcut": "create a shortcut",
+    "produce_plan": "save a plan file",
+    "onboard": "set FL Studio up",
+    "vault_download": "download files",
+    "vault_rules": "write rule files into a project",
+    "cleanup_renders": "delete renders",
+    "draft_discard": "discard staged edits",
+}
 
 
 def _edits(action: str, body: dict[str, Any]) -> str | None:
@@ -727,6 +752,8 @@ def _edits(action: str, body: dict[str, Any]) -> str | None:
         return "fix the mix"
     if action == "note":
         return "write notes"
+    if action in _WRITES:
+        return _WRITES[action]
     return None
 
 
@@ -752,9 +779,9 @@ def dispatch_action(
         return b
 
     try:
-        host_fn = _HOST_ACTIONS.get(action)
-        if host_fn is not None:
-            return host_fn(body, http_port)
+        for key in _PATH_FIELDS:
+            if body.get(key):
+                paths.allowed(str(body[key]))  # FL_MCP_ALLOWED_DIRS, as for the tools
         what = _edits(action, body)
         if what:
             from fl_mcp import server
@@ -765,6 +792,9 @@ def dispatch_action(
                     "action": action,
                     "error": f"read-only mode is on (FL_MCP_READONLY=1): the Studio cannot {what}",
                 }
+        host_fn = _HOST_ACTIONS.get(action)
+        if host_fn is not None:
+            return host_fn(body, http_port)
         if action == "notes":
             return _act_notes(body, get_bridge)
         if action in ("transport", "set", "step"):
@@ -915,7 +945,7 @@ def make_handler(bridge_factory: Any = Bridge) -> type[BaseHTTPRequestHandler]:
         def _read_json_body(self) -> dict[str, Any]:
             try:
                 length = int(self.headers.get("Content-Length") or 0)
-                if length <= 0:
+                if length <= 0 or length > 65536:  # no action needs more than 64 KB
                     return {}
                 raw = json.loads(self.rfile.read(length).decode("utf-8"))
                 return raw if isinstance(raw, dict) else {}

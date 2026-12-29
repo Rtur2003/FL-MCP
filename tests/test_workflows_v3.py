@@ -503,7 +503,7 @@ async def test_fl_produce_score_action(fl, monkeypatch, tmp_path):
     assert out["articulation"] == {"Flute": "mono_wind"}
 
     err = await _call_tool("fl_produce", {"action": "score"}, expect_error=True)
-    assert "score needs template" in err
+    assert "score needs plan" in err
     err = await _call_tool(
         "fl_produce",
         {"action": "score", "template": str(tpl), "plan": str(tmp_path / "none.json")},

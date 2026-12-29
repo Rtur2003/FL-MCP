@@ -40,7 +40,9 @@ def _track_name(name: str) -> str:
 
 
 def score_from_midi(path: str | Path) -> dict[str, Any]:
-    """Read a Standard MIDI File as a score in beats, one channel per track and MIDI channel.
+    """Read a Standard MIDI File as a score in beats, one channel per track and MIDI channel. FL's
+    instruments know no pedal, so a note under a held one (CC 64) lasts until it is let go or
+    the key is struck again.
 
     The channels carry notes, the General MIDI program and a drums flag, but no sound source:
     add `sf2` or `wav` to each before building a project."""
@@ -55,6 +57,14 @@ def score_from_midi(path: str | Path) -> dict[str, Any]:
     for ti, track in enumerate(mid.tracks):
         tick = 0
         held: dict[tuple[int, int], list[tuple[int, int]]] = {}
+        rings: dict[tuple[int, int], list[tuple[int, int]]] = {}  # let go, but the pedal is down
+        pedals: set[int] = set()
+
+        def end(key: tuple[int, int], start: int, vel: int, at: int, ti: int = ti) -> None:
+            parts.setdefault((ti, key[0]), {"events": []})["events"].append(
+                [round(start / tpb, 4), round(max(1, at - start) / tpb, 4), key[1], vel]
+            )
+
         for msg in track:
             tick += msg.time
             if msg.type == "track_name":
@@ -65,18 +75,30 @@ def score_from_midi(path: str | Path) -> dict[str, Any]:
                 sigs.append([round(tick / tpb, 4), msg.numerator, msg.denominator])
             elif msg.type == "program_change":
                 parts.setdefault((ti, msg.channel), {"events": []})["program"] = msg.program
+            elif msg.type == "control_change" and msg.control == 64:
+                if msg.value >= 64:
+                    pedals.add(msg.channel)
+                    continue
+                pedals.discard(msg.channel)
+                for key in [k for k in rings if k[0] == msg.channel]:
+                    for start, vel in rings.pop(key):
+                        end(key, start, vel, tick)
             elif msg.type == "note_on" and msg.velocity > 0:
-                held.setdefault((msg.channel, msg.note), []).append((tick, msg.velocity))
+                key = (msg.channel, msg.note)
+                for start, vel in rings.pop(key, ()):
+                    end(key, start, vel, tick)
+                held.setdefault(key, []).append((tick, msg.velocity))
             elif msg.type in ("note_on", "note_off") and held.get((msg.channel, msg.note)):
-                start, vel = held[(msg.channel, msg.note)].pop(0)
-                parts.setdefault((ti, msg.channel), {"events": []})["events"].append(
-                    [round(start / tpb, 4), round(max(1, tick - start) / tpb, 4), msg.note, vel]
-                )
-        for (ch, note), starts in held.items():  # never let go: they sound to the track's end
-            parts.setdefault((ti, ch), {"events": []})["events"] += [
-                [round(start / tpb, 4), round(max(1, tick - start) / tpb, 4), note, vel]
-                for start, vel in starts
-            ]
+                key = (msg.channel, msg.note)
+                note = held[key].pop(0)
+                if msg.channel in pedals and msg.channel != 9:
+                    rings.setdefault(key, []).append(note)
+                else:
+                    end(key, *note, tick)
+        for left in (held, rings):  # never let go: they sound to the track's end
+            for key, starts in left.items():
+                for start, vel in starts:
+                    end(key, start, vel, tick)
     channels = []
     for (ti, ch), part in sorted(parts.items()):
         if not part["events"]:
@@ -198,5 +220,6 @@ def inspect_score(path: str | Path, out_dir: Path | None = None) -> dict[str, An
     score = paths.read_json(src)
     if not isinstance(score, dict):
         raise ValueError("score json must be an object with a 'channels' list")
+    score = scores.written(score)
     ignored = scores.check(score)
     return {**describe_score(score), **({"ignored": ignored} if ignored else {})}

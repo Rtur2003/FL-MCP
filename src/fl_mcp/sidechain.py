@@ -14,7 +14,7 @@ import re
 import statistics
 import struct
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -57,6 +57,12 @@ def mark(n: int) -> float:
     return (4300 + n) / 10000
 
 
+def state(n: int = 0, bank: Sequence[int] = _BANK) -> bytes:
+    """A Fruity Limiter that listens to sidechain input `n`, at its default settings."""
+    head = struct.pack("<37i", _LAYOUT, *bank, *bank)
+    return head + struct.pack("<5i", 50, 0, 0x01010101, 0, n) + b"\0"
+
+
 def preset_file(n: int) -> bytes:
     """A Fruity Limiter preset at its default settings that listens to sidechain input `n`.
 
@@ -65,13 +71,11 @@ def preset_file(n: int) -> bytes:
         raise ValueError("a sidechain input is 1 to 125, or 0 for none")
     bank = list(_BANK)
     bank[_MARK] = 4300 + n
-    state = struct.pack("<37i", _LAYOUT, *bank, *bank)
-    state += struct.pack("<5i", 50, 0, 0x01010101, 0, n) + b"\0"
     events = (
         (199, _VERSION),
         (flp.PLUGIN_NAME, LIMITER.encode("ascii") + b"\0"),
         (flp.PLUGIN_FLAGS, _WRAPPER),
-        (flp.PLUGIN_PARAMS, state),
+        (flp.PLUGIN_PARAMS, state(n, bank)),
     )
     body = b"".join(flp.Event(eid, data).encode() for eid, data in events)
     return _HEAD + b"FLdt" + struct.pack("<I", len(body)) + body

@@ -23,6 +23,8 @@ DEFAULT_PORT = 8765
 DEFAULT_POLL_INTERVAL = 5.0
 STOP_S = 2  # a page with the live view open would hold the server up for ever
 AUTOSTART_NAME = "FLStudioMCPService"
+# urlopen would ask the proxy of this computer for 127.0.0.1 as well
+DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def pid_path() -> Path:
@@ -206,7 +208,7 @@ def _http_post_json(url: str, timeout: float = 1.5) -> dict[str, Any] | None:
     req = urllib.request.Request(url, data=b"{}", method="POST")
     req.add_header("Content-Type", "application/json")
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with DIRECT.open(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except (urllib.error.URLError, TimeoutError, ValueError, OSError):
         return None
@@ -214,7 +216,7 @@ def _http_post_json(url: str, timeout: float = 1.5) -> dict[str, Any] | None:
 
 def _http_get_json(url: str, timeout: float = 1.0) -> dict[str, Any] | None:
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as resp:
+        with DIRECT.open(url, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except (urllib.error.URLError, TimeoutError, ValueError, OSError):
         return None
@@ -514,6 +516,12 @@ def create_asgi_app(
             body = {}
         enabled = body.get("enabled") if isinstance(body, dict) else None
         interval_s = body.get("interval_s") if isinstance(body, dict) else None
+        if enabled is not None and not isinstance(enabled, bool):
+            return JSONResponse({"error": "enabled must be true or false"}, status_code=400)
+        try:
+            interval_s = None if interval_s is None else float(interval_s)
+        except (TypeError, ValueError):
+            return JSONResponse({"error": "interval_s must be a number"}, status_code=400)
         if enabled and poller._thread is None:
             poller.start()
         return JSONResponse(poller.update(enabled=enabled, interval_s=interval_s))
@@ -526,9 +534,19 @@ def create_asgi_app(
     async def api_action(request: Request) -> JSONResponse:
         import anyio
 
+        size = request.headers.get("content-length") or "0"
+        too_large = JSONResponse({"ok": False, "error": "request too large (over 64 KB)"}, 413)
+        if not size.isdigit() or int(size) > 65536:
+            return too_large
+        # a chunked body has no length to check: count what arrives
+        raw = b""
+        async for chunk in request.stream():
+            raw += chunk
+            if len(raw) > 65536:
+                return too_large
         try:
-            body = await request.json()
-        except Exception:
+            body = json.loads(raw)
+        except ValueError:
             body = {}
         payload = body if isinstance(body, dict) else {}
 

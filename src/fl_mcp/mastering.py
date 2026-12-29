@@ -78,7 +78,9 @@ def run(
     notes: list[str] = []
     report: dict[str, Any] = {}
     ceiling_moved = False
+    kept = False  # whether the last gain was taken back: the answer is then the pass before it
     for step in range(passes + 1):
+        before = report
         report = measure()
         lufs = report.get("lufs_i")
         if lufs is None:
@@ -88,8 +90,12 @@ def run(
             applied = abs(current - history[-2]["gain_db"])
             if applied >= 1.0 and abs(lufs - history[-2]["lufs"]) < 0.25 * applied:
                 notes.append(
-                    "the limiter is saturating (more gain adds distortion, not loudness): stopped"
+                    "the limiter is saturating (more gain adds distortion, not loudness): stopped. "
+                    "On the saved file, project=<file.flp> rounds the peaks off too and gets louder"
                 )
+                current = history[-2]["gain_db"]
+                call({**ref, "p": gain[0], "r": f"{current:.1f} dB"})
+                report, kept = before, True
                 break
         ceiling_moved = False
         off = target - lufs
@@ -111,7 +117,7 @@ def run(
         notes.append(
             f"crest factor is low ({crest:.1f} dB < 6.0 dB): transients may be over-limited"
         )
-    final = history[-1]
+    final = history[-2] if kept else history[-1]
     reached = abs(target - final["lufs"]) <= TOLERANCE and final["true_peak"] <= ceiling + 0.1
     return {
         "target_lufs": target,

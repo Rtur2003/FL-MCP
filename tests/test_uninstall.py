@@ -72,6 +72,36 @@ def test_only_what_the_setup_wrote_goes(home, tmp_path, capsys):
     assert capsys.readouterr().out.startswith("Nothing of FL-MCP is set up")
 
 
+def test_the_other_entries_come_back_byte_for_byte(home):
+    """With the letters and the line ends that they had."""
+    file = home / ".cursor" / "mcp.json"
+    file.parent.mkdir()
+    other = {"mcpServers": {"m\u00fczik \U0001f3b9": {"command": "D:\\\u015eark\u0131lar\\x.exe"}}}
+    text = json.dumps(other, indent=2, ensure_ascii=False) + "\n"
+    before = text.replace("\n", "\r\n").encode()
+    file.write_bytes(before)
+    clients.install_client("cursor", source="local")
+    assert clients.NAME.encode() in file.read_bytes()
+    clients.remove_client("cursor")
+    assert file.read_bytes() == before
+
+
+def test_comments_about_other_codex_servers_stay(home, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(home / ".codex"))
+    file = home / ".codex" / "config.toml"
+    file.parent.mkdir()
+    ours = '[mcp_servers.fl-studio]\n# old\ncommand = "fl-mcp"\n\n'
+    theirs = '# prod db: read only\n\n# ask first\n[mcp_servers.db]\ncommand = "db"\n'
+    file.write_text(f'model = "a"\n\n{ours}{theirs}', encoding="utf-8")
+    clients.install_client("codex", source="local")
+    assert file.read_text(encoding="utf-8").startswith(f'model = "a"\n\n{theirs}')
+    with open(file, "a", encoding="utf-8") as config:
+        config.write("\n# [mcp_servers.later]\n")
+    clients.remove_client("codex")
+    left = f'model = "a"\n\n{theirs}\n# [mcp_servers.later]\n'
+    assert file.read_text(encoding="utf-8") == left
+
+
 def test_another_server_of_the_same_name_stays(home):
     cfg = home / ".cursor" / "mcp.json"
     cfg.parent.mkdir()

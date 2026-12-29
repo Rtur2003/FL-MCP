@@ -1,5 +1,6 @@
 """Humming to notes, on a synthetic voice whose notes are known."""
 
+import contextlib
 import json
 
 import pytest
@@ -11,7 +12,7 @@ sf = pytest.importorskip("soundfile")
 import mido  # noqa: E402
 from mcp import Client  # noqa: E402
 
-from fl_mcp import audio, hum, paths, server  # noqa: E402
+from fl_mcp import audio, hum, listen, paths, server  # noqa: E402
 
 MODELS = paths.models_dir()  # the user's, also where a test gets a home of its own
 FS = 22050
@@ -24,9 +25,9 @@ TUNE = [
 ]  # fmt: skip
 
 
-def sing(tune=TUNE, bpm=BPM, vibrato=0.4, seed=1):
+def sing(tune=TUNE, bpm=BPM, vibrato=0.4, seed=1, pad=0.0):
     """A voice with formants that slides into its notes, breathes between them and is up to
-    25 ms off the beat."""
+    25 ms off the beat. `pad` is the level of a chord under it."""
     rng, beat = np.random.default_rng(seed), 60 / bpm
     t = np.arange(int((0.6 + (tune[-1][1] + tune[-1][2]) * beat + 0.6) * FS)) / FS
     pitch, level, before = np.full(len(t), 60.0), np.zeros(len(t)), None
@@ -47,7 +48,8 @@ def sing(tune=TUNE, bpm=BPM, vibrato=0.4, seed=1):
     for formant, width in ((500, 90), (1100, 120), (2600, 200)):
         x = x + 2.5 * signal.lfilter(*signal.iirpeak(formant, formant / width, fs=FS), x)
     air = signal.lfilter(*signal.butter(2, [800, 6000], "band", fs=FS), rng.standard_normal(len(t)))
-    return 0.5 * x / np.abs(x).max() + air * np.where(level > 0, 0.003, 0.02)
+    chord = sum(np.sin(2 * np.pi * 440 * 2 ** ((p - 69) / 12) * t) for p in (48, 52, 55, 60))
+    return 0.5 * x / np.abs(x).max() + air * np.where(level > 0, 0.003, 0.02) + pad * chord / 4
 
 
 @pytest.fixture
@@ -77,6 +79,11 @@ def test_a_sung_melody_comes_back_on_the_grid(tmp_path, no_models, vibrato):
     assert all(n[1] % 0.5 == n[2] % 0.5 == 0 and n[2] >= 0.5 for n in out["notes"])
     assert all(30 <= n[3] <= 127 and isinstance(n[3], int) for n in out["notes"])
     assert out["models"] == [] and "vault download --target models" in str(out["remarks"])
+
+
+def test_a_chord_under_the_voice_does_not_add_notes_an_octave_down(tmp_path, no_models):
+    out = hum.run(wav(tmp_path, sing(pad=0.06)), "hum grid=1/8", bpm=BPM)
+    close(TUNE, rows(out))
 
 
 def test_the_tempo_and_a_voice_between_the_keys_are_found(tmp_path, no_models):
@@ -145,9 +152,9 @@ def test_nothing_sung_and_wrong_options_are_errors(tmp_path, no_models):
     with pytest.raises(ValueError, match="no hummed or sung pitch"):
         hum.run(quiet, "hum")
     for ops, bpm, says in (
-        ("whistle", None, "ops='hum'"),
-        (" ", None, "ops='hum'"),
-        ("hum key=C", None, "ops='hum'"),
+        ("whistle", None, "transcribe knows"),
+        (" ", None, "transcribe knows"),
+        ("hum key=C", None, "transcribe knows"),
         ("hum grid=1/7x", None, "grid"),
         ("hum grid=1/0", None, "grid"),
         ("hum grid=-1", None, "grid"),
@@ -199,3 +206,57 @@ async def test_transcribe_hums_only_when_asked(tmp_path, no_models, monkeypatch)
     assert out["engine"] == "hum" and [n[0] for n in out["notes"]] == [n[0] for n in TUNE]
     monkeypatch.setenv("FL_MCP_READONLY", "1")
     assert "read-only" in (await ask(ops="hum", fmt="mid")).lower()
+
+
+class Microphone:
+    """What the soundcard package gives, with a voice in front of it."""
+
+    name = "Desk mic"
+
+    def __init__(self, sound):
+        self.sound, self.asked = sound, []
+
+    def default_microphone(self):
+        return self
+
+    def get_microphone(self, name, include_loopback):
+        self.asked.append((name, include_loopback))
+        return self
+
+    @contextlib.contextmanager
+    def recorder(self, samplerate, channels):
+        yield self
+
+    def record(self, numframes):
+        x = np.zeros((numframes, 2))
+        x[: len(self.sound)] = self.sound[:numframes, None]
+        return x
+
+
+@pytest.mark.anyio
+async def test_a_melody_is_hummed_into_the_microphone_when_the_user_allows_it(
+    tmp_path, no_models, monkeypatch
+):
+    monkeypatch.setenv("FL_MCP_DIR", str(tmp_path))
+    monkeypatch.delenv("FL_MCP_MIC", raising=False)
+    voice = signal.resample_poly(sing(), listen.RATE, FS)
+    mic = Microphone(voice)
+    monkeypatch.setattr(listen, "_soundcard", lambda: mic)
+
+    async def ask(path):
+        async with Client(server.mcp) as c:
+            given = {"action": "transcribe", "path": path, "ops": "hum grid=1/8", "bpm": BPM}
+            return (await c.call_tool("fl_audio", given)).content[0].text
+
+    assert "FL_MCP_MIC=1" in await ask("mic 9")
+    assert not (tmp_path / "recordings").exists()
+    monkeypatch.setenv("FL_MCP_MIC", "1")
+    out = json.loads(await ask("mic 9"))
+    assert [n[0] for n in out["notes"]] == [n[0] for n in TUNE] and mic.asked == []
+    assert out["recording"]["from"] == "Desk mic" and out["recording"]["seconds"] == 9
+    assert sf.info(out["recording"]["file"]).duration == 9
+    monkeypatch.setenv("FL_MCP_MIC", "Desk")
+    await ask("mic 9")
+    assert mic.asked == [("Desk", False)]  # a microphone, never what the speakers play
+    mic.sound = voice * 0
+    assert "gave silence" in await ask("mic 2")

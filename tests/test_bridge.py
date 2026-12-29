@@ -311,6 +311,23 @@ def test_every_answer_starts_an_echo_pause_that_grows_with_its_length(fl, tmp_pa
     )  # the long list waits longest
 
 
+def test_an_fl_that_does_not_run_is_not_waited_for(fl, monkeypatch):
+    """Every call took 5 s to say that FL Studio is closed."""
+    fl.call({"o": "ping"})
+    monkeypatch.setattr(b, "ABSENT_S", 0.01)
+    monkeypatch.setattr(fl.bridge, "_absent", lambda: True)
+    fl.bridge.drop_next, sent = 9, fl.bridge.sent
+    started = time.monotonic()
+    with pytest.raises(FLError, match="No answer from FL Studio: it is not running"):
+        fl.bridge.call({"o": "status"}, timeout=5)
+    assert time.monotonic() - started < 2 and fl.bridge.sent == sent + 1
+    # a busy FL is waited for, and asked twice
+    monkeypatch.setattr(fl.bridge, "_absent", lambda: False)
+    with pytest.raises(FLError):
+        fl.bridge.call({"o": "status"}, timeout=0.05)
+    assert fl.bridge.sent == sent + 3
+
+
 def test_only_fls_own_window_counts_as_its_window(monkeypatch):
     """A chat about FL Studio was named as the window of an FL that did not run."""
     monkeypatch.setattr(b.sys, "platform", "win32")
@@ -378,3 +395,14 @@ def test_a_window_that_waits_for_its_dialog_or_its_program_is_told_apart():
     finally:
         done.set()
         worker.join(10)
+
+
+@pytest.mark.parametrize(
+    ("platform", "step"),
+    [("win32", "loopMIDI"), ("darwin", "IAC Driver"), ("linux", "libasound2-dev")],
+)
+def test_a_missing_midi_backend_names_the_next_step(monkeypatch, platform, step):
+    from fl_mcp import bridge
+
+    monkeypatch.setattr(sys, "platform", platform)
+    assert step in bridge._midi_fix() and "fl-mcp doctor" in bridge._midi_fix()

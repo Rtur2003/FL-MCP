@@ -18,6 +18,7 @@ Someone's unfinished song is open. Every change must be one they can see, check 
 - `fl_transport action=redo` after a rollback brings the edits back.
 - Rollback restores what FL's own undo does not: names, colours, mutes, record arm, a channel's mixer track, step grids and the mixer's own EQ bands.
 - `fl_produce action=edit` (playlist clips, automation points) saves the project and loads it again, so it is not in the journal and FL's undo starts anew. Its answer names a backup in `~/.fl-mcp/backups` and the call that puts it back: `action=edit plan=restore`.
+- Earlier versions of a saved file: `fl_produce action=diff template=<song.flp>` lists FL's own backups and autosaves, the copies made before edits and the numbered saves, each with what changed after it; `plan="restore 2"` writes that version as a new file beside it and leaves the present one alone.
 - Put a value back with a rollback, not by writing what you read: readings come back rounded to four places, so a fader or an EQ band written back from a reading lands a hair off (a band read at 1500.31 Hz came back at 1500.66 Hz). The journal holds the exact value.
 
 Limits to tell the user about: notes written through the piano roll script are undone by FL's undo, not by the journal; a track that never had a colour comes back in FL's default colour, drawn a shade darker; a solo is not in the journal, and FL unmutes every mixer track when a solo is taken off, so mute the other tracks instead of soloing one when some are muted already; files written to disk (renders, new projects) stay; FL keeps 100 undo steps, and a rollback is refused rather than guessed when edits made by hand have pushed an entry out.
@@ -47,6 +48,10 @@ The Studio window shows the same queue with Apply and Discard. Use draft mode wh
 - Any dialog that discards, overwrites or deletes. Show the screenshot and ask.
 - `fl_ui action=key` and `fl_call`: they can delete or change things the journal does not see. Say what the call does before making it.
 - Changing the tempo of a project that holds audio clips.
+
+## Keep it to some folders
+
+`FL_MCP_ALLOWED_DIRS=D:/Music;E:/Samples` in the server's environment lets the tools read and write only there, in FL-MCP's own folder and in FL Studio's. A path outside is refused with that reason, a link counts as what it points to. Do not look for a way around it: ask the user.
 
 ## When something goes wrong
 

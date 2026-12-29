@@ -22,7 +22,7 @@ from typing import Any, NamedTuple
 from fl_mcp import bridge
 from fl_mcp.bridge import PROTOCOL_VERSION, compatible, parse_version
 
-SCHEMA_VERSION = "1.0.0"
+SCHEMA_VERSION = "1.1.0"
 MAX_CHARS = 16250  # the always-on tools as JSON, about 4k tokens
 LEVELS = ("none", "patch", "minor", "major")
 

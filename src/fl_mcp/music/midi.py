@@ -36,27 +36,47 @@ def _ascii(text: str) -> bytes:
     return re.sub(r"[^\x20-\x7e]", "?", text).encode("ascii")
 
 
+def _one_at_a_time(spans: list[tuple[int, int, int, int]]) -> list[tuple[int, int, int, int]]:
+    """(start, stop, pitch, velocity) where a note ends at the latest when the next of its pitch
+    starts: MIDI cannot say which of two notes of one pitch a note-off ends."""
+    runs: dict[int, list[list[int]]] = {}
+    for a, b, pitch, vel in sorted(spans):
+        held = runs.setdefault(pitch, [])
+        if held and a == held[-1][0]:
+            held[-1][1:] = [max(held[-1][1], b), max(held[-1][2], vel)]
+            continue
+        if held:
+            held[-1][1] = min(held[-1][1], a)
+        held.append([a, b, vel])
+    return [(a, b, pitch, vel) for pitch, held in runs.items() for a, b, vel in held]
+
+
 def plan_to_midi(plan: Plan, drums: str = "fl") -> bytes:
     """drums='fl': one track per drum role, all notes at C5 (60) so FL samplers play them
     unpitched. drums='gm': a single General MIDI drum track on channel 10."""
     if drums not in ("fl", "gm"):
         raise ValueError("drums must be 'fl' or 'gm'")
-    tracks: dict[str, list[tuple[int, int, bytes]]] = {}
+    spans: dict[str, list[tuple[int, int, int, int]]] = {}
     for clip in plan.clips:
         pat = plan.patterns[clip.pattern]
         end = (clip.bar + clip.bars) * 4.0
         for role, part in pat.parts.items():
             name = "drums" if drums == "gm" and role in DRUMS else role
-            ev_list = tracks.setdefault(name, [])
+            ev_list = spans.setdefault(name, [])
             for e in part.events:
                 start = clip.bar * 4.0 + e.t
-                stop = min(start + e.d, end)
-                if stop <= start:
+                if start >= end:
                     continue
+                stop = min(start + e.d, end)
                 pitch = GM_DRUMS[role] if name == "drums" else e.p
                 a, b = round(start * TICKS), max(round(stop * TICKS), round(start * TICKS) + 1)
-                ev_list.append((a, 1, bytes([0x90, pitch, e.v])))  # channel patched below
-                ev_list.append((b, 0, bytes([0x80, pitch, 0])))
+                ev_list.append((a, b, min(127, max(0, pitch)), min(127, max(1, e.v))))
+    tracks: dict[str, list[tuple[int, int, bytes]]] = {}
+    for name, notes_ in spans.items():
+        ev_list = tracks.setdefault(name, [])
+        for a, b, pitch, vel in _one_at_a_time(notes_):
+            ev_list.append((a, 1, bytes([0x90, pitch, vel])))  # channel patched below
+            ev_list.append((b, 0, bytes([0x80, pitch, 0])))
     order = (
         ["drums"] + [r for r in plan.roles if r not in DRUMS] if drums == "gm" else list(plan.roles)
     )

@@ -350,3 +350,72 @@ def test_a_second_service_does_not_take_the_files_of_the_first(monkeypatch, tmp_
     monkeypatch.setattr(service_daemon, "_clear_runtime_files", lambda: pytest.fail("cleared"))
     assert service_daemon.run_foreground(port=0) == 1
     assert "already runs at http://127.0.0.1:8765/" in capsys.readouterr().err
+
+
+def test_the_service_is_asked_directly_when_the_computer_has_a_proxy(monkeypatch):
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    class Answer(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"ok": true}')
+
+        do_POST = do_GET
+
+        def log_message(self, *args):
+            pass
+
+    for name in ("no_proxy", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    with socket.socket() as closed, HTTPServer(("127.0.0.1", 0), Answer) as srv:
+        closed.bind(("127.0.0.1", 0))  # nothing listens on it
+        monkeypatch.setenv("http_proxy", f"http://127.0.0.1:{closed.getsockname()[1]}")
+        monkeypatch.setattr(urllib.request, "_opener", None)  # it remembers the proxies
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{srv.server_port}/"
+        try:
+            for ask in (
+                service_daemon._http_get_json,
+                service_daemon._http_post_json,
+                app._http_json,
+            ):
+                assert ask(url, timeout=5) == {"ok": True}, ask.__name__
+        finally:
+            srv.shutdown()
+
+
+def test_studio_api_refuses_a_chunked_body_over_the_limit(tmp_path, monkeypatch):
+    from starlette.testclient import TestClient
+
+    monkeypatch.setenv("FL_MCP_DIR", str(tmp_path / "svcdata"))
+    monkeypatch.setenv("FL_MCP_DESKTOP", "0")
+    client = TestClient(
+        service_daemon.create_asgi_app(host="127.0.0.1", port=8765, poll=False),
+        base_url="http://127.0.0.1",
+    )
+    body = json.dumps({"action": "notes", "notes": [[60, i, 0.25, 90] for i in range(9000)]})
+    res = client.post(
+        "/api/action",
+        content=iter([body.encode("utf-8")]),
+        headers={"Content-Type": "application/json"},
+    )
+    assert res.status_code == 413
+
+
+def test_poll_config_refuses_a_text_flag_and_a_bad_interval(tmp_path, monkeypatch):
+    from starlette.testclient import TestClient
+
+    monkeypatch.setenv("FL_MCP_DIR", str(tmp_path / "svcdata"))
+    monkeypatch.setenv("FL_MCP_DESKTOP", "0")
+    app_ = service_daemon.create_asgi_app(host="127.0.0.1", port=8765, poll=False)
+    client = TestClient(app_, base_url="http://127.0.0.1")
+    poller = service_daemon._ACTIVE_POLLER
+
+    res = client.post("/api/service/poll-config", json={"enabled": "false"})
+    assert res.status_code == 400 and not poller.enabled
+    res = client.post("/api/service/poll-config", json={"interval_s": "soon"})
+    assert res.status_code == 400 and res.json() == {"error": "interval_s must be a number"}
+    res = client.post("/api/service/poll-config", json={"enabled": True, "interval_s": "12"})
+    assert res.status_code == 200 and res.json()["interval_s"] == 12.0

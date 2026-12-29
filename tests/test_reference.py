@@ -151,3 +151,27 @@ async def test_the_example_score_is_a_resource():
     async with Client(server.mcp) as client:
         read = await client.read_resource("fl://example/score")
     assert json.loads(read.contents[0].text)["title"] == "Graphite Hours"
+
+
+def test_the_sustain_pedal_makes_notes_longer(tmp_path):
+    mid = mido.MidiFile(ticks_per_beat=100)
+    track = mido.MidiTrack()
+
+    def add(kind, time, channel=0, **values):
+        track.append(mido.Message(kind, time=time, channel=channel, **values))
+
+    add("control_change", 0, control=64, value=127)
+    add("note_on", 0, note=60, velocity=90)
+    add("note_on", 0, channel=9, note=36, velocity=90)
+    add("note_off", 50, note=60)
+    add("note_off", 0, channel=9, note=36)
+    add("note_on", 50, note=60, velocity=80)  # struck again: the first ends here
+    add("note_off", 50, note=60)
+    add("control_change", 150, control=64, value=0)
+    add("note_on", 0, note=64, velocity=70)
+    add("note_off", 50, note=64)
+    mid.tracks.append(track)
+    mid.save(tmp_path / "pedal.mid")
+    keys, drums = reference.score_from_midi(tmp_path / "pedal.mid")["channels"]
+    assert keys["events"] == [[0.0, 1.0, 60, 90], [1.0, 2.0, 60, 80], [3.0, 0.5, 64, 70]]
+    assert drums["events"] == [[0.0, 0.5, 36, 90]]

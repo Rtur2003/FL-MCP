@@ -8,9 +8,24 @@ Decide the role first, pick the instrument for that role, start from a preset, t
 2. See what is already there: `fl_list kind=plugins`. An instrument is a channel (`c`); an effect sits on a mixer slot (`m`).
 3. Nothing fits: load one, `fl_ui action=load query="<plugin or sample name>"` (it becomes a new channel). The plugins guide lists stock instruments by role.
 4. Presets: `fl_param target=channel index=<i> view=presets`, `preset="<name>"`, or `preset="+1"` to step.
+   By sound instead of by name: `fl_library action=find role=preset query="bell: dark, short"` plays the presets with `bell` in their name, plugin or folder in a hidden FL Studio and ranks what it heard. `action=similar role=preset path=<audio file> query="pad"` finds the ones that sound like a file. The first question about many presets takes minutes; what was heard once is kept.
+   None is near enough: `action=similar role=preset path=<one clean note> query="kepler: design"` makes a new one (next section).
 5. Shape it by family, not by scrolling: `fl_param target=channel index=<i> find="cat:Filter"`. The families are `Osc`, `Filter`, `Env`, `Mod`, `Drive`, `Space`, `Comp` and `Level`.
 6. Set values in the plugin's own units: `fl_param target=channel index=<i> settings="Cutoff=1.2 kHz, Resonance=0.3"`. A bare number is the 0-1 position.
 7. Listen: `fl_notes channel=<i> preview=true notes=[[60,0,1,100]]` plays it live without writing anything.
+
+## Design a preset toward a recording
+
+`fl_library action=similar role=preset path=<audio file> query="<instrument>: design"` breeds a new preset. A hidden FL Studio plays presets of the instrument, the knobs of the nearest ones are crossed, the children are played, and the nearest go on, for five rounds. It takes about five minutes and writes an ordinary `.fst` into `~/.fl-mcp/presets`, with a recording of it; `nearest_stock` is the best preset that was there before, so you can say what was won.
+
+- The recording starts with one clean note; `fl_audio action=separate` and an editor help to get one out of a song.
+- It works with instruments whose presets all have one layout: Kepler, Kepler Exo, SimSynth, Fruity DX10, 3x Osc, Sawer, Sakura, PoiZone, Wasp and FL Slayer. Sytrus, Harmor, Harmless and Ogun cannot be crossed: use `similar` and `mutate`.
+- Choose the instrument by the kind of sound: FM bells and keys Fruity DX10, plucked and bowed strings Sakura, analog bass and leads SimSynth or Sawer. More words narrow the parents (`"sawer bass: design"`), at least eight presets have to be left.
+- Load it with `{"kind": "preset", "preset": "<path>"}` in a score, `sounds="lead=<path>"` in a genre project, or by dragging the file onto a channel.
+
+## Take a sound from another project
+
+A sound tuned by ear in an old song comes with its whole plugin state. In a score (`fl_produce action=score`), a channel with `"kind": "preset", "preset": "C:/songs/old.flp#Lead"` is the channel called Lead of that project, and an insert with `"fx": ["C:/songs/old.flp#Vocals"]` has the effects of its insert Vocals. A `.fst` file works in both places. `fl_produce action=inspect template=<old.flp>` lists the names.
 
 ## Recipes
 
@@ -27,7 +42,9 @@ Decide the role first, pick the instrument for that role, start from a preset, t
 ## Sounds on disk
 
 - `fl_library action=find role=<role> query="<words>"` ranks samples by name and by how they sound.
+- By sound, not by name: `role=snare query=": short bright noisy"` for samples, `role=preset query="bass: dark, short"` for presets, which a hidden FL Studio plays.
 - `fl_library action=similar path=<file>` finds samples close to one you like: the same length, decay and brightness.
+- Nothing fits: `fl_audio action=chop ops="make 808 note=F1 decay=1.5"` makes a drum, an 808, a riser or an impact from nothing, in tune (sample guide).
 - `fl_library action=info path=<file>` measures a file before it goes in.
 - Single-cycle waveforms for 3x Osc, Sytrus and Harmor come with `fl-mcp vault download --target waveforms` and live in `~/.fl-mcp/assets/waveforms/` (`AKWF_*.wav`). The API cannot drop a file onto an oscillator: give the user the path, or do it with `fl_desk`.
 

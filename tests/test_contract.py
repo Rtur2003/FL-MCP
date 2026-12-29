@@ -278,7 +278,10 @@ SCHEMA_CASES = {
     "destructive": ("major", lambda c: hints("fl_set")(c).update(destructiveHint=True)),
     "not destructive": ("minor", lambda c: hints("fl_call")(c).update(destructiveHint=False)),
     "no longer repeatable": ("major", lambda c: hints("fl_set")(c).pop("idempotentHint")),
-    "a hint that says the default": ("none", lambda c: hints("fl_set")(c).pop("readOnlyHint")),
+    "a hint that says the default": (
+        "none",
+        lambda c: hints("fl_set")(c).update(readOnlyHint=False),
+    ),
     "reaches the network": ("major", lambda c: hints("fl_set")(c).update(openWorldHint=True)),
     "all hints gone": ("major", lambda c: c["schema"]["tools"]["fl_list"].pop("annotations")),
     "tool title": ("patch", lambda c: hints("fl_set")(c).update(title="Set")),
@@ -390,14 +393,16 @@ def test_versions_step_up_by_the_largest_change():
 
 
 def test_a_change_without_its_version_is_refused():
+    now = contract.SCHEMA_VERSION
+    patch, minor, major = (contract.next_version(now, step) for step in contract.LEVELS[1:])
     cases = (
-        ("patch", "tool text", {"1.0.1", "1.1.0", "2.0.0"}),
-        ("minor", "value added", {"1.1.0", "2.0.0"}),
-        ("major", "value removed", {"2.0.0"}),
+        ("patch", "tool text", {patch, minor, major}),
+        ("minor", "value added", {minor, major}),
+        ("major", "value removed", {major}),
     )
     for level, name, enough in cases:
         new = edited(SCHEMA_CASES[name][1])
-        for version in ("1.0.0", "1.0.1", "1.1.0", "2.0.0"):
+        for version in (now, patch, minor, major):
             new["schema"]["version"] = version
             problems = contract.version_problems(LIVE, new)
             assert (problems == []) == (version in enough), (level, version)
@@ -469,9 +474,11 @@ def test_the_file_is_written_only_with_the_version_it_needs(copy_of_it, monkeypa
     assert contract.main([]) == 1 and contract.main(["--update"]) == 1
     out = capsys.readouterr()
     assert "minor  schema    fl_audio.fmt: value 'zip' added" in out.out
-    assert "SCHEMA_VERSION is 1.0.0: a minor change needs 1.1.0 or higher" in out.err
+    now = contract.SCHEMA_VERSION
+    needed = contract.next_version(now, "minor")
+    assert f"SCHEMA_VERSION is {now}: a minor change needs {needed} or higher" in out.err
     assert json.loads(copy_of_it.read_text(encoding="utf-8")) == old
-    monkeypatch.setattr(contract, "SCHEMA_VERSION", "1.1.0")
+    monkeypatch.setattr(contract, "SCHEMA_VERSION", needed)
     assert contract.main([]) == 1 and "run with --update" in capsys.readouterr().err
     assert contract.main(["--update"]) == 0 and contract.main([]) == 0
 
@@ -480,7 +487,8 @@ def test_a_release_is_compared_with_the_one_before(copy_of_it, tmp_path, monkeyp
     release = tmp_path / "release.json"
     release.write_text(contract.as_text(edited(SCHEMA_CASES["value removed"][1])), "utf-8")
     assert contract.main(["--against", str(release)]) == 1 and not copy_of_it.exists()
-    monkeypatch.setattr(contract, "SCHEMA_VERSION", "1.1.0")
+    needed = contract.next_version(contract.SCHEMA_VERSION, "minor")
+    monkeypatch.setattr(contract, "SCHEMA_VERSION", needed)
     assert contract.main(["--against", str(release)]) == 0 and not copy_of_it.exists()
     assert "minor change" in capsys.readouterr().out
     assert contract.main(["--against", str(release), "--update"]) == 0 and copy_of_it.exists()

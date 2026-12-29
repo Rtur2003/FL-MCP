@@ -105,3 +105,11 @@ def test_a_threshold_driven_limiter_is_turned_down_to_get_louder(fl):
     out = mastering.run(fl.call, meter, target=-8.0, ceiling=-1.0)
     assert out["limiter"]["gain_param"] == "Threshold" and out["reached"] is True
     assert out["limiter"]["final_gain_db"] < out["limiter"]["original_gain_db"]
+
+
+def test_a_limiter_left_saturating_is_put_back_where_it_was_louder(limited):
+    meter = Meter(limited, base=-18.0, slope=0.1)  # the second gain adds distortion, not loudness
+    out = mastering.run(limited.call, meter, target=-10.0)
+    assert out["limiter"]["final_gain_db"] == out["passes"][0]["gain_db"] == -30.0
+    assert meter.gain_db() == -30.0
+    assert out["final"]["lufs_i"] == out["passes"][0]["lufs"] and out["reached"] is False

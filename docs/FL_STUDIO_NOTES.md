@@ -206,3 +206,42 @@ FL Studio 25.2.5. The layouts were read from 77 projects Image-Line ships (FL 10
 - **REC ids of plugins.** `0x8000 + i` in the low word is parameter `i`, `0x1F01` a slot's mix level; the slot is the low 6 bits of the high word. Mixer ids start at `0x2000` in projects up to FL 24.1 and at `0x7000` from 24.2.99.
 - **Units.** For a mixer level the knob's 0.8 is 0 dB and 1.0 is +5.59 dB, on the fader's curve; plateaus measured within 0.01 dB of it. Tempo is `10 + 512 * knob` BPM. Pan runs from -1 to 1, stereo separation the other way round (0 wide, 1 mono).
 - **An automation clip that ended and event automation in a pattern fight over one target** when both play: the level jumped between the two.
+
+## 9. Measured for renders of saved projects, presets and swing
+
+FL Studio 25.2.5, hidden command-line renders, unless a line says otherwise.
+
+### The command line
+
+- **`/M` and `/Z` do not write MIDI or a package beside `/R`.** `FL64.exe /R /M` and `/R /Z` wrote a WAV; `/M` without `/R` ended at once and wrote nothing.
+- **The folder of `/O` has to exist.** FL does not make it, and writes nothing.
+- **`/F` takes its subfolders too**: a project in `in\sub\` is rendered to `out\sub\`.
+- **The WAV is 24-bit PCM at 48 kHz.** Its header states a length of zero until FL closes the file, which tells a finished file from one that FL is still writing. Samples of 44.1 kHz end at about 20.5 kHz in it.
+- **FL can stop for more than 30 s in the middle of a render** on a busy computer, and can leave in the middle with exit code 0. The second start wrote the whole song.
+- **A missing sample is looked for by its name** in the project's folder and everything under it, also when the path in the project no longer exists. When it is nowhere, a window "Problems loading the project" waits for an answer, and the channel is silent.
+- **FL Keys loads its samples while the song already plays.** A render is faster than real time, so its first 5 to 14 s were silent in 33 of 34 renders and 47 s in one; Sytrus, Kepler, SimSynth, Fruity DX10, 3x Osc, Harmor, Sawer, PoiZone, Sakura, Ogun and Patcher sounded from the first note. With 60 s of empty bars before the song, which are cut off again, FL Keys is there from the first beat.
+- **A switched-off channel still loads its SoundFont.** With an empty bank path on such a channel the render was the same.
+
+### Projects
+
+- **What FL changes in every save**: between two saves of one project without an edit only events `212` and `237` differed; the plugin state (`213`) was the same byte for byte. A difference in `213` is an edit.
+- **The Sampler settings (`215`) only grew.** Projects of older versions hold 112, 125, 156, 157 or 158 bytes, each the beginning of the 168 that FL 25 writes, so the defaults of today, cut to that length, reset a channel in an old project. Channels FL made differ from the defaults only in bytes 8, 62 and 156 to 157.
+
+- **`135` is the root note of a Sampler channel, `132` its cut group**: a file with root 29 plays as it is on MIDI note 29 and an octave higher on 41. `132` holds the cut group in the low half and the group that cuts it in the high half; with the same number in both, a new note ends the last one.
+- **A Sampler takes 8.2 dB off a file** at the default channel level and velocity 100: a file that peaks at -1 dBFS came out at -9.2, at velocity 90 at -11.5.
+- **Many presets of FL's own instruments sound an octave away from the note**: of 1,070 that were played, 420 came out one or two octaves lower, 102 higher, and 107 had no clear pitch.
+
+### Clipping and limiting
+
+- **Fruity Soft Clipper** holds two int32: the threshold and the post gain, 100 and 128 (0 dB) in a new one. With t = threshold / 128, a sample x over t becomes t + (1 - t)(1 - e^(-(x - t) / (1 - t))), and what is under t is left alone. Eight thresholds from 0 to 100, measured with a rising sine, agreed within 0.001.
+- **The saturation of Fruity Limiter (SAT, parameter 1) has the same curve**, with t = (3^(raw / 1000) - 1) / 2 as for its ceiling. It works after the limiting, so a ceiling over 0 dB is no overload when it is on: raw 600 (-6.6 dB) and a ceiling of +1 dB gave a highest sample of -1.56 dBFS.
+- **It wins loudness.** Two mixes with 12 and 15 dB of gain into the limiter came out 0.6 to 1.2 LU louder with SAT at -6.6 dB than without it, with true peaks that were as high or up to 0.5 dB lower.
+- **What is mostly hiss takes loudness from a master.** A limiter holds the samples, not what is between them. In a break where a lead with half of its energy over 14 kHz (the Sytrus preset Digivolt) played nearly alone, the true peaks went 2.0 dB over the ceiling; in six songs without such a sound they went 0.2 to 0.9 dB over it. `fl_audio action=master ops=mix` names such a track.
+
+### Listening
+
+- **Windows can record one program.** The process loopback of WASAPI (Windows 10, version 2004) heard FL's process and its children, and nothing of a second program that played at the same time. An ASIO driver goes past it.
+
+### Not measured
+
+- **The unit of a step's shift.** The swing of `fl_steps` in percent moves every second sixteenth by the share that percent means in the piano roll. The number that the step sequencer takes was read from the API's documentation, not from a live FL.

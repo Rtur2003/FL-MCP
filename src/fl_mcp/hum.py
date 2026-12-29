@@ -1,4 +1,4 @@
-"""One hummed or sung line as notes for the piano roll.
+"""One hummed or sung line, or a bass line, as notes for the piano roll.
 
 The pitch of every 12 ms comes from the difference function of YIN, and with the Basic Pitch
 model in the vault also from its pitch map; the cheapest path through all of them leaves no room
@@ -18,13 +18,14 @@ MAX_SECONDS = 600.0
 MAX_NOTES = 400  # in the answer; the MIDI file has all of them
 FS, HOP = 22050, 256  # what Basic Pitch works in
 STEP_S = HOP / FS
-LOW, HIGH = 35.0, 85.0  # B1 to C#6, wider than any voice
+SPANS = {"hum": (35.0, 85.0), "bass": (22.0, 62.0)}  # B1 to C#6, wider than any voice; A#0 to D4
 _FINE, _COARSE = 0.2, 0.25  # semitones between the pitches and between the note levels tried
 
 # Chosen on 20 of the 40 annotated singers of vocadito, checked on the other 20.
 _JUMP, _FARTHEST = 0.1, 1.5  # price of a semitone between two frames, and at most
 _NO_PITCH, _IN_OUT = 0.55, 0.6
 _NEW_NOTE = 10.0  # frames times semitones that a new note has to save
+_OCTAVE_MARGIN, _OCTAVE_PENALTY = 0.1, 0.2  # the octave above, nearly as good, is the note
 _OFF = 1.5  # semitones off the note, as in a slide, count at most this much
 _ONSET, _ONSET_CUT = 0.75, 0.65  # an onset this sure lowers the price by up to this share
 _SWING = 0.3  # semitones; less is no vibrato
@@ -33,9 +34,9 @@ _SHORTEST_S = 0.08
 _CROWDED = 0.4  # single singers reach 0.19, whole songs start at 0.67
 
 
-def _difference(np: Any, y: Any, n: int) -> tuple[Any, Any]:
+def _difference(np: Any, y: Any, n: int, low: float) -> tuple[Any, Any]:
     """YIN's normalised difference per frame and lag, and the power of each frame."""
-    size, lags = 1024, int(FS / 60) + 2
+    size, lags = 1024, int(1.03 * FS / _hz(np, low)) + 2
     long = size + lags
     pad = np.pad(y.astype("float64"), long)
     first = np.arange(n) * HOP + long - long // 2
@@ -59,10 +60,11 @@ def _hz(np: Any, midi: Any) -> Any:
     return 440.0 * 2.0 ** ((np.asarray(midi) - 69) / 12)
 
 
-def _pitch(np: Any, diff: Any, power: Any, contour: Any) -> Any:
+def _pitch(np: Any, diff: Any, power: Any, contour: Any, what: str) -> Any:
     """MIDI pitch of each frame with its cents, NaN where nothing is sung."""
-    n, bins = len(diff), int(round((HIGH - LOW) / _FINE))
-    grid = LOW + np.arange(bins) * _FINE
+    span = SPANS[what]
+    n, bins = len(diff), int(round((span[1] - span[0]) / _FINE))
+    grid = span[0] + np.arange(bins) * _FINE
     lag = FS / _hz(np, grid)
     at = lag.astype(int)
     part = lag - at
@@ -71,6 +73,9 @@ def _pitch(np: Any, diff: Any, power: Any, contour: Any) -> Any:
     if contour is not None:
         near = np.clip(np.round((grid - 21) * 3).astype(int), 0, contour.shape[1] - 1)
         cost, none = cost + 0.5 * (1 - contour[:, near]), 1.5 * _NO_PITCH
+    if what == "hum":  # a chord under the voice has its own period an octave down
+        up = int(round(12 / _FINE))
+        cost[:, :-up] += _OCTAVE_PENALTY * (cost[:, up:] <= cost[:, :-up] + _OCTAVE_MARGIN)
     cost[power < power.max() * 10**-4.5] += 5
     move = np.minimum(np.abs(grid[:, None] - grid) * _JUMP, _FARTHEST)
     best, rest = cost[0].copy(), none
@@ -126,10 +131,36 @@ def _dips(np: Any, power: Any) -> tuple[Any, Any]:
     return np.minimum(np.roll(high, 9), np.roll(high, -9)) - low, level == low
 
 
-def _cut(np: Any, signal: Any, pitch: Any, onset: Any, power: Any) -> list[tuple[int, int, float]]:
+def _strikes(np: Any, y: Any, n: int) -> Any:
+    """How much of an attack each frame has, 0 to 1: a plucked or struck note that follows itself
+    shows there and hardly in the level."""
+    size = 1024
+    pad = np.pad(y.astype("float64"), size)
+    first = np.arange(n) * HOP + size - size // 2
+    level = np.empty((n, 140))  # to 3 kHz
+    window = np.hanning(size)
+    for a in range(0, n, 1024):
+        frames = pad[first[a : a + 1024, None] + np.arange(size)] * window
+        level[a : a + 1024] = np.abs(np.fft.rfft(frames))[:, :140]
+    level = np.log1p(100 * level / max(1e-9, float(np.percentile(level.max(axis=1), 95))))
+    rise = np.pad(np.maximum(level[2:] - level[:-2], 0).mean(axis=1), (1, 1))
+    usual = np.convolve(np.pad(rise, 20, mode="edge"), np.ones(41) / 41, "same")[20:-20]
+    rise = np.maximum(rise - 1.5 * usual, 0)
+    out = np.zeros(n)
+    top = float(np.percentile(rise[rise > 0], 90)) if (rise > 0).any() else 0.0
+    for k in np.flatnonzero(rise > 0.15 * top):
+        if rise[k] == rise[max(0, k - 4) : k + 5].max():
+            out[k] = min(1.0, rise[k] / top)
+    return out
+
+
+def _cut(
+    np: Any, signal: Any, pitch: Any, onset: Any, power: Any, span: tuple[float, float],
+    strikes: Any = None,
+) -> list[tuple[int, int, float]]:  # fmt: skip
     """(first frame, frame after the last, pitch) of each note on the pitch line."""
     n, sung = len(pitch), ~np.isnan(pitch)
-    levels = np.arange(LOW, HIGH, _COARSE)
+    levels = np.arange(*span, _COARSE)
     cost = np.minimum(np.abs(np.nan_to_num(pitch)[:, None] - levels), _OFF)
     cost[~sung] = 0.5
     price, peak = np.full(n, _NEW_NOTE), np.zeros(n, bool)
@@ -145,6 +176,9 @@ def _cut(np: Any, signal: Any, pitch: Any, onset: Any, power: Any) -> list[tuple
     gap = np.roll((dip >= _GAP_DB) & lowest, 2)
     price[gap] *= 1 - _ONSET_CUT
     peak |= gap
+    if strikes is not None:
+        price *= 1 - _ONSET_CUT * strikes
+        peak |= strikes > 0.3
     best = cost[0].copy()
     back, fresh = np.empty((n, len(levels)), "int32"), np.zeros((n, len(levels)), bool)
     same = np.arange(len(levels))
@@ -228,12 +262,15 @@ def _crowded(np: Any, found: list[tuple[int, int, float]], pitch: Any, diff: Any
 def transcribe(
     path: str | Path,
     *,
+    what: str = "hum",
     grid: str = "1/16",
     bpm: float | None = None,
     midi: bool = False,
     out_dir: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Notes `[midi, start_beat, beats, velocity]` of one voice, ready for the piano roll."""
+    """Notes `[midi, start_beat, beats, velocity]` of one voice (`what`: hum or bass), ready for
+    the piano roll."""
+    span = SPANS[what]
     np, signal, _ = audio._libs()
     step = None if grid.lower() == "off" else grid_beats(grid)
     if bpm is not None and not 30 <= bpm <= 300:
@@ -252,10 +289,13 @@ def transcribe(
         near = np.searchsorted(frames[0], (np.arange(n) - 0.5) * STEP_S)
         near = np.minimum(near, len(frames[0]) - 1)
         onset, contour = frames[2][near], frames[3][near]
-    diff, power = _difference(np, y, n)
-    pitch = _pitch(np, diff, power, contour)
-    found = _cut(np, signal, pitch, onset, power)
-    voice = audio._vad_probabilities(np, signal, mono, fs)
+    if what == "bass":  # its overtones are detuned more often than not
+        low = signal.sosfiltfilt(signal.butter(3, 300, fs=FS, output="sos"), y)
+    diff, power = _difference(np, low if what == "bass" else y, n, span[0])
+    pitch = _pitch(np, diff, power, contour, what)
+    strikes = _strikes(np, y, n) if what == "bass" else None
+    found = _cut(np, signal, pitch, onset, power, span, strikes)
+    voice = audio._vad_probabilities(np, signal, mono, fs) if what == "hum" else None
     notes = []
     if found and voice is not None:
         keep = _is_voice(found, voice)
@@ -263,18 +303,18 @@ def transcribe(
             notes.append(f"{keep.count(False)} notes that are no voice were left out")
         found = [f for f, ok in zip(found, keep, strict=True) if ok]
     if not found:
-        raise ValueError("no hummed or sung pitch in this file")
+        raise ValueError(f"no {'bass line' if what == 'bass' else 'hummed or sung pitch'} in it")
     if _crowded(np, found, pitch, diff):
         notes.append(
             "more than one voice or a lot of noise, so many notes may be wrong: for a song, "
-            "action=separate first and then its vocals.wav"
+            f"action=separate first and then its {'bass' if what == 'bass' else 'vocals'}.wav"
         )
 
     starts = np.array([a * STEP_S for a, _, _ in found])
     lengths = np.array([(b - a) * STEP_S for a, b, _ in found])
     pitches = np.array([p for _, _, p in found])
     level = np.array([10 * math.log10(power[a:b].max() + 1e-12) for a, b, _ in found])
-    out: dict[str, Any] = {"file": str(Path(path)), "engine": "hum"}
+    out: dict[str, Any] = {"file": str(Path(path)), "engine": what}
     out["models"] = [
         name for name, used in (("basic_pitch", frames), ("silero_vad", voice)) if used is not None
     ]
@@ -334,9 +374,12 @@ def run(
     midi: bool = False,
     out_dir: str | Path | None = None,
 ) -> dict[str, Any]:
-    """`transcribe` from an option string: 'hum', 'hum grid=1/8' or 'hum grid=off'."""
+    """`transcribe` from an option string: 'hum', 'bass grid=1/8' or 'hum grid=off'."""
     name, *options = ops.split() or [""]
     given = dict(o.partition("=")[::2] for o in options)
-    if name.lower() != "hum" or set(given) - {"grid"}:
-        raise ValueError(f"transcribe knows ops='hum' with grid=1/16 or grid=off, not '{ops}'")
-    return transcribe(path, **given, bpm=bpm, midi=midi, out_dir=out_dir)
+    if name.lower() not in SPANS or set(given) - {"grid"}:
+        raise ValueError(
+            f"transcribe knows ops=drums, chords, groove, and hum or bass with grid=1/16 or "
+            f"grid=off, not '{ops}'"
+        )
+    return transcribe(path, what=name.lower(), **given, bpm=bpm, midi=midi, out_dir=out_dir)

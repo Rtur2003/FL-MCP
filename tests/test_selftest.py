@@ -2,11 +2,15 @@
 
 import json
 import math
+from pathlib import Path
 
+import numpy as np
 import pytest
+import soundfile as sf
 
-from fl_mcp import selftest
+from fl_mcp import oneshot, selftest
 from fl_mcp.bridge import SCRIPT_VERSION, FLError
+from tests import flpgen
 
 
 @pytest.fixture
@@ -495,3 +499,35 @@ def test_a_stalled_bridge_or_a_falling_meter_gives_no_meter_values():
     late = [(t + 0.07 if t > 0.22 else t, m, p) for t, m, p in rows]
     assert selftest._against_linear(late) == []
     assert selftest._against_linear(rows[8:]) == []  # nothing read before it
+
+
+def test_a_song_of_its_own_is_written_rendered_and_mastered(fl, monkeypatch, tmp_path):
+    empty = tmp_path / "Empty.flp"
+    empty.write_bytes(flpgen.template(version="25.2.5.5319", sampler=True, inserts=4, clips=0))
+    monkeypatch.setattr(selftest.audition, "stage", lambda: empty)
+    monkeypatch.setattr(selftest.render, "find_fl", lambda: None)
+    checks = by_name(selftest.run(fl.call, renders=True))
+    assert checks["project without FL"]["status"] == "ok", checks["project without FL"]
+    assert checks["hidden render"]["status"] == checks["mastering"]["status"] == "skip"
+    assert "project without FL" not in by_name(selftest.run(fl.call))
+
+    late = 0.0
+
+    def fake(song, fmt, out_dir, **_):
+        x = np.zeros((9 * oneshot.FS, 1))
+        kick = oneshot.make("kick", seed=1)[:, :1]
+        for k in range(16):
+            at = int((k / 2 + late) * oneshot.FS)
+            x[at : at + len(kick)] += kick[: len(x) - at]
+        sf.write(Path(out_dir) / "song.wav", x, oneshot.FS)
+        return {"audio": str(Path(out_dir) / "song.wav"), "stems": ["a", "b"], "seconds": 7.0}
+
+    monkeypatch.setattr(selftest.render, "find_fl", lambda: Path("FL64.exe"))
+    monkeypatch.setattr(selftest.render, "render", fake)
+    result = {"final": {"lufs_i": -14.2, "true_peak_db": -1.0}}
+    monkeypatch.setattr(selftest.finish, "master", lambda *_, **__: result)
+    checks = by_name(selftest.run(fl.call, renders=True))
+    assert checks["hidden render"]["status"] == checks["mastering"]["status"] == "ok", checks
+    late, result["final"]["lufs_i"] = 0.05, -16.0
+    checks = by_name(selftest.run(fl.call, renders=True))
+    assert checks["hidden render"]["status"] == checks["mastering"]["status"] == "fail"

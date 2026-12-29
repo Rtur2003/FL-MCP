@@ -4,6 +4,7 @@ import json
 import math
 import os
 import time
+from pathlib import Path
 
 import mido
 import pytest
@@ -63,6 +64,11 @@ def test_roles_are_detected_from_channel_names():
     }
     assert unmatched == ["Mystery"]
     assert produce.detect_roles(["Bass Drum", "Sub Bass"])[0] == {"kick": 0, "bass": 1}
+    turkish = ["Bas Davul", "Trampet", "A\u00e7\u0131k Zil", "Bas Gitar"]
+    turkish += ["Yayl\u0131lar", "BA\u011eLAMA"]
+    assert produce.detect_roles(turkish)[0] == {
+        "kick": 0, "snare": 1, "ohat": 2, "bass": 3, "pad": 4, "lead": 5
+    }  # fmt: skip
     assert produce.detect_roles(["Hi-Hat 2", "Synth Pad", "Open Hat 1"])[0] == {
         "hat": 0,
         "pad": 1,
@@ -71,6 +77,9 @@ def test_roles_are_detected_from_channel_names():
     assert produce.detect_roles(["abdul", "Kicks"])[0] == {
         "kick": 1
     }  # short aliases need a whole word
+    assert produce.detect_roles(["Choir Ohs"])[0] == {}
+    for name in ("Open Hi-Hat", "Hi-Hat Open", "HiHat Open 2", "OH 1"):
+        assert produce.detect_roles([name])[0] == {"ohat": 0}, name
     assert produce.detect_roles([]) == ({}, [])
 
 
@@ -201,6 +210,30 @@ def test_midi_export(folder):
     assert path.parent == folder / "out" and path.suffix == ".mid"
     assert mido.MidiFile(str(path)).type == 1
     assert produce.export_midi(plan, "gm").name.endswith("-gm.mid")
+
+
+def test_a_midi_file_that_breaks_off_keeps_the_last_one(folder, monkeypatch):
+    plan = compose("dnb", seed=4, length="sketch")
+    path = produce.export_midi(plan)
+    before, real = path.read_bytes(), Path.write_bytes
+
+    def half(self, data):
+        real(self, data[: len(data) // 2])
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(Path, "write_bytes", half)
+    with pytest.raises(OSError):
+        produce.export_midi(plan)
+    monkeypatch.undo()
+    assert path.read_bytes() == before
+    assert not list(path.parent.glob("*.part*"))
+
+
+def test_a_damaged_plan_file_is_named(folder):
+    produce.plans_dir().mkdir(parents=True)
+    (produce.plans_dir() / "trap-ff.json").write_text('{"id": "trap-ff"}', encoding="utf-8")
+    with pytest.raises(ValueError, match="trap-ff.json is damaged"):
+        produce.load_plan("trap-ff")
 
 
 # ---- mixing

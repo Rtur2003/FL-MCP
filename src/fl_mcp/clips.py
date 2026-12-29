@@ -84,7 +84,6 @@ _CHANNEL_IDS = {*_CHANNEL, *flp._NEW_CHANNEL, flp.NEW_CHAN, flp.CHAN_TYPE, flp.C
 _COLOR = (0x3C, 0x3F, 0x40)
 _LINK_END = (8, 0x1D5)
 _OLD_MIXER, _MIXER = flp.OLD_MIXER, flp.NEW_MIXER
-_SLOT_MIX = 0x1F01
 _CHANNEL_NAMES = {4: "pitch", 0x10: "pan offset", 0x11: "vol offset", 0x12: "pitch offset"}
 
 
@@ -93,9 +92,7 @@ _CHANNEL_NAMES = {4: "pitch", 0x10: "pan offset", 0x11: "vol offset", 0x12: "pit
 
 def current(project: Flp) -> int:
     """The arrangement FL shows when it opens the project."""
-    ev = project.first(flp.CURRENT_ARR)
-    index = struct.unpack("<H", ev.data)[0] if ev else 0
-    return index if index < sum(e.id == flp.PLAYLIST for e in project.events) else 0
+    return project.current_arrangement()
 
 
 def _records(project: Flp, arrangement: int) -> tuple[Event, int, list[bytes]]:
@@ -269,28 +266,44 @@ def links(project: Flp) -> dict[int, list[int]]:
     return out
 
 
+def _effect_name(project: Flp, rid: int) -> tuple[str, flp.Knob] | None:
+    """What a knob of one of FL's own effects is called in a target, and the knob."""
+    hi, lo = rid >> 16, rid & 0xFFFF
+    insert, slot = divmod(hi - project.mixer_ids(), 0x40)
+    if lo < flp.PLUGIN_PARAM or not 0 <= insert <= project.last_insert():
+        return None
+    param = lo - flp.PLUGIN_PARAM
+    for name, (effect, knobs) in flp.EFFECT_KNOBS.items():
+        held, at, _ = project._insert_effect(insert, effect)
+        if held is None or at != slot:
+            continue
+        for what, knob in knobs.items():
+            band = param - knob.param
+            if name == "eq" and 0 <= band < flp.EQ2_BANDS:
+                return f"insert:{insert}:eq:{band + 1}:{what}", knob
+            if name != "eq" and band == 0:
+                return f"insert:{insert}:{name}:{what}", knob
+    return None
+
+
 def describe(rid: int) -> str:
     """The target name of a link, in the words `target` takes; `raw:0x...` for the rest."""
     hi, lo = rid >> 16, rid & 0xFFFF
     if _OLD_MIXER <= hi < _OLD_MIXER + 127 * 0x40:
         hi += _MIXER - _OLD_MIXER
-    if _MIXER <= hi < _MIXER + 501 * 0x40:
-        insert, slot = divmod(hi - _MIXER, 0x40)
-        if lo >= 0x8000:
-            return f"insert:{insert}:slot:{slot}:param:{lo - 0x8000}"
-        if lo == _SLOT_MIX:
-            return f"insert:{insert}:slot:{slot}:mix"
-    if hi < 0x1000:
-        if lo >= 0x8000:
-            return f"channel:{hi}:param:{lo - 0x8000}"
-        if lo in _CHANNEL_NAMES:
-            return f"channel:{hi}:{_CHANNEL_NAMES[lo]}"
+    if hi < 0x1000 and lo in _CHANNEL_NAMES:
+        return f"channel:{hi}:{_CHANNEL_NAMES[lo]}"
     return flp.describe_automation_id(hi << 16 | lo)
 
 
+def name_of(project: Flp, rid: int) -> str:
+    known = _effect_name(project, rid)
+    return known[0] if known else describe(rid)
+
+
 def target_id(project: Flp, target: str) -> int:
-    """The REC id of a target name: `insert:3:slot:0:param:12`, `insert:3:slot:0:mix`,
-    `channel:<name or id>:param:12` and everything `flp.automation_target` knows."""
+    """The REC id of a target name that `flp.automation_target` knows, as this project counts its
+    inserts."""
     text = str(target).strip()
     parts = text.split(":")
     names = {c.name.lower(): c.iid for c in project.channels() if c.name}
@@ -304,39 +317,11 @@ def target_id(project: Flp, target: str) -> int:
                 f"as in channel:{same[0]}:{':'.join(parts[last:])} (they are "
                 f"{', '.join(map(str, same))})"
             )
-    base = project.mixer_ids()
-    rid: int | None = None
-    insert: int | None = None
-    try:
-        if len(parts) >= 5 and parts[0].lower() == "insert" and parts[2].lower() == "slot":
-            insert, slot = int(parts[1]), int(parts[3])
-            hi = base + insert * 0x40 + slot
-            if 0 <= insert <= 500 and 0 <= slot <= 24:
-                if parts[4].lower() == "mix" and len(parts) == 5:
-                    rid = hi << 16 | _SLOT_MIX
-                elif parts[4].lower() == "param" and 0 <= int(parts[5]) < 0x8000:
-                    rid = hi << 16 | 0x8000 + int(parts[5])
-        elif len(parts) >= 4 and parts[0].lower() == "channel" and parts[-2].lower() == "param":
-            name = ":".join(parts[1:-2])
-            iid = names[name.lower()] if name.lower() in names else int(name)
-            if 0 <= iid < 0x1000 and 0 <= int(parts[-1]) < 0x8000:
-                rid = iid << 16 | 0x8000 + int(parts[-1])
-        else:
-            rid = flp.automation_target(text, names)[0]
-            if _MIXER <= rid >> 16 < _MIXER + 501 * 0x40:
-                insert = ((rid >> 16) - _MIXER) // 0x40
-                rid -= (_MIXER - base) << 16
-    except (ValueError, IndexError):
-        pass
-    if rid is not None:
-        if insert is not None:
-            project.need_insert(insert)
-        return rid
-    raise FlpError(
-        f"unknown automation target {target!r}: use insert:<n>:vol|pan|stereo, tempo, "
-        "channel:<name>:vol|pan|cutoff|res, insert:<n>:slot:<0-24>:mix|param:<i> or "
-        "channel:<name>:param:<i>"
-    )
+    rid = flp.automation_target(text, names, project.effect_slot)[0]
+    if _MIXER <= rid >> 16 < _MIXER + 501 * 0x40:
+        project.need_insert(((rid >> 16) - _MIXER) // 0x40)
+        rid -= (_MIXER - project.mixer_ids()) << 16
+    return rid
 
 
 Scale = tuple[str, Callable[[float], float], Callable[[float], float]]
@@ -347,8 +332,18 @@ def _fader_db(position: float) -> float:
     return -120.0 if gain <= 1e-6 else round(20.0 * math.log10(gain), 2)
 
 
-def _scale(rids: Iterable[int]) -> Scale:
+def _scale(project: Flp, rids: Iterable[int]) -> Scale:
     """(unit, unit -> knob 0-1, knob 0-1 -> unit) for the targets of one automation clip."""
+    rids = list(rids)
+    named = [_effect_name(project, r) for r in rids]
+    if named and all(named) and len({n[0].rsplit(":", 1)[-1] for n in named if n}) == 1:
+        name, knob = named[0]  # type: ignore[misc]
+        span = knob.raw_high - knob.raw_low
+        return (
+            f"{name.rsplit(':', 1)[-1]}, {knob.low:g} to {knob.high:g}",
+            lambda v: (knob.raw(flp._within(name, v, knob.low, knob.high)) - knob.raw_low) / span,
+            lambda x: float(f"{knob.natural(knob.raw_low + span * x):.4g}"),
+        )
     names = [describe(r) for r in rids]
     kinds = {
         ("tempo" if n == "tempo" else n.split(":")[0].replace("master", "insert"))
@@ -414,12 +409,12 @@ def automation_clips(project: Flp) -> list[dict[str, Any]]:
         ev = next((e for e in _channel_events(project, ch.iid) if e.id == POINTS), None)
         if ev is None:
             continue
-        scale, reach = _scale(linked.get(ch.iid, ())), _reach(project, ch.iid)
+        scale, reach = _scale(project, linked.get(ch.iid, ())), _reach(project, ch.iid)
         out.append(
             {
                 "channel": ch.iid,
                 "name": ch.name,
-                "targets": [describe(r) for r in linked.get(ch.iid, ())],
+                "targets": [name_of(project, r) for r in linked.get(ch.iid, ())],
                 "unit": scale[0],
                 "points": [
                     [round(b, 4), _from_value(scale, reach, v), round(t, 4), _curve_name(c)]
@@ -428,6 +423,52 @@ def automation_clips(project: Flp) -> list[dict[str, Any]]:
             }
         )
     return out
+
+
+def tempo(project: Flp, arrangement: int = 0) -> list[tuple[int, float]]:
+    """The tempo that automation clips play, as (tick, bpm) steps. A ramp is cut into eighths of a
+    beat, each at the tempo of its middle; a bent one counts as straight."""
+    linked, kinds = links(project), {c.iid: c.kind for c in project.channels()}
+    scale = _scale(project, [flp.REC_TEMPO])  # whatever else the clip moves
+    curves = {}
+    for iid in (i for i, kind in kinds.items() if kind == "automation"):
+        ev = next((e for e in _channel_events(project, iid) if e.id == POINTS), None)
+        if ev is not None and flp.REC_TEMPO in linked.get(iid, ()):
+            reach = _reach(project, iid)
+            curves[iid] = [
+                [b, _from_value(scale, reach, v), t, _curve_name(c)]
+                for b, v, t, c in read_points(ev.data)
+            ]
+    if not curves:
+        return []
+    data = project._playlist_event(arrangement).data
+    size = project._record_size(data)
+    rows = [  # the records of FL 20 end before the number of the clip
+        _facts(data[k : k + size].ljust(60, b"\0"), kinds, project.ppq)
+        for k in range(0, len(data), size)
+    ]
+    steps = []
+    for clip in sorted(rows, key=lambda r: (r["start"], r["track"], r["number"])):
+        points = curves.get(clip["item"]) if clip["kind"] == "automation" else None
+        if not points or clip["muted"]:
+            continue
+        first = clip["from"] or 0.0
+
+        def at(beat: float, points: list[Any] = points) -> float:
+            for (b0, low, *_), (b1, high, _, curve) in zip(points, points[1:], strict=False):
+                if beat < b1:
+                    share = 0.0 if curve == "hold" or beat < b0 else (beat - b0) / (b1 - b0)
+                    return float(low + share * (high - low))
+            return float(points[-1][1])
+
+        cells = max(1, round(8 * clip["length"]))
+        for k in range(cells):
+            beat = clip["length"] * k / cells
+            bpm = at(first + beat + clip["length"] / cells / 2)
+            steps.append((round((clip["start"] + beat) * project.ppq), bpm))
+        end = clip["start"] + clip["length"]
+        steps.append((round(end * project.ppq), at(first + clip["length"])))
+    return [s for k, s in enumerate(steps) if not k or s[1] != steps[k - 1][1]]
 
 
 def _several(op: dict[str, Any], key: str) -> list[Any]:
@@ -702,8 +743,9 @@ class _Edit:
                             ev.data[: len(ev.data) // flp.NOTE.size * flp.NOTE.size]
                         )
                     ]
-        bar = 4 * self.ppq
-        return max(1, -(-max(ends) // bar)) * bar
+        beats, unit = self.project.own_signature()  # the markers of the playlist do not count
+        bar = max(1, 4 * self.ppq * beats // unit)
+        return -(-max(1, *ends) // bar) * bar
 
     def where_is(self, record: bytes) -> str:
         f = _facts(record, self.kinds(), self.ppq)
@@ -731,7 +773,7 @@ class _Edit:
         ev = next((e for e in _channel_events(self.project, iid) if e.id == POINTS), None)
         if ev is None:
             raise FlpError(f"automation clip {iid} has no points in this file")
-        scale = _scale(links(self.project).get(iid, ()))
+        scale = _scale(self.project, links(self.project).get(iid, ()))
         reach = _reach(self.project, iid)
         new, gone, changed = (_several(op, k) for k in ("replace", "remove", "set"))
         if not (new or gone or changed):
@@ -836,12 +878,13 @@ class _Edit:
         """A new automation clip for a target, placed in the playlist."""
         project = self.project
         rid = target_id(project, op.get("target", ""))
-        scale = _scale([rid])
+        scale = _scale(project, [rid])
         if any(rid in rids for rids in links(project).values()) or any(
             row["id"] == rid for row in project.automation()
         ):
             self.notes.append(
-                f"other automation moves {describe(rid)} too: do not let both play at one time"
+                f"other automation moves {name_of(project, rid)} too: do not let both play at one "
+                "time"
             )
         now: list[list[float]] = []
         for given in _several(op, "points"):
@@ -850,14 +893,14 @@ class _Edit:
         start = self.ticks(op.get("at", 0), "at")
         tracks = [500 - struct.unpack_from("<H", r, 12)[0] for r in self.records]
         track = 500 - self.track(op.get("track", min(500, max(tracks, default=0) + 1)))
-        name = str(op.get("name") or f"{describe(rid)} automation")[:100]
+        name = str(op.get("name") or f"{name_of(project, rid)} automation")[:100]
         self.store()  # the channel is added to the event list, which must hold the clips so far
         iid = self.new_channel(name, _write_points(_blank_points(), now))
         self.link(iid, rid)
         length = max(1, round(now[-1][0] * self.ppq))
         record = flp._clip_record(self.size, start, iid, length, track, self.next_number())
         self.records.append(record)
-        return f"{self.where_is(record)}, moves {describe(rid)}"
+        return f"{self.where_is(record)}, moves {name_of(project, rid)}"
 
     def new_channel(self, name: str, points: bytes) -> int:
         project = self.project

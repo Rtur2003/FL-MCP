@@ -250,13 +250,13 @@ def test_long_files_are_sampled_the_same_way_every_time(folder, monkeypatch):
 
 def test_master_and_silent_stems_are_left_out_and_errors_say_what_is_wrong(folder, monkeypatch):
     a, b = noise(500, 1500, -20, 1, seed=1), noise(700, 2500, -20, 1, seed=2)
-    place = folder("song", song_Master=a + b, a=a, b=b, empty=a * 0)
+    place = folder("song", master=a + b, a=a, b=b, empty=a * 0)
     out = masking.matrix(place)
     assert [s["name"] for s in out["stems"]] == ["a", "b"] and out["silent"] == ["empty"]
     assert len(out["matrix"]) == 2
 
     with pytest.raises(ValueError, match="two or more stems besides the master"):
-        masking.matrix([place / "a.wav", place / "song_Master.wav"])
+        masking.matrix([place / "a.wav", place / "master.wav"])
     with pytest.raises(ValueError, match="only a makes a sound"):
         masking.matrix([place / "a.wav", place / "empty.wav"])
     with pytest.raises(ValueError, match="every stem is silent"):

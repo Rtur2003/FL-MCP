@@ -8,7 +8,7 @@ np = pytest.importorskip("numpy")
 sf = pytest.importorskip("soundfile")
 pytest.importorskip("scipy")
 
-from fl_mcp import audio, chop, server  # noqa: E402
+from fl_mcp import audio, chop, oneshot, server  # noqa: E402
 
 FS = 44100
 BPM = 120.0
@@ -119,6 +119,18 @@ def test_transients_are_found_within_three_milliseconds(clicks, tmp_path):
     assert table["count"] == 16 and table["cols"] == ["i", "beat", "ms", "peak_db", "band"]
     assert [row[1] for row in table["rows"]] == pytest.approx([k / 2 for k in range(16)], abs=0.01)
     assert [row[4] for row in table["rows"][:4]] == ["low", "high", "low", "high"]
+
+
+def test_a_kick_train_has_no_tail_hits_and_is_cut_where_it_rises(tmp_path):
+    """Kicks every half second: each one's ringing tail is not a hit, and the cut is on the rise."""
+    kick = oneshot.make("kick", seed=2)[:, 0]
+    x = np.zeros(int(6.0 * FS), dtype="float32")
+    starts = [int(k * 0.5 * FS) for k in range(1, 9)]
+    for at in starts:
+        x[at : at + len(kick)] += kick
+    found = chop.find_onsets(x, FS, "medium")
+    assert len(found) == len(starts)
+    assert max(abs(f - s) for f, s in zip(found, starts, strict=True)) <= int(0.003 * FS)
 
 
 def test_the_identity_order_gives_the_loop_back(steps, tmp_path):
@@ -504,7 +516,7 @@ async def test_chop_is_an_fl_audio_action(steps, tmp_path, monkeypatch):
 def test_every_recipe_in_the_guide_runs(clicks, tmp_path):
     import re
 
-    from fl_mcp import guides
+    from fl_mcp import guides, oneshot
 
     text = guides.body("sample")
     recipes = re.findall(r"```recipe\n(.*?)```", text, flags=re.S)
@@ -513,5 +525,26 @@ def test_every_recipe_in_the_guide_runs(clicks, tmp_path):
         res = run(clicks, recipe, tmp_path)
         assert res["seconds"] > 1.0 and res["peak_db"] > -60.0, recipe
     named = set(re.findall(r"^\| `([a-z]+)`", text, flags=re.M)) | {"slice", "order", "shuffle"}
+    named -= set(oneshot.KINDS)  # the table above it
     assert named - {"gain"} <= set(chop._OPS), named - set(chop._OPS)
     assert set(chop._OPS) - named <= {"normalize", "trim", "export"}
+
+
+@pytest.mark.parametrize("order", ["", "order 7 2 0 5; "])
+def test_an_export_after_a_change_of_tempo_cuts_what_is_heard(order, steps, tmp_path):
+    res = run(steps, f"slice grid=1/4; {order}stretch to=150 mode=resample; export", tmp_path)
+    channels = json.loads(open(res["score"], encoding="utf-8").read())["channels"]
+    assert len(channels) == (4 if order else 8)
+    for channel in channels:
+        data = sf.read(channel["wav"], always_2d=True)[0][:, 0]
+        k = int(channel["name"].split()[1])
+        assert len(data) / FS == pytest.approx(0.4, abs=0.002)  # a beat at 150
+        assert pitch_of(data) == pytest.approx(220 * (k + 1) * 1.25, rel=0.02)
+
+
+def test_a_shuffle_takes_the_slices_to_keep_as_a_json_list(steps, tmp_path):
+    ops = [{"op": "slice", "grid": "1/4"}, {"op": "shuffle", "seed": 3}]
+    ops[1]["keep"] = [0, 4]
+    listed = run(steps, ops, tmp_path)
+    ops[1]["keep"] = "0,4"
+    assert listed["notes"] == run(steps, ops, tmp_path)["notes"]

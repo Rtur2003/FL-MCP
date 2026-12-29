@@ -1,5 +1,6 @@
 """Music theory helpers. Pitches are MIDI numbers with C4 = 60."""
 
+import math
 import re
 from typing import Any
 
@@ -75,7 +76,7 @@ def scale_pitches(tonic: int, scale: str, lo: int, hi: int) -> list[int]:
 
 
 _NUMERAL = re.compile(
-    r"^([b#]?)(VII|VI|IV|V|III|II|I|vii|vi|iv|v|iii|ii|i)(maj7|m7|7|9|m9|sus2|sus4|dim|aug)?$"
+    r"^([b#]?)(VII|VI|IV|V|III|II|I|vii|vi|iv|v|iii|ii|i)(maj7|maj9|add9|m7|7|9|m9|sus2|sus4|dim|aug)?$"
 )
 _DEGREE = {"i": 0, "ii": 1, "iii": 2, "iv": 3, "v": 4, "vi": 5, "vii": 6}
 _TRIADS = {
@@ -111,6 +112,10 @@ def parse_chord(token: str) -> tuple[int, tuple[int, ...]]:
         iv.append(11)
     elif ext in ("9", "m9"):
         iv += [10, 14]
+    elif ext == "maj9":
+        iv += [11, 14]
+    elif ext == "add9":
+        iv.append(14)
     return root % 12, tuple(iv)
 
 
@@ -169,6 +174,14 @@ _CHORD_INTERVALS: dict[str, tuple[int, ...]] = {
     "9": (0, 4, 7, 10, 14),
     "maj9": (0, 4, 7, 11, 14),
     "m9": (0, 3, 7, 10, 14),
+    "6/9": (0, 4, 7, 9, 14),
+    "7sus4": (0, 5, 7, 10),
+    "7b9": (0, 4, 7, 10, 13),
+    "7#9": (0, 4, 7, 10, 15),
+    "mmaj7": (0, 3, 7, 11),
+    "maj7#11": (0, 4, 7, 11, 18),
+    "m11": (0, 3, 7, 10, 14, 17),
+    "13": (0, 4, 7, 10, 14, 21),
 }
 _NAMED_CHORD = re.compile(r"^([A-Ga-g][#b♯♭]?)(.*?)$")
 
@@ -181,7 +194,11 @@ def _norm_quality(raw_q: str) -> str:
 
 
 def parse_named_chord(name: str, default_octave: int = 4) -> list[int]:
-    """Parse chord name like 'Am7', 'Cmaj7', 'G7', 'F#3m9', 'Bbdim' into MIDI pitches."""
+    """Parse chord name like 'Am7', 'Cmaj7', 'G7', 'F#3m9', 'Bbdim' into MIDI pitches; 'Am/G' has
+    the G below."""
+    if over := re.fullmatch(r"(.+)/([A-Ga-g][#b♯♭]?)", name.strip()):
+        chord = parse_named_chord(over[1], default_octave)
+        return [chord[0] - ((chord[0] - pc_of(over[2])) % 12 or 12), *chord]
     m = _NAMED_CHORD.match(name.strip())
     if not m:
         raise ValueError(f"unknown chord '{name}'")
@@ -206,39 +223,50 @@ def parse_named_chord(name: str, default_octave: int = 4) -> list[int]:
     return [p for p in (base + iv for iv in intervals) if 0 <= p <= 127]
 
 
-def parse_timing_pos(token: str, beats_per_bar: int = 4) -> float:
+def number(text: str, what: str) -> float:
+    """The number that `text` is, or an error that says what was meant to be one."""
+    try:
+        value = float(text)
+    except ValueError:
+        value = math.nan
+    if not abs(value) <= 1e6:
+        raise ValueError(f"{what} must be a number, not '{text.strip()}'")
+    return value
+
+
+def parse_timing_pos(token: str, beats_per_bar: float = 4) -> float:
     """Parse beat offset ('0', '4.5') or 1-based bar|beat ('1|1' -> 0.0, '2|3' -> 6.0)."""
     raw = token.strip()
     if "|" in raw:
         bar_s, beat_s = raw.split("|", 1)
-        bar = float(bar_s.strip())
-        beat = float(beat_s.strip())
+        bar = number(bar_s, "the bar of a chord")
+        beat = number(beat_s, "the beat of a chord")
         if bar < 1 or beat < 1:
             raise ValueError(f"bar|beat must be >= 1|1, got '{token}'")
         return (bar - 1.0) * beats_per_bar + (beat - 1.0)
-    val = float(raw)
+    val = number(raw, "a time in beats")
     if val < 0:
         raise ValueError(f"timing position must be >= 0, got '{token}'")
     return val
 
 
-def parse_duration(token: str, beats_per_bar: int = 4) -> float:
+def parse_duration(token: str) -> float:
     """Parse beat duration ('4', '0.5') or note value ('n/8', '1/8', '1/16', '3/8')."""
     raw = token.strip().lower()
     if "/" in raw:
         num_s, den_s = raw.split("/", 1)
-        num = 1.0 if num_s.strip() in ("", "n") else float(num_s.strip())
-        den = float(den_s.strip())
+        num = 1.0 if num_s.strip() in ("", "n") else number(num_s, "a note value")
+        den = number(den_s, "a note value")
         if num <= 0 or den <= 0:
             raise ValueError(f"invalid note duration '{token}'")
-        return beats_per_bar * num / den
-    val = float(raw)
+        return 4 * num / den
+    val = number(raw, "a length in beats")
     if val <= 0:
         raise ValueError(f"note duration must be > 0, got '{token}'")
     return val
 
 
-def chords_to_notes(spec: str, beats_per_bar: int = 4) -> list[list[float]]:
+def chords_to_notes(spec: str, beats_per_bar: float = 4) -> list[list[float]]:
     """Expand 'Am7@0:4, Dm7@1|1:n/8, G7@6:2@95' into [midi, start, length, vel] rows."""
     rows: list[list[float]] = []
     cursor = 0.0
@@ -252,9 +280,9 @@ def chords_to_notes(spec: str, beats_per_bar: int = 4) -> list[list[float]]:
             timing = parts[1].strip().split(":")
             start = parse_timing_pos(timing[0], beats_per_bar)
             if len(timing) >= 2 and timing[1].strip():
-                length = parse_duration(timing[1], beats_per_bar)
+                length = parse_duration(timing[1])
         if len(parts) >= 3 and parts[2].strip():
-            vel = int(float(parts[2].strip()))
+            vel = int(number(parts[2], "the velocity of a chord"))
         if start < 0 or length <= 0 or not 1 <= vel <= 127:
             raise ValueError(f"invalid chord timing/velocity in '{raw}'")
         for pitch in parse_named_chord(chord_name):
@@ -271,15 +299,17 @@ def transform_notes(
     *,
     key: str | None = None,
     seed: int = 0,
-    beats_per_bar: int = 4,
+    beats_per_bar: float = 4,
 ) -> list[list[float]]:
     """Apply comma-separated non-destructive transforms to [midi, start, len, vel] notes.
 
     Supported ops: transpose=+/-st, snap[=key], quantize=step, swing=0..1|pct,
     humanize=vel[,dt], legato[=factor], ramp=lo..hi, ratchet=n[@beats],
-    vel_scale=f, dur_scale=f.
+    vel_scale=f, dur_scale=f, and those of `moves`.
     """
     import random
+
+    from fl_mcp.music import moves
 
     if not rows:
         return []
@@ -303,7 +333,7 @@ def transform_notes(
         if cmd == "transpose":
             if not has_eq or not val:
                 raise ValueError("transpose needs semitones, e.g. transpose=-12 or transpose=+7")
-            st = int(float(val))
+            st = int(number(val, cmd))
             for n in out:
                 n[0] = int(n[0]) + st
                 if not 0 <= n[0] <= 127:
@@ -319,13 +349,13 @@ def transform_notes(
         elif cmd == "quantize":
             if not has_eq or not val:
                 raise ValueError("quantize needs grid step, e.g. quantize=0.25 or quantize=1/16")
-            step = parse_duration(val, beats_per_bar)
+            step = parse_duration(val)
             for n in out:
                 n[1] = round(max(0.0, round(n[1] / step) * step), 4)
         elif cmd == "swing":
             if not has_eq or not val:
                 raise ValueError("swing needs amount, e.g. swing=0.6 or swing=62")
-            amt = float(val)
+            amt = number(val, cmd)
             frac = amt / 100.0 if amt > 1.0 else amt
             if not 0.5 <= frac <= 0.78:
                 raise ValueError("swing must be between 0.50..0.78 (or 50..78)")
@@ -336,14 +366,14 @@ def transform_notes(
                     n[1] = round(n[1] + shift, 4)
         elif cmd == "humanize":
             parts = [p.strip() for p in val.split(":") if p.strip()] if val else ["10"]
-            dv = min(32, max(0, int(float(parts[0]))))
-            dt = min(0.08, max(0.0, float(parts[1]))) if len(parts) > 1 else 0.025
+            dv = min(32, max(0, int(number(parts[0], cmd))))
+            dt = min(0.08, max(0.0, number(parts[1], cmd))) if len(parts) > 1 else 0.025
             for n in out:
                 t_eff = dt * (0.25 if abs(n[1] % beats_per_bar) < 0.02 else 1.0)
                 n[1] = round(max(0.0, n[1] + rng.uniform(-t_eff, t_eff)), 4)
                 n[3] = max(1, min(127, int(n[3]) + rng.randint(-dv, dv)))
         elif cmd == "legato":
-            factor = float(val) if has_eq and val else 0.98
+            factor = number(val, cmd) if has_eq and val else 0.98
             factor = max(0.5, min(1.0, factor))
             by_time = sorted(range(len(out)), key=lambda idx: (out[idx][1], out[idx][0]))
             distinct_starts = sorted({out[i][1] for i in by_time})
@@ -357,8 +387,8 @@ def transform_notes(
             if ".." not in val:
                 raise ValueError("ramp needs range like ramp=55..115")
             lo_s, hi_s = val.split("..", 1)
-            v0 = max(1, min(127, int(float(lo_s.strip()))))
-            v1 = max(1, min(127, int(float(hi_s.strip()))))
+            v0 = max(1, min(127, int(number(lo_s, cmd))))
+            v1 = max(1, min(127, int(number(hi_s, cmd))))
             t_min = min(n[1] for n in out)
             t_max = max(n[1] for n in out)
             span = max(1e-6, t_max - t_min)
@@ -367,8 +397,8 @@ def transform_notes(
                 n[3] = max(1, min(127, round(v0 + (v1 - v0) * frac)))
         elif cmd == "ratchet":
             sub_s, _, win_s = val.partition("@")
-            sub = max(2, min(8, int(float(sub_s or "2"))))
-            win = float(win_s) if win_s else 0.0
+            sub = max(2, min(8, int(number(sub_s or "2", cmd))))
+            win = number(win_s, cmd) if win_s else 0.0
             end_t = max(n[1] for n in out)
             new_out: list[list[float]] = []
             for n in out:
@@ -384,17 +414,21 @@ def transform_notes(
                     new_out.append(n)
             out = new_out
         elif cmd == "vel_scale":
-            factor = float(val)
+            factor = number(val, cmd)
             for n in out:
                 n[3] = max(1, min(127, round(n[3] * factor)))
         elif cmd == "dur_scale":
-            factor = float(val)
+            factor = number(val, cmd)
             for n in out:
                 n[2] = round(max(0.03125, n[2] * factor), 4)
+        elif cmd in moves.MOVES:
+            if cmd == "reverse" and not val:
+                val = str(beats_per_bar)
+            out = moves.move(cmd, out, val, rng)
         else:
             raise ValueError(
                 f"unknown transform '{cmd}'; use transpose, snap, quantize, swing, humanize, "
-                "legato, ramp, ratchet, vel_scale, or dur_scale"
+                f"legato, ramp, ratchet, vel_scale, dur_scale, {', '.join(moves.MOVES)}"
             )
     return out
 

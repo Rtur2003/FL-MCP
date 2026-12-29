@@ -1,8 +1,10 @@
 """Engine invariants, checked for every genre: theory, structure, anti-monotony, determinism."""
 
 import json
+import re
 import statistics
 from functools import cache
+from pathlib import Path
 
 import pytest
 
@@ -421,3 +423,17 @@ def test_a_repeated_note_is_struck_again(mode):
     assert [e[0] for e in out] == [e[0] for e in events]
     assert all(a[0] + a[1] <= b[0] for a, b in zip(out, out[1:], strict=False)), out
     assert len(apply_instrument_physics([[0, 1, 60, 90], [0.01, 1, 60, 80]], mode)) == 1
+
+
+def test_every_genre_is_known_wherever_a_genre_is_named():
+    from fl_mcp import library
+
+    page = (Path(library.__file__).parent / "data" / "dashboard.html").read_text(encoding="utf-8")
+    listed = page.split('id="compGenre"')[1].split("</select>")[0]
+    assert re.findall(r'value="(\w+)"', listed) == list(GENRES)
+    assert set(library.GENRE_WORDS) == set(GENRES) and len(GENRES) >= 36
+
+
+def test_ninth_chords_have_a_seventh_only_when_asked():
+    assert th.parse_chord("Imaj9") == (0, (0, 4, 7, 11, 14))
+    assert th.parse_chord("IVadd9") == (5, (0, 4, 7, 14))

@@ -558,7 +558,10 @@ def test_fl2025_event_172_80_byte_playlist_and_16bit_routing(tmp_path):
 
 
 def _make_fst(
-    plugin: str = "3x Osc", name: str = "Warm Lead", sf2_path: str | None = None
+    plugin: str = "3x Osc",
+    name: str = "Warm Lead",
+    sf2_path: str | None = None,
+    params: bytes = b"\x01\x02\x03\x04",
 ) -> bytes:
     ev = [
         Event(201, txt(plugin)),
@@ -571,7 +574,7 @@ def _make_fst(
         blob = bytes(56) + flp._encode_varint(len(raw_path)) + raw_path + b"\x00\x00\x01\x02"
         ev.append(Event(213, blob))
     else:
-        ev.append(Event(213, b"\x01\x02\x03\x04"))
+        ev.append(Event(213, params))
     body = b"".join(e.encode() for e in ev)
     return (
         b"FLhd"
@@ -599,7 +602,7 @@ def test_read_fst_add_plugin_and_soundfont_patching(tmp_path):
 
     bad_file = tmp_path / "song.flp"
     bad_file.write_bytes(template())
-    with pytest.raises(FlpError, match=r"expected \.fst format 48"):
+    with pytest.raises(FlpError, match="no preset of a plugin or a channel"):
         flp.read_fst(bad_file)
 
     proj = Flp.parse(template())
@@ -1203,3 +1206,134 @@ def test_a_channel_can_be_switched_off(tmp_path):
     assert [x.data for x in p.events[s:e] if x.id == flp.CHAN_ENABLED] == [b"\x00"]
     with pytest.raises(FlpError, match="not found"):
         p.set_channel_enabled(99, True)
+
+
+def test_a_new_channel_is_on_though_the_one_it_is_made_after_is_off(tmp_path):
+    """A template keeps its Sampler switched off, so that it does not click. Every channel made
+    after it was off as well: the render was silent, without a word about it."""
+    donor = Flp.parse(template(version="25.2.5.5319", sampler=True))
+    donor.set_channel_enabled(3, False)
+    p = Flp.parse(donor.dumps())
+    made = [
+        p.add_sampler("Kick", "/s/k.wav", insert=1),
+        p.add_sampler_from_donor(donor, "Snare", "/s/s.wav", insert=2),
+        p.add_audio_clip("a.wav", 0, 96, 1),
+    ]
+    p = Flp.parse(p.dumps())
+    spans = p._channel_spans()
+    assert [p._is_on(*spans[iid]) for iid in [3, *made]] == [False, True, True, True]
+
+
+def test_a_new_sampler_leaves_the_arpeggio_and_the_root_note_of_its_seed_behind():
+    raw = template(version="25.2.5.5319", sampler=True)
+    for size in (125, 168):  # FL 20 writes a shorter event
+        p = Flp.parse(raw)
+        start, end = p._channel_spans()[3]
+        p.events[start:end] = [
+            Event(flp.CHAN_PARAMS, bytes([9]) * size) if e.id == flp.CHAN_PARAMS else e
+            for e in p.events[start:end]
+        ]
+        if not any(e.id == flp.CHAN_PARAMS for e in p.events[start:end]):
+            p.events.insert(end, Event(flp.CHAN_PARAMS, bytes([9]) * size))
+        made = p.add_sampler("Kick", "/s/k.wav")
+        states = [e.data for e in p.events[slice(*p._channel_spans()[made])] if e.id == 215]
+        assert states == [flp.SAMPLER_DEFAULTS[:size]]
+
+
+def test_a_channel_that_is_off_but_has_notes_is_named():
+    p = Flp.parse(template(sampler=True))
+    p.set_channel_enabled(3, False)
+    assert p.silence_causes() == []  # it has no notes
+    p.set_channel_enabled(0, False)
+    assert p.silence_causes() == ["switched-off channels stay silent: Kick"]
+
+
+def test_bars_and_seconds_follow_the_time_signature_and_the_tempo():
+    p = Flp.parse(template(clips=0))
+    bar = 4 * p.ppq
+    p.set_playlist([(k * bar, 1, bar, 1) for k in range(8)])
+    assert p.next_bar(bar + 1) == 2 * bar and p.next_bar(2 * bar) == 2 * bar
+    assert p.verify()["bars"] == 8 and p.verify()["duration_s"] == 16.0
+    p.add_marker(4 * bar, "waltz", mode=8, ts_num=3, ts_den=4)
+    three = 3 * p.ppq
+    assert p.next_bar(4 * bar + 1) == 4 * bar + three
+    assert p.next_bar(3 * bar + 1) == 4 * bar
+    assert p.bars_at(4 * bar + 2 * three) == 6
+    assert p.verify()["bars"] == round(4 + 16 / 3, 2)
+    p.set_tempo_map([(0, 120.0), (4 * bar, 60.0)])
+    assert p.tempo_steps()[-1] == (4 * bar, 60.0)
+    # the last note ends one beat into the last bar: 4 bars of 2 s, then 13 beats of 1 s
+    assert p.song_seconds() == pytest.approx(8 + 12 + 0.25, abs=0.01)
+
+
+def test_a_time_signature_fl_cannot_hold_is_refused():
+    p = Flp.parse(template(clips=0))
+    for num, den in ((17, 8), (0, 4), (4, 3), (4, 32)):
+        with pytest.raises(FlpError, match=f"invalid time signature {num}/{den}"):
+            p.add_marker(0, "odd", mode=8, ts_num=num, ts_den=den)
+    assert p.signatures() == [(0, 4, 4)]
+
+
+def test_the_length_of_a_song_stops_at_its_end_marker_and_needs_a_playlist():
+    p = Flp.parse(template(clips=4))
+    p.set_song_mode(True)
+    whole = p.song_seconds()
+    assert whole == pytest.approx(6 + 0.125)  # three bars and the 24 ticks of the last note
+    p.set_end_marker(2 * 4 * p.ppq)
+    assert p.song_seconds() == 4.0
+    p.set_song_mode(False)
+    assert p.song_seconds() is None
+
+
+def test_the_soundfont_preset_is_looked_for_in_fl_folders_only(monkeypatch, tmp_path):
+    """The install folder can be the user's home; walking it took minutes."""
+    user, home = tmp_path / "Image-Line" / "FL Studio", tmp_path / "home"
+    monkeypatch.setenv("FL_MCP_FL_USER_DIR", str(user))
+    monkeypatch.setattr(flp.paths, "fl_install_dirs", lambda: [home])
+    stray = home / "Downloads" / "SoundFont Player.fst"
+    stray.parent.mkdir(parents=True)
+    stray.write_bytes(b"")
+    assert flp._find_soundfont_fst() is None
+    factory = home / "Data" / "Patches" / "Plugin database" / "Generators" / "Misc"
+    factory.mkdir(parents=True)
+    (factory / "SoundFont Player.fst").write_bytes(b"")
+    assert flp._find_soundfont_fst() == factory / "SoundFont Player.fst"
+    own = user / "Presets" / "Plugin database" / "Installed" / "Generators"
+    own.mkdir(parents=True)
+    (own / "Fruity soundfont player.fst").write_bytes(b"")
+    assert flp._find_soundfont_fst() == own / "Fruity soundfont player.fst"
+
+
+def test_a_write_that_fails_keeps_the_old_file(tmp_path, monkeypatch):
+    target = tmp_path / "melody.fsc"
+    flp.write_fsc(target, [[60, 0.0, 1.0, 100]])
+    before = target.read_bytes()
+
+    def refuse(*_args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "replace", refuse)
+    with pytest.raises(OSError):
+        flp.write_fsc(target, [[72, 0.0, 2.0, 50]])
+    assert target.read_bytes() == before
+    assert list(tmp_path.iterdir()) == [target]
+
+
+def test_zipped_loop_package_is_capped_and_stays_in_its_folder(tmp_path, monkeypatch):
+    import zipfile
+
+    project = template(clips=1)
+    escape = tmp_path / "escape.zip"
+    with zipfile.ZipFile(escape, "w") as zf:
+        zf.writestr("../project.flp", project)
+    with pytest.raises(FlpError, match="contains no .flp project"):
+        Flp.open(escape)
+
+    loop = tmp_path / "loop.zip"
+    with zipfile.ZipFile(loop, "w") as zf:
+        zf.writestr("project.flp", project)
+    monkeypatch.setattr(flp, "MAX_PACKED_PROJECT", len(project) - 1)
+    with pytest.raises(FlpError, match="larger than"):
+        Flp.open(loop)
+    monkeypatch.setattr(flp, "MAX_PACKED_PROJECT", len(project))
+    assert len(Flp.open(loop).playlist_items()) == 1

@@ -18,7 +18,7 @@ Nothing is impossible, the method just has to change. Go down this ladder and st
 | Audio/MIDI/ZIP export & analysis | 4. FL command line (`wav/mp3/ogg/flac` + `/M` `mid` + `/Z` `zip`) | `fl_audio action=render` |
 | Anything a person can see and click | 5. the desktop (`stealth` / `polite` / `foreground`) | `fl_desk` |
 
-Check what this FL build offers (cached per FL version) with `fl_status include="summary,probe,memory"`. Enable `FL_MCP_READONLY=1` or `--profile read-only|compact|produce|mix` when safe exploration is needed.
+Check what this FL build offers (cached per FL version) with `fl_status include="summary,probe,memory"`. Enable `FL_MCP_READONLY=1` or `--profile read-only` when safe exploration is needed.
 
 ## Rung 2: FL's browser from inside FL
 
@@ -30,7 +30,7 @@ The same thing by hand: `fl_ui action=window window=browser mode=focus` brings t
 
 ## Rung 3: a project file
 
-A `.flp` can be written with the notes, patterns, playlist and sample channels in place (`fl_produce action=make genre=<g> template=<a saved project> sounds=auto`). The template is never touched. Open the result with `fl_desk macro=open path=<new.flp>` or ask the user to; answer a "save changes?" question in the screenshot only with the user's say-so.
+A `.flp` can be written with the notes, patterns, playlist and sounds in place: `fl_produce action=flp genre=<g>` starts from nothing, `template=<a saved project> sounds=auto` from the user's project, which is never touched. Open the result with `fl_desk macro=open path=<new.flp>` or ask the user to; answer a "save changes?" question in the screenshot only with the user's say-so.
 
 ## Rung 3b: clips and automation in the open project
 
@@ -54,7 +54,7 @@ FL's scripting API reaches neither, so `fl_produce action=edit` has FL save the 
 
 - `trim` with `start` cuts the front and leaves the rest where it was. `split` gives the right half `next_clip`.
 - A point is `[beat, value, tension, curve]`, its beat counted from the start of its clip and its value in the `unit` the list shows (dB, BPM, -1 to 1, or the knob's 0 to 1). Tension (-1 to 1) and curve (`single`, `double`, `hold`, `stairs`, `pulse`, `wave`, `smooth`...) shape the way up to that point. `set` changes the point on that beat or adds one; `replace` takes a whole new list.
-- Targets: `insert:<n>:vol|pan|stereo`, `channel:<name>:vol|pan|cutoff|res`, `tempo`, `insert:<n>:slot:<0-24>:mix`, and any plugin knob as `insert:<n>:slot:<s>:param:<i>` or `channel:<name>:param:<i>` (the number from `fl_param`).
+- Targets: `insert:<n>:vol|pan|stereo`, `channel:<name>:vol|pan|cutoff|res`, `tempo`, `insert:<n>:slot:<0-24>:mix`; FL's own effects in their own units, as `insert:<n>:eq:<1-7>:hz|db|octaves`, `insert:<n>:comp:threshold_db|ratio|gain_db|attack_ms|release_ms`, `insert:<n>:reverb:wet|dry|size|decay_s` and `insert:<n>:limiter:gain_db|ceiling_db|soft_db`; and any other plugin knob (0 to 1) as `insert:<n>:slot:<s>:param:<i>` or `channel:<name>:param:<i>` (the number from `fl_param`).
 - Event automation inside a pattern is listed as `pattern_automation` and is not edited. When it moves the same target as a clip, do not let both play at one time.
 - Refused with a reason: cutting audio that is stretched or plays under a tempo change, and projects last saved by FL 20 or older (save them once in this FL).
 
