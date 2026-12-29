@@ -1833,6 +1833,7 @@ async def fl_produce(
         template = "empty"
     writes_flp = bool(template) and action in ("make", "flp")
     ops = [*(["produce.compose"] if genre else []), *(["produce.flp"] if writes_flp else [])]
+    built = None if genre else await _thread(produce.load_plan, plan or "")
     async with _spend(*ops) as bill:
         if genre:
             picked = [r.strip() for r in roles.split(",") if r.strip()] if roles else None
@@ -1850,8 +1851,6 @@ async def fl_produce(
             )
             await _thread(produce.save_plan, built)
             bill.ok("produce.compose")
-        else:
-            built = await _thread(produce.load_plan, plan or "")
         override = await _thread(produce.parse_map, channels) if channels else None
         out: dict[str, Any] = {"plan": built.summary()}
         if action == "show":

@@ -66,6 +66,11 @@ async def test_a_project_file_costs_extra(metered, gate, template_file):
     assert credits(gate) == 300 - 5 - 3 - 3, "re-writing the project is a project, not a new plan"
 
 
+async def test_a_project_without_a_template_is_a_plan_and_a_project(metered, gate):
+    await run("fl_produce", {"action": "flp", "genre": "house", "seed": 4, "length": "sketch"})
+    assert credits(gate) == 300 - 5 - 3
+
+
 async def test_working_with_a_plan_you_already_have_is_free(metered, gate, template_file):
     await run("fl_produce", {"genre": "trap", "seed": 1, "length": "sketch"})
     before = list(metered.calls)
@@ -86,7 +91,8 @@ async def test_invalid_requests_are_refused_before_anything_is_reserved(metered)
     before = list(metered.calls)
     for args in (
         {"action": "make"},
-        {"action": "flp", "genre": "house"},
+        {"action": "flp"},
+        {"action": "flp", "plan": "house-999"},
         {"action": "inspect"},
     ):
         await run("fl_produce", args, expect_error=True)
