@@ -29,15 +29,13 @@ SUPPORT = (
 
 def _doctor() -> int:
     from fl_mcp import wine
-    from fl_mcp.bridge import SCRIPT_VERSION, Bridge, FLError, find_port
+    from fl_mcp.bridge import SCRIPT_VERSION, Bridge, FLError, find_port, list_ports
     from fl_mcp.install import diagnose_fl_midi, find_loopmidi, targets
 
     print(f"fl-mcp {__version__} | python {platform.python_version()} | {platform.platform()}")
     bridge = Bridge()
     try:
-        import mido
-
-        outs, ins = mido.get_output_names(), mido.get_input_names()
+        ins, outs = list_ports()
     except Exception as exc:
         print(f"MIDI backend: FAILED ({exc})")
         return 1
@@ -406,7 +404,7 @@ def _onboard(args: argparse.Namespace) -> int:
 
 def _setup(args: argparse.Namespace) -> int:
     from fl_mcp import clients, desk, install, paths, service_daemon, wine
-    from fl_mcp.bridge import Bridge, FLError, find_port
+    from fl_mcp.bridge import Bridge, FLError, find_port, list_ports
 
     if getattr(args, "auto", False):
         return _onboard(args)
@@ -423,9 +421,7 @@ def _setup(args: argparse.Namespace) -> int:
     bridge = Bridge()
     pick = "FL MCP"
     try:
-        import mido
-
-        outs, ins = mido.get_output_names(), mido.get_input_names()
+        ins, outs = list_ports()
         found = find_port(outs, bridge.port) if find_port(ins, bridge.port) else None
         if found:
             text = f"port '{found}' found"

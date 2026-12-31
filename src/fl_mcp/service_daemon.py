@@ -303,17 +303,18 @@ class _BackgroundPoller:
     def stop(self) -> None:
         self._stop.set()
         self._wake.set()
-        if self._thread is not None:
-            self._thread.join(timeout=2.0)
+        thread = self._thread
+        if thread is not None:
+            thread.join(timeout=2.0)
+            if not thread.is_alive():
+                self._thread = None
 
     def _port_present(self) -> bool:
         try:
-            import mido
-
-            from fl_mcp.bridge import DEFAULT_PORT, match_port
+            from fl_mcp.bridge import DEFAULT_PORT, list_ports, match_port
 
             port = os.environ.get("FL_MCP_PORT") or DEFAULT_PORT
-            outs = mido.get_output_names()
+            _, outs = list_ports()
             return bool(
                 match_port(outs, port) or (sys.platform == "darwin" and match_port(outs, "iac"))
             )

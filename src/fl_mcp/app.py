@@ -830,6 +830,10 @@ def _ensure_stdio() -> None:
 def main(argv: list[str] | None = None) -> None:
     """Desktop App entrypoint supporting frozen ``--mcp`` / ``--cli`` dispatch."""
     raw = list(sys.argv[1:] if argv is None else argv)
+    if raw and raw[0] == "--midi-probe":
+        from fl_mcp._midi_probe import main as probe_main
+
+        raise SystemExit(probe_main(raw[1:]))
     if raw and raw[0] in ("--mcp", "--stdio"):
         from fl_mcp.server import serve as server_main
 

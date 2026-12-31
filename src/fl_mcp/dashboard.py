@@ -40,7 +40,7 @@ from fl_mcp import (
     produce,
     telemetry,
 )
-from fl_mcp.bridge import DEFAULT_PORT, Bridge, FLError, match_port
+from fl_mcp.bridge import DEFAULT_PORT, Bridge, FLError, list_ports, match_port
 from fl_mcp.install import targets
 
 _TEMPLATE_CACHE: dict[str, Any] = {"ts": 0.0, "items": []}
@@ -108,10 +108,7 @@ def doctor_info() -> dict[str, Any]:
         "notes_dir": str(paths.notes_dir()),
     }
     try:
-        import mido
-
-        ins = list(mido.get_input_names())
-        outs = list(mido.get_output_names())
+        ins, outs = list_ports()
         info["midi_inputs"] = ins
         info["midi_outputs"] = outs
         has_in = bool(
