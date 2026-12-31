@@ -548,3 +548,44 @@ def test_steps_are_checked_before_the_pattern_is_cleared(fl):
         with pytest.raises(FLError, match="out of range"):
             fl.call({"o": "steps", "c": 0, "clear": 1, **bad})
     assert fl.call({"o": "steps", "c": 0, "n": 64})["on"] == [0, 4, 20]
+
+
+def test_key_folds_turkish_i_and_accents(fl):
+    key = fl.script._key
+    assert key("Işık") == key("ışık") == key("ISIK") == key("isik") == "isik"
+    assert key("İnce") == key("ince") == key("İNCE") == key("INCE") == "ince"
+    assert key("Yaylılar") == key("YAYLILAR") == key("yaylilar") == "yaylilar"
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["#+FFFFF", "#-FFFFF", "#FF_FFF", "#0x1234", "##FF0000", "+FFFFF", "-FFFFF"],
+)
+def test_col_rejects_signs_underscores_and_extra_hashes(fl, bad):
+    with pytest.raises(FLError, match="color must be #RRGGBB"):
+        fl.call({"o": "set", "k": "channel", "i": 0, "p": {"color": bad}})
+
+
+def test_eq_reports_when_gain_or_frequency_is_clamped(fl):
+    hi = fl.call({"o": "eq", "i": 5, "b": 1, "g": 24})
+    assert hi["g"] == 18.0 and hi.get("clamped") is True
+    lo = fl.call({"o": "eq", "i": 5, "b": 1, "g": -24})
+    assert lo["g"] == -18.0 and lo.get("clamped") is True
+    hi_f = fl.call({"o": "eq", "i": 5, "b": 2, "f": 20000})
+    assert hi_f["f"] == 16000.0 and hi_f.get("clamped") is True
+    ok = fl.call({"o": "eq", "i": 5, "b": 1, "f": 2500, "g": -3})
+    assert "clamped" not in ok
+
+
+def test_peaks_markers_and_clip_refuse_more_than_64_items(fl):
+    assert len(fl.call({"o": "peaks", "t": [0] * 64})["p"]) == 64
+    with pytest.raises(FLError, match="at most 64"):
+        fl.call({"o": "peaks", "t": [0] * 65})
+
+    fl.fake.markers.clear()
+    with pytest.raises(FLError, match="at most 64"):
+        fl.call({"o": "markers", "m": [[i * 96, f"M{i}"] for i in range(65)]})
+    assert fl.fake.markers == []
+
+    with pytest.raises(FLError, match="at most 64"):
+        fl.call({"o": "clip", "a": "paste", "d": list(range(1, 66))})

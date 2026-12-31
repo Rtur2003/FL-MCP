@@ -563,7 +563,7 @@
     }
   },
   "protocol": {
-    "version": "1.11.0",
+    "version": "1.12.0",
     "frame": {
       "message": "control_change",
       "request_channel": 15,

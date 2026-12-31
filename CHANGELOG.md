@@ -5,7 +5,7 @@ All notable changes to FL-MCP are documented here. The format follows
 
 ## [Unreleased]
 
-The controller script is still version 11. Run `fl-mcp install` once for the new piano roll script. The tool schema is version 1.1.0: `docs/MIGRATION.md` says which calls answer differently. Everything below that names a hidden FL Studio works while your own FL is closed, or open with another song.
+The controller script is now version 12 (protocol 1.12.0): run `fl-mcp install` and restart FL Studio for it and the new piano roll script. The tool schema is version 1.1.0: `docs/MIGRATION.md` says which calls answer differently. Everything below that names a hidden FL Studio works while your own FL is closed, or open with another song.
 
 ### Added
 
@@ -108,6 +108,7 @@ Work with care:
 - **A live master that stopped at the limiter's saturation left the limiter there.** It goes back to the setting before.
 - **A delivery that failed left a half-made folder**, and the next try made another one beside it.
 - **`fl-mcp` commands ended in a Python traceback** on an unforeseen error. They say what failed and what to try; `FL_MCP_DEBUG=1` still shows the rest.
+- **Controller script v12 fixes nine edge cases in `device_FLMCP.py`:** channel, mixer and playlist `solo` is recorded in the undo journal so rollback and redo restore it; `_key()` folds Turkish `I`/`İ`/`ı` and combining accents consistently; `_parse_text()` (and host `units.parse_value()`) no longer truncates non-ratio colon strings such as `"3:12"` to `3`; `_col()` rejects signed, underscored and double-hashed values such as `#+FFFFF`; built-in mixer EQ reports `"clamped": true` when gain or frequency hits FL's band limits; `peaks`, `markers` and clip `paste`/`duplicate` refuse lists over 64 items instead of silently truncating; browser auto-hide is restored after browser use when the script disabled it; `_solve_param()` restores the starting value if bisection raises; and stepping presets no longer reports a stale pre-step name across unknown names or same-tick/batch follow-up calls.
 
 ## [0.7.1] - 2026-12-23
 

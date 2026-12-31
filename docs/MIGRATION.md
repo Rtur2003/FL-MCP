@@ -97,7 +97,7 @@ The last column comes from the tool lists of the tagged releases, compared by th
 
 ## 0.7.1 to the next release
 
-**Do:** run `fl-mcp install` for the new piano roll script; it keeps muted and grouped notes. The controller script is the same. A client that keeps tool schemas has to read them again (schema version 1.1.0: nothing was removed).
+**Do:** run `fl-mcp install` and restart FL Studio for the new controller script (v11 to v12, protocol 1.12.0) and the new piano roll script; the piano roll script keeps muted and grouped notes. A client that keeps tool schemas has to read them again (schema version 1.1.0: nothing was removed).
 
 **Behaves differently**
 
@@ -115,6 +115,8 @@ The last column comes from the tool lists of the tagged releases, compared by th
 - **A render into an `out_dir` that holds a file of its name is refused**, and the kept states of a plugin end at 24. Both replaced something without a word.
 - **`fl_transport(action="stop")` and `action="pause"` are errors when FL does not answer.** They pressed the space bar, which can start a song.
 - **A render waits for its turn.** Two calls that render start one FL after the other, not two at once.
+- **Controller script v12 refuses oversized lists and malformed colours instead of truncating or guessing.** `peaks`, `markers` and playlist clip `paste`/`duplicate` destinations refuse more than 64 items instead of silently dropping the rest; colours accept `#RGB` shorthand (expanded before validation) or six hexadecimal digits with at most one leading `#` (no sign, underscore, `0x` or extra `#`); and non-ratio colon strings such as `"3:12"` return no numeric value instead of `3`.
+- **Built-in mixer EQ reports clamping.** When a requested gain or frequency exceeds FL Studio's band range (±18 dB, 10–16000 Hz), the answer includes `"clamped": true`.
 
 **New settings:** `FL_MCP_ALLOWED_DIRS`, `FL_MCP_MIC`, `FL_MCP_RENDER_PRIORITY`, `FL_MCP_RENDER_TIMEOUT`.
 
