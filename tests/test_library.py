@@ -515,7 +515,10 @@ def test_auto_fills_only_the_drum_roles_the_template_lacks(packs, tmp_path):
     tpl.write_bytes(template(channels=("Kick", "Sub Bass", "Lead"), sampler=True, inserts=20))
     made = produce.export_flp(plan, str(tpl), sounds="auto")
     got = made["instruments"]
-    assert {"clap", "hat"} <= set(got) and not {"kick", "bass", "lead"} & set(got)
+    assert {"clap", "hat"} <= set(got)
+    assert "kick" not in got and "bass" not in got and "lead" not in got
+    files = [file for _, _, file in flp.Flp.open(made["file"])._files()]
+    assert files and all(Path(p).is_file() for p in files)
 
 
 def test_non_dict_features_cache_is_rebuilt_cleanly(packs):
