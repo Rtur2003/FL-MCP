@@ -13,15 +13,16 @@ import os
 import queue
 import random
 import re
+import subprocess
 import sys
 import threading
 import time
 import weakref
 import zlib
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 
-from fl_mcp import locks, wine
+from fl_mcp import _midi_probe, locks, wine
 
 log = logging.getLogger("fl_mcp")
 
@@ -298,9 +299,16 @@ def _fl_window_hint() -> str:
 
 
 _PORT_LOCK = threading.Lock()
+_WORKER_LOCK = threading.Lock()
 _PORT_PROBE: tuple[Any, Any, int] | None = None
-_COREMIDI_OK = False
 _PORTS_CLOSED = False
+
+PROBE_TIMEOUT_S = 5.0
+_MAX_PROBE_LINE = 262_144
+_MAX_PROBE_STDERR = 4096
+_GRACEFUL_EOF_WAIT_S = 0.2
+_TERMINATE_WAIT_S = 0.5
+_KILL_WAIT_S = 1.0
 
 
 def _delete_probe(probe: tuple[Any, Any, int] | None) -> None:
@@ -313,69 +321,293 @@ def _delete_probe(probe: tuple[Any, Any, int] | None) -> None:
                 client.delete()
 
 
+def _probe_command() -> list[str]:
+    """Return child argv for macOS MIDI port discovery without entering UI or public CLI."""
+    if getattr(sys, "frozen", False):
+        return [sys.executable, "--midi-probe"]
+    return [sys.executable, "-m", "fl_mcp._midi_probe"]
+
+
+def _format_rc(rc: int | None) -> str:
+    if rc is None:
+        return "terminated"
+    if rc < 0:
+        return f"signal {-rc}"
+    return f"exit {rc}"
+
+
+def _readline_capped(stream: Any, limit: int) -> tuple[bytes, bool]:
+    line = stream.readline(limit + 1)
+    if not line:
+        return b"", False
+    if len(line) > limit:
+        return line[:limit], True
+    return line, False
+
+
+class _ProbeWorker:
+    """Persistent bounded subprocess wrapper for isolated macOS CoreMIDI port enumeration."""
+
+    def __init__(
+        self,
+        cmd: list[str],
+        *,
+        popen_factory: Callable[..., Any] = subprocess.Popen,
+    ) -> None:
+        self._proc = popen_factory(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            close_fds=True,
+        )
+        self._close_lock = threading.Lock()
+        self._closed = False
+        self._stderr_lock = threading.Lock()
+        self._stderr_buf = bytearray()
+        self._stderr_thread: threading.Thread | None = None
+        if self._proc.stderr is not None:
+            self._stderr_thread = threading.Thread(
+                target=self._drain_stderr, name="fl-mcp-midi-probe-stderr", daemon=True
+            )
+            self._stderr_thread.start()
+
+    def _drain_stderr(self) -> None:
+        stream = self._proc.stderr
+        if stream is None:
+            return
+        try:
+            while True:
+                chunk = stream.read(1024)
+                if not chunk:
+                    break
+                with self._stderr_lock:
+                    self._stderr_buf.extend(chunk)
+                    excess = len(self._stderr_buf) - _MAX_PROBE_STDERR
+                    if excess > 0:
+                        del self._stderr_buf[:excess]
+        except Exception:
+            pass
+        finally:
+            with contextlib.suppress(Exception):
+                stream.close()
+
+    def stderr_tail(self) -> str:
+        with self._stderr_lock:
+            raw = bytes(self._stderr_buf)
+        return raw.decode("utf-8", errors="replace").strip()
+
+    def is_alive(self) -> bool:
+        if self._closed:
+            return False
+        try:
+            return self._proc.poll() is None
+        except Exception:
+            return False
+
+    def close(self, *, graceful: bool = False) -> tuple[int | None, str]:
+        with self._close_lock:
+            if self._closed:
+                return self._proc.poll(), self.stderr_tail()
+            self._closed = True
+            proc = self._proc
+            if proc.stdin is not None:
+                with contextlib.suppress(Exception):
+                    proc.stdin.close()
+            rc = proc.poll()
+            if rc is None and graceful:
+                try:
+                    rc = proc.wait(timeout=_GRACEFUL_EOF_WAIT_S)
+                except subprocess.TimeoutExpired:
+                    rc = None
+            if rc is None:
+                with contextlib.suppress(Exception):
+                    proc.terminate()
+                try:
+                    rc = proc.wait(timeout=_TERMINATE_WAIT_S)
+                except subprocess.TimeoutExpired:
+                    with contextlib.suppress(Exception):
+                        proc.kill()
+                    with contextlib.suppress(Exception):
+                        rc = proc.wait(timeout=_KILL_WAIT_S)
+            if proc.stdout is not None:
+                with contextlib.suppress(Exception):
+                    proc.stdout.close()
+            if self._stderr_thread is not None:
+                self._stderr_thread.join(timeout=0.2)
+            if proc.stderr is not None:
+                with contextlib.suppress(Exception):
+                    proc.stderr.close()
+            return rc, self.stderr_tail()
+
+    def query(self, api_name: str | None, timeout: float) -> tuple[list[str], list[str]] | None:
+        """Send one list request under a bounded deadline; returns None if closed by shutdown."""
+        payload = (json.dumps({"api": api_name}) + "\n").encode("utf-8")
+        done = threading.Event()
+        result: dict[str, Any] = {"line": b"", "too_long": False, "exc": None}
+
+        def _roundtrip() -> None:
+            try:
+                stdin, stdout = self._proc.stdin, self._proc.stdout
+                if stdin is None or stdout is None:
+                    raise OSError("MIDI port probe pipes are unavailable")
+                stdin.write(payload)
+                stdin.flush()
+                line, too_long = _readline_capped(stdout, _MAX_PROBE_LINE)
+                result["line"] = line
+                result["too_long"] = too_long
+            except BaseException as exc:
+                result["exc"] = exc
+            finally:
+                done.set()
+
+        io_thread = threading.Thread(target=_roundtrip, name="fl-mcp-midi-probe-io", daemon=True)
+        io_thread.start()
+        finished = done.wait(timeout=max(0.01, float(timeout)))
+        if not finished:
+            rc, err = self.close()
+            io_thread.join(timeout=0.2)
+            if _is_ports_closed():
+                return None
+            detail = f": {err}" if err else ""
+            raise OSError(
+                f"MIDI port probe timed out after {timeout:.2f}s ({_format_rc(rc)}){detail}"
+            )
+
+        if self._closed or _is_ports_closed():
+            self.close()
+            return None
+
+        if result["exc"] is not None or not result["line"]:
+            rc, err = self.close()
+            if _is_ports_closed():
+                return None
+            detail = f": {err}" if err else ""
+            if rc is not None:
+                raise OSError(f"MIDI port probe worker exited ({_format_rc(rc)}){detail}")
+            exc = result["exc"]
+            if exc is not None:
+                raise OSError(f"MIDI port probe failed ({exc}){detail}") from exc
+            raise OSError(f"MIDI port probe closed unexpectedly{detail}")
+
+        if result["too_long"]:
+            self.close()
+            raise OSError(f"MIDI port probe response exceeded {_MAX_PROBE_LINE} bytes")
+
+        try:
+            data = json.loads(result["line"].decode("utf-8"))
+        except (UnicodeDecodeError, ValueError) as exc:
+            self.close()
+            raise OSError("MIDI port probe returned malformed JSON") from exc
+
+        if not isinstance(data, dict) or not isinstance(data.get("ok"), bool):
+            self.close()
+            raise OSError("MIDI port probe returned invalid response envelope")
+
+        if not data["ok"]:
+            raise RuntimeError(str(data.get("error") or "MIDI port probe failed"))
+
+        ins, outs = data.get("inputs"), data.get("outputs")
+        if (
+            not isinstance(ins, list)
+            or not isinstance(outs, list)
+            or not all(isinstance(x, str) for x in ins)
+            or not all(isinstance(x, str) for x in outs)
+        ):
+            self.close()
+            raise OSError("MIDI port probe returned malformed port list")
+        return ins, outs
+
+
+_PORT_WORKER: _ProbeWorker | None = None
+_POPEN_FACTORY: Callable[..., Any] = subprocess.Popen
+
+
+def _is_ports_closed() -> bool:
+    with _WORKER_LOCK:
+        return _PORTS_CLOSED
+
+
+def _drop_worker(worker: _ProbeWorker, *, graceful: bool = False) -> None:
+    global _PORT_WORKER
+    with _WORKER_LOCK:
+        if _PORT_WORKER is worker:
+            _PORT_WORKER = None
+    worker.close(graceful=graceful)
+
+
+def _get_or_spawn_worker() -> _ProbeWorker | None:
+    global _PORT_WORKER
+    stale: _ProbeWorker | None = None
+    with _WORKER_LOCK:
+        if _PORTS_CLOSED:
+            return None
+        if _PORT_WORKER is not None:
+            if _PORT_WORKER.is_alive():
+                return _PORT_WORKER
+            stale, _PORT_WORKER = _PORT_WORKER, None
+    if stale is not None:
+        stale.close()
+
+    worker = _ProbeWorker(_probe_command(), popen_factory=_POPEN_FACTORY)
+    with _WORKER_LOCK:
+        if _PORTS_CLOSED:
+            discard = worker
+        else:
+            _PORT_WORKER = worker
+            return worker
+    discard.close()
+    return None
+
+
+def _list_ports_isolated(api_name: str | None) -> tuple[list[str], list[str]]:
+    deadline = time.monotonic() + PROBE_TIMEOUT_S
+    worker = _get_or_spawn_worker()
+    if worker is None:
+        return [], []
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        _drop_worker(worker)
+        raise OSError(f"MIDI port probe timed out after {PROBE_TIMEOUT_S:.2f}s during startup")
+    try:
+        res = worker.query(api_name, timeout=remaining)
+    except OSError:
+        _drop_worker(worker)
+        raise
+    if res is None:
+        _drop_worker(worker)
+        return [], []
+    return res
+
+
 def _close_port_probe() -> None:
-    global _PORT_PROBE, _PORTS_CLOSED
-    with _PORT_LOCK:
+    global _PORT_PROBE, _PORT_WORKER, _PORTS_CLOSED
+    with _WORKER_LOCK:
         _PORTS_CLOSED = True
-        probe, _PORT_PROBE = _PORT_PROBE, None
-        _delete_probe(probe)
+        worker, _PORT_WORKER = _PORT_WORKER, None
+    if worker is not None:
+        worker.close(graceful=True)
+    if _PORT_LOCK.acquire(timeout=0.5):
+        try:
+            probe, _PORT_PROBE = _PORT_PROBE, None
+            _delete_probe(probe)
+        finally:
+            _PORT_LOCK.release()
 
 
 def _reset_port_probe() -> None:
-    global _PORT_PROBE, _COREMIDI_OK, _PORTS_CLOSED
+    global _PORT_PROBE, _PORT_WORKER, _PORTS_CLOSED
+    with _WORKER_LOCK:
+        worker, _PORT_WORKER = _PORT_WORKER, None
+        _PORTS_CLOSED = False
+    if worker is not None:
+        worker.close()
     with _PORT_LOCK:
         probe, _PORT_PROBE = _PORT_PROBE, None
-        _COREMIDI_OK = False
-        _PORTS_CLOSED = False
         _delete_probe(probe)
 
 
 atexit.register(_close_port_probe)
-
-
-def _macos_coremidi_preflight() -> None:
-    """Check MIDIClientCreate before RtMidi's throw()-marked CoreMIDI singleton can abort."""
-    import ctypes
-
-    cm = ctypes.CDLL("/System/Library/Frameworks/CoreMIDI.framework/CoreMIDI")
-    cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
-    cf.CFStringCreateWithCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
-    cf.CFStringCreateWithCString.restype = ctypes.c_void_p
-    cf.CFRelease.argtypes = [ctypes.c_void_p]
-    cm.MIDIClientCreate.argtypes = [
-        ctypes.c_void_p,
-        ctypes.c_void_p,
-        ctypes.c_void_p,
-        ctypes.POINTER(ctypes.c_uint32),
-    ]
-    cm.MIDIClientCreate.restype = ctypes.c_int32
-    cm.MIDIClientDispose.argtypes = [ctypes.c_uint32]
-    cm.MIDIClientDispose.restype = ctypes.c_int32
-
-    name = cf.CFStringCreateWithCString(None, b"fl-mcp-probe", 0x08000100)
-    if not name:
-        raise OSError("CoreMIDI client unavailable: failed to allocate CFString")
-    client = ctypes.c_uint32(0)
-    try:
-        status = int(cm.MIDIClientCreate(name, None, None, ctypes.byref(client)))
-        if status != 0:
-            raise OSError(f"CoreMIDI client unavailable (OSStatus {status})")
-        if client.value:
-            cm.MIDIClientDispose(client.value)
-    finally:
-        cf.CFRelease(name)
-
-
-def _rtapi_for_backend(rtmidi_mod: Any, api_name: str | None) -> int:
-    if not api_name:
-        return int(rtmidi_mod.API_UNSPECIFIED)
-    attr = f"API_{api_name}"
-    if not hasattr(rtmidi_mod, attr):
-        raise ValueError(f"unknown API {api_name}")
-    rtapi = int(getattr(rtmidi_mod, attr))
-    if rtapi not in rtmidi_mod.get_compiled_api():
-        raise ValueError(f"API {api_name} not compiled in")
-    return rtapi
 
 
 def _use_reused_rtmidi(mido_mod: Any) -> bool:
@@ -388,10 +620,16 @@ def _use_reused_rtmidi(mido_mod: Any) -> bool:
 
 
 def list_ports() -> tuple[list[str], list[str]]:
-    """Return (inputs, outputs) serialized across threads, reusing one RtMidi probe pair."""
-    global _PORT_PROBE, _COREMIDI_OK
+    """Return (inputs, outputs) serialized across threads.
+
+    On macOS with the unpatched ``mido.backends.rtmidi`` backend, enumeration runs inside a
+    bounded persistent helper subprocess so any native abort in RtMidi 5.0.0's ``throw()``-marked
+    CoreMIDI singleton initializer cannot terminate the parent service. On other platforms, one
+    ``rtmidi.MidiIn``/``MidiOut`` probe pair is reused in-process under ``_PORT_LOCK``.
+    """
+    global _PORT_PROBE
     with _PORT_LOCK:
-        if _PORTS_CLOSED:
+        if _is_ports_closed():
             return [], []
         import mido
 
@@ -400,17 +638,13 @@ def list_ports() -> tuple[list[str], list[str]]:
             ins = list(mido.get_input_names())
             return ins, outs
 
+        api_name = getattr(mido.backend, "api", None)
+        if sys.platform == "darwin":
+            return _list_ports_isolated(api_name)
+
         import rtmidi
 
-        rtapi = _rtapi_for_backend(rtmidi, getattr(mido.backend, "api", None))
-        uses_coremidi = sys.platform == "darwin" and rtapi in (
-            rtmidi.API_UNSPECIFIED,
-            getattr(rtmidi, "API_MACOSX_CORE", -1),
-        )
-        if uses_coremidi and not _COREMIDI_OK:
-            _macos_coremidi_preflight()
-            _COREMIDI_OK = True
-
+        rtapi = _midi_probe.resolve_rtapi(rtmidi, api_name)
         if _PORT_PROBE is None or _PORT_PROBE[2] != rtapi:
             old, _PORT_PROBE = _PORT_PROBE, None
             _delete_probe(old)
