@@ -229,7 +229,7 @@ FL Studio 25.2.5, hidden command-line renders, unless a line says otherwise.
 
 - **`135` is the root note of a Sampler channel, `132` its cut group**: a file with root 29 plays as it is on MIDI note 29 and an octave higher on 41. `132` holds the cut group in the low half and the group that cuts it in the high half; with the same number in both, a new note ends the last one.
 - **A Sampler takes 8.2 dB off a file** at the default channel level and velocity 100: a file that peaks at -1 dBFS came out at -9.2, at velocity 90 at -11.5.
-- **Many presets of FL's own instruments sound an octave away from the note**: of 1,070 that were played, 420 came out one or two octaves lower, 102 higher, and 107 had no clear pitch.
+- **Many presets of FL's own instruments sound an octave away from the note**: of 1,069 in the table, 420 came out one or two octaves lower, 101 one or two octaves higher, and 107 had no clear pitch.
 
 ### Clipping and limiting
 

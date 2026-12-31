@@ -11,7 +11,7 @@ The controller script is still version 11. Run `fl-mcp install` once for the new
 
 A whole song from one sentence:
 - **`fl_produce action=flp genre=<g>` writes a project that plays at once**, without a template and without an open FL. Every part has a sound: a kit of your samples, FL Studio's own instruments for bass, chords, pad, lead and arp, a tuned 808 where the genre wants a sub, a riser as long as the build, an impact and a downlifter. Every part has a mixer insert at the level the plan asks for, its EQ, sends to one reverb and one echo, and ducking under the kick; the sections are markers. Before, `sounds=auto` found samples for the drums only and left the melodic parts out.
-- **The instruments are chosen by measurement.** A hidden FL Studio played 1,070 of its own presets, and the table of what was heard (level, attack, how long a note holds, brightness, pitch, whether a triad is one) is in the package. The words a genre has for a part, "warm Rhodes or soft piano", choose among them. A wish for a bright sound goes as far as nine in ten presets of that kind do, so the most extreme one does not win, and a preset with more than a quarter of its energy over 12 kHz is no instrument. `sounds="auto; lead=fst:<preset>"` sets some yourself, another `seed` chooses others.
+- **The instruments are chosen by measurement.** A hidden FL Studio played 1,069 of its own presets, and the table of what was heard (level, attack, how long a note holds, brightness, pitch, whether a triad is one) is in the package. The words a genre has for a part, "warm Rhodes or soft piano", choose among them. A wish for a bright sound goes as far as nine in ten presets of that kind do, so the most extreme one does not win, and a preset with more than a quarter of its energy over 12 kHz is no instrument. `sounds="auto; lead=fst:<preset>"` sets some yourself, another `seed` chooses others.
 - **A song around a voice**: `sounds="vocal=<file>"` reads a recorded take, gives the song its tempo and key, picks the chord progression of the genre that carries what is sung, and puts the take on the beat in every hook, with the chords cut where words are understood.
 
 Finish a song without opening it:
@@ -22,7 +22,7 @@ Finish a song without opening it:
 - **MIDI and a package of a project without FL**: `fl_audio action=render project=<song.flp> fmt=mid` has the notes that its playlist plays, clips cut where the playlist cuts them; `fmt=zip` puts the project and its samples together.
 
 Read a recording:
-- **Drums, chords, bass and groove**: `fl_audio action=transcribe ops=drums|chords|bass|groove` answers with step grids, chord names and note rows in the form the other tools take, and with `fmt="mid"` writes a MIDI file. The drums are read by a small network of our own (60 kB, numpy only).
+- **Drums, chords, bass and groove**: `fl_audio action=transcribe ops=drums|chords|bass|groove` answers with step grids, chord names and note rows in the form the other tools take, and with `fmt="mid"` writes a MIDI file. The drums are read by a small network of our own (89 kB, numpy only).
 - **Hum into the microphone**: `path="mic 8" ops="hum"` records eight seconds and writes down the notes. No microphone is opened before the user sets `FL_MCP_MIC=1`.
 - **A drum loop as a project**: `fl_produce action=score plan=<loop.wav>` cuts one clean hit of each drum out of the loop and writes a project in which every hit is a note.
 - **The feel of a record on your own notes**: `transform="groove=<audio>"` takes timing and accents.

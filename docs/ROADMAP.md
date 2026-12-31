@@ -145,7 +145,7 @@ reachable by keyboard with a visible focus ring, no decoration that carries no i
 - [x] Earlier versions of a project listed, compared and restored; tools kept to named folders.
 - [x] Long calls that say how far they are and can be picked up again.
 - [x] Thirty-seven genres.
-- [x] A whole song of a genre as a project that plays at once: instruments chosen by how 1,070
+- [x] A whole song of a genre as a project that plays at once: instruments chosen by how 1,069
   presets were heard, levels, EQ, sends, ducking and markers; and a song written around a
   recorded voice.
 - [x] A preset bred toward a recording, played by the instrument itself at every step.
