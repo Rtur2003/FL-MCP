@@ -184,8 +184,11 @@ def test_a_change_made_in_fl_during_the_edit_is_kept(song, monkeypatch):
 
 
 def test_an_fl_that_always_reports_a_change_can_still_be_edited(song):
-    song.fake.on_save = lambda: song.path.write_bytes(song.fake.memory)
-    song.fake.changed = 2
+    def save():
+        song.fake.write()
+        song.fake.changed = 2
+
+    song.fake.on_save, song.fake.changed = save, 2
     assert song.edit(MOVE)["loaded"] is True
 
 
