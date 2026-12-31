@@ -48,6 +48,11 @@ def no_real_midi(monkeypatch):
         monkeypatch.setattr(mido, name, refuse)
     for name in ("get_output_names", "get_input_names", "get_ioport_names"):
         monkeypatch.setattr(mido, name, lambda: [])
+    if "fl_mcp.bridge" in sys.modules:
+        sys.modules["fl_mcp.bridge"]._reset_port_probe()
+    yield
+    if "fl_mcp.bridge" in sys.modules:
+        sys.modules["fl_mcp.bridge"]._reset_port_probe()
 
 
 @pytest.fixture(autouse=True)

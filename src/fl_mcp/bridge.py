@@ -297,6 +297,143 @@ def _fl_window_hint() -> str:
     return f" (Visible FL window: '{title}'.)"
 
 
+_PORT_LOCK = threading.Lock()
+_PORT_PROBE: tuple[Any, Any, int] | None = None
+_COREMIDI_OK = False
+_PORTS_CLOSED = False
+
+
+def _delete_probe(probe: tuple[Any, Any, int] | None) -> None:
+    if probe is None:
+        return
+    mi, mo, _ = probe
+    for client in (mi, mo):
+        if client is not None:
+            with contextlib.suppress(Exception):
+                client.delete()
+
+
+def _close_port_probe() -> None:
+    global _PORT_PROBE, _PORTS_CLOSED
+    with _PORT_LOCK:
+        _PORTS_CLOSED = True
+        probe, _PORT_PROBE = _PORT_PROBE, None
+        _delete_probe(probe)
+
+
+def _reset_port_probe() -> None:
+    global _PORT_PROBE, _COREMIDI_OK, _PORTS_CLOSED
+    with _PORT_LOCK:
+        probe, _PORT_PROBE = _PORT_PROBE, None
+        _COREMIDI_OK = False
+        _PORTS_CLOSED = False
+        _delete_probe(probe)
+
+
+atexit.register(_close_port_probe)
+
+
+def _macos_coremidi_preflight() -> None:
+    """Check MIDIClientCreate before RtMidi's throw()-marked CoreMIDI singleton can abort."""
+    import ctypes
+
+    cm = ctypes.CDLL("/System/Library/Frameworks/CoreMIDI.framework/CoreMIDI")
+    cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+    cf.CFStringCreateWithCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
+    cf.CFStringCreateWithCString.restype = ctypes.c_void_p
+    cf.CFRelease.argtypes = [ctypes.c_void_p]
+    cm.MIDIClientCreate.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_uint32),
+    ]
+    cm.MIDIClientCreate.restype = ctypes.c_int32
+    cm.MIDIClientDispose.argtypes = [ctypes.c_uint32]
+    cm.MIDIClientDispose.restype = ctypes.c_int32
+
+    name = cf.CFStringCreateWithCString(None, b"fl-mcp-probe", 0x08000100)
+    if not name:
+        raise OSError("CoreMIDI client unavailable: failed to allocate CFString")
+    client = ctypes.c_uint32(0)
+    try:
+        status = int(cm.MIDIClientCreate(name, None, None, ctypes.byref(client)))
+        if status != 0:
+            raise OSError(f"CoreMIDI client unavailable (OSStatus {status})")
+        if client.value:
+            cm.MIDIClientDispose(client.value)
+    finally:
+        cf.CFRelease(name)
+
+
+def _rtapi_for_backend(rtmidi_mod: Any, api_name: str | None) -> int:
+    if not api_name:
+        return int(rtmidi_mod.API_UNSPECIFIED)
+    attr = f"API_{api_name}"
+    if not hasattr(rtmidi_mod, attr):
+        raise ValueError(f"unknown API {api_name}")
+    rtapi = int(getattr(rtmidi_mod, attr))
+    if rtapi not in rtmidi_mod.get_compiled_api():
+        raise ValueError(f"API {api_name} not compiled in")
+    return rtapi
+
+
+def _use_reused_rtmidi(mido_mod: Any) -> bool:
+    backend = getattr(mido_mod, "backend", None)
+    if backend is None or getattr(backend, "name", None) != "mido.backends.rtmidi":
+        return False
+    return getattr(mido_mod, "get_output_names", None) == getattr(
+        backend, "get_output_names", None
+    ) and getattr(mido_mod, "get_input_names", None) == getattr(backend, "get_input_names", None)
+
+
+def list_ports() -> tuple[list[str], list[str]]:
+    """Return (inputs, outputs) serialized across threads, reusing one RtMidi probe pair."""
+    global _PORT_PROBE, _COREMIDI_OK
+    with _PORT_LOCK:
+        if _PORTS_CLOSED:
+            return [], []
+        import mido
+
+        if not _use_reused_rtmidi(mido):
+            outs = list(mido.get_output_names())
+            ins = list(mido.get_input_names())
+            return ins, outs
+
+        import rtmidi
+
+        rtapi = _rtapi_for_backend(rtmidi, getattr(mido.backend, "api", None))
+        uses_coremidi = sys.platform == "darwin" and rtapi in (
+            rtmidi.API_UNSPECIFIED,
+            getattr(rtmidi, "API_MACOSX_CORE", -1),
+        )
+        if uses_coremidi and not _COREMIDI_OK:
+            _macos_coremidi_preflight()
+            _COREMIDI_OK = True
+
+        if _PORT_PROBE is None or _PORT_PROBE[2] != rtapi:
+            old, _PORT_PROBE = _PORT_PROBE, None
+            _delete_probe(old)
+            mi = rtmidi.MidiIn(rtapi=rtapi)
+            try:
+                mo = rtmidi.MidiOut(rtapi=rtapi)
+            except Exception:
+                with contextlib.suppress(Exception):
+                    mi.delete()
+                raise
+            _PORT_PROBE = (mi, mo, rtapi)
+
+        mi, mo, _ = _PORT_PROBE
+        try:
+            ins = list(mi.get_ports())
+            outs = list(mo.get_ports())
+            return ins, outs
+        except Exception:
+            old, _PORT_PROBE = _PORT_PROBE, None
+            _delete_probe(old)
+            raise
+
+
 def _close_weak(ref: "weakref.ReferenceType[Bridge]") -> None:
     obj = ref()
     if obj is not None:
@@ -341,7 +478,7 @@ class Bridge:
         try:
             import mido
 
-            outs, ins = mido.get_output_names(), mido.get_input_names()
+            ins, outs = list_ports()
         except Exception as exc:
             raise FLError(f"MIDI backend unavailable: {exc}. {_midi_fix()}") from exc
         out_name, in_name = find_port(outs, self.port), find_port(ins, self.port)
