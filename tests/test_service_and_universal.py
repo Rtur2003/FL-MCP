@@ -418,4 +418,5 @@ def test_poll_config_refuses_a_text_flag_and_a_bad_interval(tmp_path, monkeypatc
     res = client.post("/api/service/poll-config", json={"interval_s": "soon"})
     assert res.status_code == 400 and res.json() == {"error": "interval_s must be a number"}
     res = client.post("/api/service/poll-config", json={"enabled": True, "interval_s": "12"})
+    poller.stop()  # it would look for MIDI ports until the end of the test run
     assert res.status_code == 200 and res.json()["interval_s"] == 12.0

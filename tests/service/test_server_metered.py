@@ -5,7 +5,7 @@ import json
 import pytest
 from mcp import Client
 
-from fl_mcp import mixing, server
+from fl_mcp import audition, mixing, server
 from fl_mcp.bridge import FLError
 from tests.test_server_pro import studio  # noqa: F401  (pytest fixture)
 
@@ -66,7 +66,14 @@ async def test_a_project_file_costs_extra(metered, gate, template_file):
     assert credits(gate) == 300 - 5 - 3 - 3, "re-writing the project is a project, not a new plan"
 
 
-async def test_a_project_without_a_template_is_a_plan_and_a_project(metered, gate):
+async def test_a_project_without_a_template_is_a_plan_and_a_project(
+    metered, gate, tmp_path, monkeypatch
+):
+    from tests.flpgen import template
+
+    blank = tmp_path / "Empty.flp"  # FL Studio's own one is not on every computer
+    blank.write_bytes(template(sampler=True))
+    monkeypatch.setattr(audition, "stage", lambda: blank)
     await run("fl_produce", {"action": "flp", "genre": "house", "seed": 4, "length": "sketch"})
     assert credits(gate) == 300 - 5 - 3
 
