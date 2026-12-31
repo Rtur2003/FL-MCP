@@ -560,9 +560,10 @@ class FakeFL:
         self.in_popup = False
 
     def ui_isBrowserAutoHide(self):
-        return False
+        return bool(getattr(self, "browser_autohide", False))
 
     def ui_setBrowserAutoHide(self, value):
+        self.browser_autohide = bool(value)
         self.browser_log.append(("autohide", bool(value)))
 
     def general_getChangedFlag(self):

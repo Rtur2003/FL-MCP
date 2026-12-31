@@ -562,3 +562,23 @@ def test_a_quiet_request_is_not_logged_as_a_file_either(boxed, monkeypatch):
     with pytest.raises(FLError):
         boxed.call({"o": "no such thing"}, quiet=True)
     assert len(logged) == 2
+
+
+def test_rollback_and_redo_restore_solo_on_channel_mixer_and_playlist(fl):
+    fl.fake.enable_history()
+    fl.call({"o": "undo", "a": "mark"})
+    fl.call({"o": "set", "k": "channel", "i": 0, "p": {"solo": True}})
+    fl.call({"o": "set", "k": "mixer", "i": 1, "p": {"solo": True}})
+    fl.call({"o": "set", "k": "playlist", "i": 2, "p": {"solo": True}})
+    assert fl.fake.channels_isChannelSolo(0, True)
+    assert fl.fake.mixer_isTrackSolo(1)
+    assert fl.fake.playlist_isTrackSolo(2)
+    back = fl.call({"o": "undo", "a": "to"})
+    assert back["restored"] == 3
+    assert not fl.fake.channels_isChannelSolo(0, True)
+    assert not fl.fake.mixer_isTrackSolo(1)
+    assert not fl.fake.playlist_isTrackSolo(2)
+    fl.call({"o": "undo", "a": "forward", "n": 3})
+    assert fl.fake.channels_isChannelSolo(0, True)
+    assert fl.fake.mixer_isTrackSolo(1)
+    assert fl.fake.playlist_isTrackSolo(2)

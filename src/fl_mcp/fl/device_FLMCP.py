@@ -32,6 +32,10 @@ try:
     from time import time as _clock
 except Exception:  # without a clock the script cannot tell its own edits from the user's
     _clock = None
+try:
+    import unicodedata as _ud
+except Exception:
+    _ud = None
 
 import arrangement
 import channels
@@ -45,7 +49,7 @@ import plugins
 import transport
 import ui
 
-VERSION = 11
+VERSION = 12
 PROTO = 1
 
 _REC_PLUG_MUTE = getattr(midi, "REC_Plug_Mute", 536878848)
@@ -94,6 +98,15 @@ def OnIdle():
             _mutes_settle()
         except Exception:
             _mutes.clear()
+    if _browser_ah["restore"]:
+        try:
+            if not _try(ui.isInPopupMenu):
+                idle = _clock() - _browser_ah["at"] if _clock is not None else 0.0
+                if _browser_ah["popup"] or idle >= _BROWSER_IDLE_S:
+                    _browser_restore_autohide()
+        except Exception:
+            _browser_ah["restore"] = False
+            _browser_ah["popup"] = False
 
 
 def OnRefresh(flags):
@@ -335,18 +348,18 @@ def _num(v, lo, hi, what):
     return v
 
 
+_HEX = "0123456789abcdefABCDEF"
+
+
 def _col(s):
     s = str(s).strip()
     if len(s) == 4 and s.startswith("#"):
         s = s[1] * 2 + s[2] * 2 + s[3] * 2
-    else:
-        s = s.lstrip("#")
-    if len(s) != 6:
+    elif s.startswith("#"):
+        s = s[1:]
+    if len(s) != 6 or any(ch not in _HEX for ch in s):
         raise ValueError("color must be #RRGGBB")
-    try:
-        return int(s, 16)  # FL takes 0xRRGGBB: 0xFF0000 is red on FL Studio 2025
-    except ValueError:
-        raise ValueError("color must be #RRGGBB") from None
+    return int(s, 16)  # FL takes 0xRRGGBB: 0xFF0000 is red on FL Studio 2025
 
 
 def _flip(current, want, toggle):
@@ -1184,12 +1197,14 @@ _GETTERS = {
         "name": lambda i: channels.getChannelName(i, True),
         "color": lambda i: channels.getChannelColor(i, True) & 0xFFFFFF,
         "mute": lambda i: int(channels.isChannelMuted(i, True)),
+        "solo": lambda i: int(channels.isChannelSolo(i, True)),
         "fx": lambda i: channels.getTargetFxTrack(i, True),
     },
     "mixer": {
         "name": lambda i: mixer.getTrackName(i),
         "color": lambda i: mixer.getTrackColor(i) & 0xFFFFFF,
         "mute": lambda i: _muted(i),
+        "solo": lambda i: int(mixer.isTrackSolo(i)),
         "arm": lambda i: int(mixer.isTrackArmed(i)),
     },
     "pattern": {
@@ -1200,6 +1215,7 @@ _GETTERS = {
         "name": lambda i: playlist.getTrackName(i),
         "color": lambda i: playlist.getTrackColor(i) & 0xFFFFFF,
         "mute": lambda i: int(playlist.isTrackMuted(i)),
+        "solo": lambda i: int(playlist.isTrackSolo(i)),
     },
 }
 
@@ -1480,10 +1496,14 @@ def _parse_text(text):
     if s[:1] in "LlRr" and s[1:2] in " 0123456789":  # pan readouts: L 50% / R 30%
         value = -abs(value) if s[0] in "Ll" else abs(value)
     rest = rest.lower().replace(" ", "")
-    if value == 1.0 and rest.startswith(":"):
-        rhs = _scan_number(rest[1:])
-        if rhs is not None and not rhs[1]:
-            return rhs[0], "ratio"
+    if rest.startswith(":"):
+        if value == 1.0:
+            rhs = _scan_number(rest[1:])
+            if rhs is not None and not rhs[1]:
+                return rhs[0], "ratio"
+        if rest == ":1":
+            return value, "ratio"
+        return None
     for key in _UNIT_KEYS:
         if rest.startswith(key):
             unit, scale = _UNITS[key]
@@ -1492,7 +1512,11 @@ def _parse_text(text):
 
 
 def _key(text):
-    return "".join(ch for ch in str(text or "").lower() if ch.isalnum())
+    s = str(text or "").replace("\u0130", "i").replace("\u0131", "i").lower()
+    if _ud is not None:
+        s = _ud.normalize("NFKD", s)
+        s = "".join(ch for ch in s if not _ud.combining(ch))
+    return "".join(ch for ch in s if ch.isalnum())
 
 
 def _plug_ref(r):
@@ -1641,42 +1665,42 @@ def _solve_param(i, slot, glob, p, want, unit, one_to=False):
                 shown.append((k / 16.0, got[0], got[2]))
         if len(shown) < 3:
             raise ValueError("the value text is not numeric")
+        # a control that shows both 1:4 and 4:1 runs from expansion to compression: 1:4 is a quarter
+        both = any(inv for _, _, inv in shown) and any(v != 1.0 and not inv for _, v, inv in shown)
+
+        def real(v, inv):
+            return 1.0 / v if both and inv and v else v
+
+        samples = [(x, real(v, inv)) for x, v, inv in shown]
+        tol = max(abs(want) * 0.02, _TOL.get(unit or first[1], 0.01))
+        if both and one_to and want:
+            tol /= want * want  # the same tolerance on the inverted scale
+            want = 1.0 / want
+        best = min(samples, key=lambda sv: abs(sv[1] - want))
+        x_best, v_best = best
+        for (x1, v1), (x2, v2) in zip(samples, samples[1:]):
+            if (v1 - want) * (v2 - want) <= 0 and v1 != v2:
+                a, b, rising = x1, x2, v2 > v1
+                for _ in range(20):
+                    mid = (a + b) / 2
+                    got = put(mid)
+                    if got is None:
+                        break
+                    got = (real(got[0], got[2]), got[1])
+                    if abs(got[0] - want) < abs(v_best - want):
+                        x_best, v_best = mid, got[0]
+                    if abs(got[0] - want) <= tol / 8:  # as close as the plugin can show
+                        break
+                    if (got[0] < want) == rising:
+                        a = mid
+                    else:
+                        b = mid
+                break
+        plugins.setParamValue(x_best, p, i, slot, midi.PIM_None, glob)
+        return abs(v_best - want) <= tol * 2
     except Exception:
         plugins.setParamValue(start, p, i, slot, midi.PIM_None, glob)
         raise
-    # a control that shows both 1:4 and 4:1 runs from expansion to compression: 1:4 is a quarter
-    both = any(inv for _, _, inv in shown) and any(v != 1.0 and not inv for _, v, inv in shown)
-
-    def real(v, inv):
-        return 1.0 / v if both and inv and v else v
-
-    samples = [(x, real(v, inv)) for x, v, inv in shown]
-    tol = max(abs(want) * 0.02, _TOL.get(unit or first[1], 0.01))
-    if both and one_to and want:
-        tol /= want * want  # the same tolerance on the inverted scale
-        want = 1.0 / want
-    best = min(samples, key=lambda sv: abs(sv[1] - want))
-    x_best, v_best = best
-    for (x1, v1), (x2, v2) in zip(samples, samples[1:]):
-        if (v1 - want) * (v2 - want) <= 0 and v1 != v2:
-            a, b, rising = x1, x2, v2 > v1
-            for _ in range(20):
-                mid = (a + b) / 2
-                got = put(mid)
-                if got is None:
-                    break
-                got = (real(got[0], got[2]), got[1])
-                if abs(got[0] - want) < abs(v_best - want):
-                    x_best, v_best = mid, got[0]
-                if abs(got[0] - want) <= tol / 8:  # as close as the plugin can show
-                    break
-                if (got[0] < want) == rising:
-                    a = mid
-                else:
-                    b = mid
-            break
-    plugins.setParamValue(x_best, p, i, slot, midi.PIM_None, glob)
-    return abs(v_best - want) <= tol * 2
 
 
 def _plug_eid(i, slot, offset):
@@ -1822,8 +1846,26 @@ def _preset_names(i, slot, glob, start, count):
     ]
 
 
-def _current_preset(i, slot, glob):
+_presets_pending = {}  # (i, slot, glob) -> (raw_before, want_name, at_time)
+_PRESET_SHOWS_S = 0.2
+
+
+def _raw_preset(i, slot, glob):
     return plugins.getName(i, slot, midi.FPN_Preset, midi.GPN_GetCurrentPreset, glob)
+
+
+def _current_preset(i, slot, glob):
+    raw = _raw_preset(i, slot, glob)
+    key = (i, slot, glob)
+    pend = _presets_pending.get(key)
+    if pend is not None:
+        was_raw, want, at_time = pend
+        expired = _clock is not None and (_clock() - at_time) >= _PRESET_SHOWS_S
+        if raw != was_raw or expired:
+            del _presets_pending[key]
+        else:
+            return want
+    return raw
 
 
 def _op_preset(i, slot, glob, r):
@@ -1831,6 +1873,7 @@ def _op_preset(i, slot, glob, r):
     if total <= 0:
         raise ValueError("this plugin has no internal presets")
     names = [plugins.getName(i, slot, midi.FPN_Preset, k, glob) for k in range(total)]
+    raw_before = _raw_preset(i, slot, glob)
     here = _current_preset(i, slot, glob)
     at = names.index(here) if here in names else None
     steps = r.get("d")
@@ -1854,10 +1897,19 @@ def _op_preset(i, slot, glob, r):
             plugins.prevPreset(i, slot, glob)
     # FL names the new preset on its next tick, so the answer takes the name from the list.
     # With no preset named, a step forward starts before the first and a step back after the last.
-    if at is None and not here:
-        at = -1 if steps > 0 else 0
-    if steps and at is not None:
-        here = names[(at + steps) % total]
+    if steps:
+        if at is None and not here:
+            at = -1 if steps > 0 else 0
+        if at is not None:
+            here = names[(at + steps) % total]
+        else:
+            now_raw = _raw_preset(i, slot, glob)
+            here = now_raw if now_raw != raw_before else ""
+        _presets_pending[(i, slot, glob)] = (
+            raw_before,
+            here,
+            _clock() if _clock is not None else 0.0,
+        )
     return {"preset": here, "count": total, "moved": steps}
 
 
@@ -2212,23 +2264,37 @@ def _op_eq(r):
         _save_undo("FL MCP: eq %d" % i)
         _keep_eq(i, b, keys)
     out = {"b": b}
+    clamped = False
     if r.get("f") is not None:
-        out["f"] = round(_eq_hz(i, b, _num(r["f"], 20, 20000, "frequency")), 1)
+        want_f = _num(r["f"], 20, 20000, "frequency")
+        got_f = round(_eq_hz(i, b, want_f), 1)
+        out["f"] = got_f
+        if abs(got_f - want_f) > max(want_f * 0.02, 1.0):
+            clamped = True
     if r.get("g") is not None:
-        out["g"] = _db(_eq_db(i, b, _num(r["g"], -24, 24, "gain")))
+        want_g = _num(r["g"], -24, 24, "gain")
+        got_g = _db(_eq_db(i, b, want_g))
+        out["g"] = got_g
+        if abs(got_g - want_g) > 0.25:
+            clamped = True
     if r.get("w") is not None:
         mixer.setEqBandwidth(i, b, _num(r["w"], 0, 1, "bandwidth"))
     out["w"] = _r(mixer.getEqBandwidth(i, b))
     if i == 0 and r.get("w") is not None:  # the master shows it in the next request
         _late[("eq", 0, "w%d" % b)] = float(r["w"])
         out["w"] = _r(float(r["w"]))
+    if clamped:
+        out["clamped"] = True
     return out
 
 
 def _op_peaks(r):
     """Each track's value on FL's meter scale (the host turns it into dBFS) and, as "m", the
     linear peak of what leaves the master. With "lr" the left and right value of each instead."""
-    ts = [_idx(t, 0, mixer.trackCount() - 2, "track") for t in r["t"][:64]]
+    tracks = r["t"]
+    if len(tracks) > 64:
+        raise ValueError("at most 64 tracks per call")
+    ts = [_idx(t, 0, mixer.trackCount() - 2, "track") for t in tracks]
     if r.get("lr"):
         out = {"lr": [[round(float(mixer.getTrackPeaks(t, s)), 4) for s in (0, 1)] for t in ts]}
     else:
@@ -2241,9 +2307,12 @@ def _op_peaks(r):
 
 
 def _op_markers(r):
-    for ticks, name in r["m"][:64]:
+    items = r["m"]
+    if len(items) > 64:
+        raise ValueError("at most 64 markers per call")
+    for ticks, name in items:
         arrangement.addAutoTimeMarker(_idx(ticks, 0, 10**9, "time"), str(name)[:40])
-    return {"n": len(r["m"][:64])}
+    return {"n": len(items)}
 
 
 def _op_note(r):
@@ -2356,6 +2425,27 @@ def _win_state(name):
     return {"visible": bool(ui.getVisible(w)), "focused": bool(ui.getFocused(w))}
 
 
+_browser_ah = {"restore": False, "popup": False, "at": 0.0}
+_BROWSER_IDLE_S = 5.0
+
+
+def _browser_keep_open(popup=False):
+    if _try(ui.isBrowserAutoHide):
+        _try(ui.setBrowserAutoHide, False)
+        _browser_ah["restore"] = True
+    if popup and _browser_ah["restore"]:
+        _browser_ah["popup"] = True
+    if _browser_ah["restore"]:
+        _browser_ah["at"] = _clock() if _clock is not None else 0.0
+
+
+def _browser_restore_autohide():
+    if _browser_ah["restore"]:
+        _browser_ah["restore"] = False
+        _browser_ah["popup"] = False
+        _try(ui.setBrowserAutoHide, True)
+
+
 _SKIP_EXPAND = (
     "currentproject",
     "recentfiles",
@@ -2405,6 +2495,8 @@ def _close_popup():
 
 
 def _op_browser(r):
+    if _browser_ah["restore"]:
+        _browser_ah["at"] = _clock() if _clock is not None else 0.0
     b = r.get("b")
     if b == "caption":
         return {"item": _browser_item()}
@@ -2425,8 +2517,7 @@ def _op_browser(r):
         # reached: no key but the first-entry confirm is ever sent to it.
         if not ui.getVisible(midi.widBrowser):
             ui.showWindow(midi.widBrowser)
-        if _try(ui.isBrowserAutoHide):
-            _try(ui.setBrowserAutoHide, False)
+        _browser_keep_open(popup=True)
         ui.selectBrowserMenuItem()
         return {"item": _browser_item(), "popup": True}
     if b == "preview":
@@ -2480,13 +2571,17 @@ def _op_ui(r):
         if v in ("show", "focus"):
             if not ui.getVisible(w):
                 ui.showWindow(w)
-            if w == midi.widBrowser and _try(ui.isBrowserAutoHide):
-                _try(ui.setBrowserAutoHide, False)
+            if w == midi.widBrowser:
+                _browser_keep_open()
+            elif not _try(ui.isInPopupMenu):
+                _browser_restore_autohide()
             if v == "focus" and w != midi.widBrowser and ui.getVisible(w) and not ui.getFocused(w):
                 ui.setFocused(w)
         elif v == "hide":
             if ui.getVisible(w):
                 ui.hideWindow(w)
+            if w == midi.widBrowser:
+                _browser_restore_autohide()
         elif v != "?":
             raise ValueError("v must be show, hide, focus or ?")
         return _win_state(name)
@@ -2627,9 +2722,11 @@ def _op_clip(r):
             raise ValueError("%s needs destination bar(s)" % act)
         if not isinstance(dests, (list, tuple)):
             dests = [dests]
+        if len(dests) > 64:
+            raise ValueError("at most 64 destinations per call")
         if act == "paste":
             _save_undo("FL MCP: clip paste")
-        for b in dests[:64]:
+        for b in dests:
             bar = _num(b, 1, 100000, "dest_bar")
             transport.setSongPos(int(round((bar - 1.0) * bar_ticks)), midi.SONGLENGTH_ABSTICKS)
             transport.globalTransport(midi.FPT_Paste, 1)

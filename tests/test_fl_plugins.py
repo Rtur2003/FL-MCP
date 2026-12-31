@@ -308,3 +308,92 @@ def test_browser_walk_skips_heavy_folders_and_handles_popup_menu(fl):
     out = fl.call({"o": "ui", "a": "browser", "b": "select"})
     assert out["popup"] is True and fl.fake.in_popup
     assert "down" not in fl.fake.keys and "enter" not in fl.fake.keys  # never moves in the menu
+
+
+@pytest.mark.parametrize("text", ["3:12", "3:20", "1:02:00", "3:12:00", "0:00"])
+def test_parse_text_does_not_truncate_colon_values(fl, text):
+    assert fl.script._parse_text(text) is None
+    assert fl.script._parse_text("4:1") == (4.0, "ratio")
+    assert fl.script._parse_text("4.0:1") == (4.0, "ratio")
+    assert fl.script._parse_text("1:4") == (4.0, "ratio")
+    assert fl.script._parse_text("1:1") == (1.0, "ratio")
+
+
+def test_browser_autohide_is_restored_after_browser_use(fl):
+    fl.fake.browser_autohide = True
+    fl.fake.browser_log.clear()
+    fl.call({"o": "ui", "a": "win", "w": "browser", "v": "show"})
+    assert fl.fake.browser_autohide is False
+    fl.call({"o": "ui", "a": "win", "w": "browser", "v": "hide"})
+    assert fl.fake.browser_autohide is True
+
+    fl.fake.popup_mode = True
+    fl.fake.browser_at = 2
+    fl.call({"o": "ui", "a": "browser", "b": "select"})
+    assert fl.fake.browser_autohide is False and fl.fake.in_popup
+    fl.script.OnIdle()
+    assert fl.fake.browser_autohide is False  # popup still open
+    fl.fake.dismiss_menu()
+    fl.script.OnIdle()
+    assert fl.fake.browser_autohide is True
+
+    fl.fake.browser_autohide = False
+    fl.fake.browser_log.clear()
+    fl.call({"o": "ui", "a": "win", "w": "browser", "v": "show"})
+    fl.call({"o": "ui", "a": "win", "w": "browser", "v": "hide"})
+    assert fl.fake.browser_autohide is False
+    assert [e for e in fl.fake.browser_log if e[0] == "autohide"] == []
+
+
+def test_solve_param_restores_start_value_if_bisection_fails(rig, monkeypatch):
+    start = rig.fake.params[("m", 12, 0)][1][1]
+    orig = rig.script.plugins.setParamValue
+    calls = {"n": 0}
+
+    def flaky(value, param, index, slot, pickup, glob):
+        calls["n"] += 1
+        if calls["n"] == 18:  # first bisection probe after the 17-point sweep
+            raise RuntimeError("plugin busy")
+        return orig(value, param, index, slot, pickup, glob)
+
+    monkeypatch.setattr(rig.script.plugins, "setParamValue", flaky)
+    with pytest.raises(FLError, match="plugin busy"):
+        call(rig, p="Threshold", r="-25 dB")
+    assert rig.fake.params[("m", 12, 0)][1][1] == start
+
+
+def test_preset_change_does_not_report_stale_name(rig, monkeypatch):
+    # 1) Unknown/custom preset name before stepping: must not return the stale pre-step name
+    orig_get = rig.script.plugins.getName
+
+    def custom_name(index, slot, flag, param, glob):
+        if flag == rig.script.midi.FPN_Preset and param == rig.script.midi.GPN_GetCurrentPreset:
+            return "Custom Modified"  # FL still reports the pre-step name in the same tick
+        return orig_get(index, slot, flag, param, glob)
+
+    monkeypatch.setattr(rig.script.plugins, "getName", custom_name)
+    moved = call(rig, a="preset", d=1)
+    assert moved["preset"] != "Custom Modified"
+    monkeypatch.setattr(rig.script.plugins, "getName", orig_get)
+
+    # 2) Same-tick follow-up inside a batch before FL's next tick: must not read stale preset name
+    rig.fake.preset_at[("m", 12, 0)] = 0
+    rig.fake.preset_shown.clear()
+    rig.call(
+        {
+            "o": "batch",
+            "s": [
+                {"o": "param", "t": "mixer", "i": 12, "s": 0, "a": "preset", "q": "Hard"},
+                {"o": "param", "t": "mixer", "i": 12, "s": 0, "a": "preset", "q": "Gentle"},
+            ],
+        }
+    )
+    assert rig.fake.preset_at[("m", 12, 0)] == 1  # Gentle, not Default
+
+    # 3) Same-tick info/presets read before next_tick reports the newly selected preset
+    rig.fake.preset_at[("m", 12, 0)] = 0
+    rig.fake.preset_shown.clear()
+    assert call(rig, a="preset", q="Hard")["preset"] == "Hard"
+    # Simulate FL still holding pre-tick preset_shown (same tick, no next_tick yet)
+    rig.fake.preset_shown[("m", 12, 0)] = 0
+    assert rig.script._current_preset(12, 0, False) == "Hard"

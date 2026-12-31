@@ -356,7 +356,7 @@ def test_a_change_of_the_script_shows(monkeypatch):
         monkeypatch.setattr(contract, "_read_script", lambda: script)
         return contract.diff_contract(LIVE, contract.live_contract())
 
-    assert after("VERSION = 11", "VERSION = 11").changes == []
+    assert after("VERSION = 12", "VERSION = 12").changes == []
     for old, new, level, where in (
         ('    "peaks": _op_peaks,\n', "", "major", "ops"),
         (
@@ -367,7 +367,7 @@ def test_a_change_of_the_script_shows(monkeypatch):
         ),
         ('    "ui": ui,\n', "", "major", "modules"),
         ('elif a == "savenew":', 'elif a == "save_as":', "major", "ops.tr.a"),
-        ('r["t"][:64]', 'r["tracks"][:64]', "major", "ops.peaks"),
+        ('tracks = r["t"]', 'tracks = r["tracks"]', "major", "ops.peaks"),
         ('r.get("sw") or 0', 'r["sw"]', "major", "ops.grid"),
         (
             "_MAX_IN, _MAX_OUT = 20000, 8192",

@@ -26,7 +26,7 @@ from fl_mcp import locks, wine
 log = logging.getLogger("fl_mcp")
 
 PROTO = 1
-SCRIPT_VERSION = 11  # FL script revision (file transfer, undo journal, change feed)
+SCRIPT_VERSION = 12  # FL script revision (file transfer, undo journal, change feed)
 # semantic version of the link: another PROTO breaks it, a later script revision only adds to it
 PROTOCOL_VERSION = f"{PROTO}.{SCRIPT_VERSION}.0"
 REQ_CH, RES_CH = 14, 15
