@@ -73,6 +73,26 @@ def getProjectTitle() -> str:
 general.getProjectTitle = getProjectTitle
 
 
+# What FL Studio 26.2 (API 46) added and the script uses, with the signatures the manual gives.
+# The installed stubs may or may not know them, so a fake of either kind sets or removes them.
+def _get_slot_count(index: int) -> int: ...
+
+
+def _get_plugin_mute_state(index: int, plugIndex: int) -> int: ...
+
+
+def _set_plugin_mute_state(index: int, plugIndex: int, value: int = -1) -> None: ...
+
+
+MIXER_API_46 = {
+    "getSlotCount": _get_slot_count,
+    "getPluginMuteState": _get_plugin_mute_state,
+    "setPluginMuteState": _set_plugin_mute_state,
+}
+# midi constants and the API version that brought them
+MIDI_BY_API = (("HW_Dirty_Undo", 42, 131072), ("HW_Dirty_GraphEditor", 44, 524288))
+
+
 def _checked(stub, impl, label):
     sig = inspect.signature(stub)
 
@@ -94,7 +114,12 @@ def _unfaked(label):
 
 
 class FakeFL:
-    def __init__(self):
+    def __init__(self, api=37):
+        self.api = api  # 46 brings per-track slot counts and the effect slot switch
+        self.mute_set_stuck = False  # FL 26.2.3 before note 22979: the setter changes nothing
+        self.slot_asked = {}  # track -> how often getSlotCount was asked
+        self.slot_overreach = []  # (function, track, slot) asked beyond the track's slots
+        self.mute_calls = []  # (function, track, slot[, value]) of the slot switch
         self.bpm, self.ppq = 140.0, 96
         self.playing = self.recording = self.metro = False
         self.loop, self.ticks = 0, 0
@@ -273,6 +298,17 @@ class FakeFL:
                 impl = getattr(self, f"{prefix}_{name}", None)
                 fn = _checked(stub, impl, label) if impl else _unfaked(label)
                 monkeypatch.setattr(module, name, fn)
+        for name, stub in MIXER_API_46.items():
+            if self.api >= 46:
+                impl = _checked(stub, getattr(self, f"mixer_{name}"), f"mixer.{name}")
+                monkeypatch.setattr(mixer, name, impl, raising=False)
+            else:
+                monkeypatch.delattr(mixer, name, raising=False)
+        for name, since, value in MIDI_BY_API:
+            if self.api >= since:
+                monkeypatch.setattr(midi, name, value, raising=False)
+            else:
+                monkeypatch.delattr(midi, name, raising=False)
 
     # ---- transport / general / ui / device
 
@@ -351,7 +387,7 @@ class FakeFL:
         return self.project_title
 
     def general_getVersion(self):
-        return 37
+        return self.api
 
     def general_getUseMetronome(self):
         return self.metro
@@ -709,7 +745,38 @@ class FakeFL:
         t = self.tracks[index]
         t["solo"] = 1 - t["solo"] if value == -1 else value
 
+    def slot_count(self, index):
+        return self.tracks[index].get("n_slots", 10)
+
+    def _reach(self, name, index, slot):
+        """With per-track slots, a slot past the track's count is not there to ask about."""
+        if self.api >= 46 and not 0 <= slot < self.slot_count(index):
+            self.slot_overreach.append((name, index, slot))
+            return False
+        return True
+
+    def mixer_getSlotCount(self, index):
+        self.slot_asked[index] = self.slot_asked.get(index, 0) + 1
+        return self.slot_count(index)
+
+    def mixer_getPluginMuteState(self, index, plugIndex):
+        """1 for an enabled slot and 0 for a disabled one, against the name (the manual says so)."""
+        self.mute_calls.append(("get", index, plugIndex))
+        st = self.slot_ctrl.get((index, plugIndex), {"muted": False})
+        return 0 if st["muted"] else 1
+
+    def mixer_setPluginMuteState(self, index, plugIndex, value):
+        self.mute_calls.append(("set", index, plugIndex, value))
+        if self.mute_set_stuck:
+            return
+        st = self.slot_ctrl.setdefault(
+            (index, plugIndex), {"muted": False, "mix": 1.0, "auto": True}
+        )
+        st["muted"] = (not st["muted"]) if value == -1 else not value
+
     def mixer_isTrackPluginValid(self, index, plugIndex):
+        if not self._reach("isTrackPluginValid", index, plugIndex):
+            return False
         return plugIndex in self.tracks[index]["slots"]
 
     def mixer_getRouteSendActive(self, index, destIndex):
@@ -731,6 +798,7 @@ class FakeFL:
         )
 
     def mixer_getTrackPluginId(self, index, plugIndex):
+        self._reach("getTrackPluginId", index, plugIndex)
         return ((index << 6) + plugIndex) << 16
 
     def mixer_isTrackSlotsEnabled(self, index):
@@ -968,6 +1036,8 @@ class FakeFL:
         return key, self.params.get(key)
 
     def plugins_isValid(self, index, slotIndex, useGlobalIndex):
+        if not useGlobalIndex and not self._reach("isValid", index, slotIndex):
+            return False
         return self._plug(index, slotIndex, useGlobalIndex)[1] is not None
 
     def plugins_getPluginName(self, index, slotIndex, userName, useGlobalIndex):
