@@ -552,6 +552,8 @@ def _op_changes(r):
         elif kind in areas:
             out[kind] = "some"
     rest = sorted(a for a in areas if a not in idx)
+    if "undo" in rest and (len(rest) > 1 or any(k in out for k in idx)):
+        rest.remove("undo")  # every edit adds to FL's undo history: only news when it stands alone
     if rest:
         out["areas"] = rest
     if r.get("raw"):  # for the self-test: what FL sent, and how late its echo of a write came

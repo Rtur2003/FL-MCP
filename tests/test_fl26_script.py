@@ -233,6 +233,16 @@ def test_undo_and_graph_editor_reports_are_edits_by_hand_when_midi_names_them(fe
         assert feed.changes() == {"e": 0}
 
 
+def test_the_undo_history_is_not_named_beside_the_edit_that_made_it(feed):
+    feed.script.OnDirtyMixerTrack(3)
+    feed.script.OnRefresh(MIXER_CONTROLS | UNDO)
+    assert feed.changes() == {"e": 1, "mixer": [3]}
+    feed.now[0] += 5
+    feed.script.OnRefresh(UNDO | GRAPH_EDITOR)
+    expected = {"e": 2, "areas": ["graph"]} if feed.fake.api >= 46 else {"e": 1}
+    assert feed.changes(1) == expected
+
+
 def test_the_scripts_own_edits_do_not_come_back_as_edits_by_hand(feed):
     feed.call({"o": "set", "k": "mixer", "i": 3, "p": {"volume": 0.5}})
     feed.now[0] += 0.1  # FL reports the write a moment later, undo history and graph editor too
