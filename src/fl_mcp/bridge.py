@@ -363,6 +363,8 @@ class _ProbeWorker:
         )
         self._close_lock = threading.Lock()
         self._closed = False
+        self._io_lock = threading.Lock()
+        self._io_thread: threading.Thread | None = None
         self._stderr_lock = threading.Lock()
         self._stderr_buf = bytearray()
         self._stderr_thread: threading.Thread | None = None
@@ -405,17 +407,23 @@ class _ProbeWorker:
         except Exception:
             return False
 
+    def _active_io_thread(self) -> threading.Thread | None:
+        with self._io_lock:
+            return self._io_thread
+
     def close(self, *, graceful: bool = False) -> tuple[int | None, str]:
         with self._close_lock:
             if self._closed:
                 return self._proc.poll(), self.stderr_tail()
             self._closed = True
             proc = self._proc
-            if proc.stdin is not None:
-                with contextlib.suppress(Exception):
-                    proc.stdin.close()
+            io_thread = self._active_io_thread()
             rc = proc.poll()
-            if rc is None and graceful:
+            # Only close stdin for graceful EOF when no I/O thread owns BufferedWriter's lock.
+            if rc is None and graceful and io_thread is None:
+                if proc.stdin is not None:
+                    with contextlib.suppress(Exception):
+                        proc.stdin.close()
                 try:
                     rc = proc.wait(timeout=_GRACEFUL_EOF_WAIT_S)
                 except subprocess.TimeoutExpired:
@@ -430,9 +438,22 @@ class _ProbeWorker:
                         proc.kill()
                     with contextlib.suppress(Exception):
                         rc = proc.wait(timeout=_KILL_WAIT_S)
-            if proc.stdout is not None:
-                with contextlib.suppress(Exception):
-                    proc.stdout.close()
+            # Child is now stopped/reaped, so any blocked pipe write/read unblocks before close().
+            io_thread = self._active_io_thread()
+            if (
+                io_thread is not None
+                and io_thread is not threading.current_thread()
+                and io_thread.is_alive()
+            ):
+                io_thread.join(timeout=0.5)
+            io_busy = io_thread is not None and io_thread.is_alive()
+            if not io_busy:
+                if proc.stdin is not None:
+                    with contextlib.suppress(Exception):
+                        proc.stdin.close()
+                if proc.stdout is not None:
+                    with contextlib.suppress(Exception):
+                        proc.stdout.close()
             if self._stderr_thread is not None:
                 self._stderr_thread.join(timeout=0.2)
             if proc.stderr is not None:
@@ -442,6 +463,8 @@ class _ProbeWorker:
 
     def query(self, api_name: str | None, timeout: float) -> tuple[list[str], list[str]] | None:
         """Send one list request under a bounded deadline; returns None if closed by shutdown."""
+        if self._closed or _is_ports_closed():
+            return None
         payload = (json.dumps({"api": api_name}) + "\n").encode("utf-8")
         done = threading.Event()
         result: dict[str, Any] = {"line": b"", "too_long": False, "exc": None}
@@ -459,9 +482,14 @@ class _ProbeWorker:
             except BaseException as exc:
                 result["exc"] = exc
             finally:
+                with self._io_lock:
+                    if self._io_thread is threading.current_thread():
+                        self._io_thread = None
                 done.set()
 
         io_thread = threading.Thread(target=_roundtrip, name="fl-mcp-midi-probe-io", daemon=True)
+        with self._io_lock:
+            self._io_thread = io_thread
         io_thread.start()
         finished = done.wait(timeout=max(0.01, float(timeout)))
         if not finished:
@@ -561,6 +589,9 @@ def _get_or_spawn_worker() -> _ProbeWorker | None:
 
 
 def _list_ports_isolated(api_name: str | None) -> tuple[list[str], list[str]]:
+    # OS process creation (Popen) is synchronous and may not be interruptible inside the kernel,
+    # but elapsed spawn time is deducted from PROBE_TIMEOUT_S and late post-shutdown spawns are
+    # reaped immediately under _WORKER_LOCK.
     deadline = time.monotonic() + PROBE_TIMEOUT_S
     worker = _get_or_spawn_worker()
     if worker is None:

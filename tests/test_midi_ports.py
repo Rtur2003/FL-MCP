@@ -658,6 +658,122 @@ def test_macos_isolated_worker_timeout_on_hung_read_and_blocked_write(monkeypatc
     assert bridge.list_ports() == (["FL MCP"], ["FL MCP"])
 
 
+def test_macos_buffered_writer_blocked_write_timeout_and_shutdown_do_not_deadlock(monkeypatch):
+    """Real io.BufferedWriter holds an internal lock during a blocked raw write; close() must
+    terminate/reap the child before closing stdin so neither timeout nor shutdown deadlocks."""
+    fake_rt = _FakeRtMidi(forbid_construct=True)
+    _install_fake_rtmidi(monkeypatch, fake_rt)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(bridge, "PROBE_TIMEOUT_S", 0.18)
+    monkeypatch.setattr(bridge, "_GRACEFUL_EOF_WAIT_S", 0.05)
+    monkeypatch.setattr(bridge, "_TERMINATE_WAIT_S", 0.2)
+
+    class _BlockingRawPipe(io.RawIOBase):
+        def __init__(self, unblock: threading.Event, entered: threading.Event, events: list[str]):
+            self._unblock = unblock
+            self._entered = entered
+            self._events = events
+
+        def writable(self) -> bool:
+            return True
+
+        def write(self, b: bytes | bytearray | memoryview) -> int:
+            self._events.append("raw_write_enter")
+            self._entered.set()
+            self._unblock.wait(timeout=5.0)
+            raise BrokenPipeError("child terminated")
+
+        def close(self) -> None:
+            self._events.append("stdin_close")
+            super().close()
+
+    class _BufferedWritePopen:
+        def __init__(self, cmd: list[str]) -> None:
+            self.cmd = cmd
+            self.events: list[str] = []
+            self.write_entered = threading.Event()
+            self._exited = threading.Event()
+            self.returncode: int | None = None
+            self.terminated = False
+            self.waited = False
+            # Real CPython BufferedWriter with small buffer forces raw write + internal lock hold.
+            self.stdin = io.BufferedWriter(
+                _BlockingRawPipe(self._exited, self.write_entered, self.events), buffer_size=8
+            )
+            self.stdout = io.BytesIO(b"")
+            self.stderr = io.BytesIO(b"")
+
+        def poll(self) -> int | None:
+            return self.returncode
+
+        def terminate(self) -> None:
+            self.events.append("terminate")
+            self.terminated = True
+            self.returncode = -15
+            self._exited.set()
+
+        def kill(self) -> None:
+            self.events.append("kill")
+            self.returncode = -9
+            self._exited.set()
+
+        def wait(self, timeout: float | None = None) -> int:
+            if not self._exited.wait(timeout=timeout):
+                raise subprocess.TimeoutExpired(self.cmd, timeout or 0)
+            self.waited = True
+            return int(self.returncode or 0)
+
+    spawned: list[Any] = []
+
+    def factory(cmd: list[str], **_kwargs: Any) -> Any:
+        if len(spawned) < 2:
+            proc: Any = _BufferedWritePopen(cmd)
+        else:
+            proc = _FakePopen(
+                cmd,
+                handler=lambda _p, _r: (
+                    b'{"ok": true, "inputs": ["FL MCP"], "outputs": ["FL MCP"]}\n'
+                ),
+            )
+        spawned.append(proc)
+        return proc
+
+    monkeypatch.setattr(bridge, "_POPEN_FACTORY", factory)
+
+    # 1) Timeout while real BufferedWriter.write/flush holds its lock: terminate precedes close.
+    t0 = time.monotonic()
+    with pytest.raises(OSError, match="timed out"):
+        bridge.list_ports()
+    assert time.monotonic() - t0 < 1.5
+    p0 = spawned[0]
+    assert p0.terminated and p0.waited and p0.stdin.closed
+    assert p0.events.index("terminate") < p0.events.index("stdin_close")
+
+    # 2) Concurrent shutdown while real BufferedWriter.write/flush is blocked: no deadlock.
+    monkeypatch.setattr(bridge, "PROBE_TIMEOUT_S", 5.0)
+    out: list[Any] = []
+    t = threading.Thread(target=lambda: out.append(bridge.list_ports()))
+    t.start()
+    deadline = time.monotonic() + 2.0
+    while len(spawned) < 2 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert len(spawned) == 2 and spawned[1].write_entered.wait(timeout=2.0)
+
+    t1 = time.monotonic()
+    bridge._close_port_probe()
+    t.join(timeout=2.0)
+    assert not t.is_alive()
+    assert time.monotonic() - t1 < 1.5
+    assert out == [([], [])]
+    p1 = spawned[1]
+    assert p1.terminated and p1.waited and p1.stdin.closed
+    assert p1.events.index("terminate") < p1.events.index("stdin_close")
+
+    # 3) Recovery after reset: subsequent healthy call succeeds.
+    bridge._reset_port_probe()
+    assert bridge.list_ports() == (["FL MCP"], ["FL MCP"])
+
+
 def test_macos_isolated_worker_drains_noisy_stderr_and_rejects_bad_protocol(monkeypatch):
     fake_rt = _FakeRtMidi(forbid_construct=True)
     _install_fake_rtmidi(monkeypatch, fake_rt)
@@ -878,6 +994,35 @@ def test_macos_real_fake_child_timeout_and_shutdown_while_probing(monkeypatch, t
     assert time.monotonic() - t1 < 2.0
     assert out == [([], [])]
     assert procs[1].poll() is not None
+
+    # 3) Real non-reading child + oversized request filling OS pipe buffer (blocked BufferedWriter).
+    bridge._reset_port_probe()
+    _install_fake_rtmidi(monkeypatch, fake_rt, api="A" * 262_144)
+    monkeypatch.setattr(bridge, "PROBE_TIMEOUT_S", 0.35)
+    t2 = time.monotonic()
+    with pytest.raises(OSError, match="timed out"):
+        bridge.list_ports()
+    assert time.monotonic() - t2 < 3.0
+    assert len(procs) == 3 and procs[2].poll() is not None
+
+    # 4) Concurrent shutdown while real OS pipe write is blocked on non-reading child.
+    monkeypatch.setattr(bridge, "PROBE_TIMEOUT_S", 5.0)
+    out2: list[Any] = []
+    t_wr = threading.Thread(target=lambda: out2.append(bridge.list_ports()))
+    t_wr.start()
+    deadline2 = time.monotonic() + 2.0
+    while len(procs) < 4 and time.monotonic() < deadline2:
+        time.sleep(0.02)
+    assert len(procs) == 4
+    time.sleep(0.05)
+
+    t3 = time.monotonic()
+    bridge._close_port_probe()
+    t_wr.join(timeout=3.0)
+    assert not t_wr.is_alive()
+    assert time.monotonic() - t3 < 2.0
+    assert out2 == [([], [])]
+    assert procs[3].poll() is not None
 
 
 def test_all_product_port_listing_routes_through_bridge_list_ports():
