@@ -110,7 +110,7 @@ The last column comes from the tool lists of the tagged releases, compared by th
 - **A time signature that FL cannot hold is refused.** It was changed to the nearest one.
 - **An error says what went wrong.** Failures that nobody had foreseen came as "Error executing tool" alone.
 - **The bass of trap, hicaz trap, drill, reggaeton and phonk** has its target at -8 dBFS in plans and in `fl_mix(action="balance")`, where it was -6.
-- **The same `seed` gives another song than in 0.7.1.** Within one release it stays the same. A plan that was saved keeps its notes.
+- **The same `seed` gives another song and lead melody than in 0.7.1** (and earlier builds of this release), because lead phrasing now adds genre-aware phrase-end breaths with joined vocal/makam/spatial notes, verbatim third-phrase returns on matching hook/drop chords, question/answer contour variations, and counterpoint checks against parallel fifths/octaves and long parallel runs. Within one release the same `seed` stays deterministic, and a plan that was already saved keeps its notes.
 - **`fl_notes` refuses notes for another roll while notes wait** that the script in FL has not taken yet. They were lost before. `clear="queue"` drops them.
 - **A render into an `out_dir` that holds a file of its name is refused**, and the kept states of a plugin end at 24. Both replaced something without a word.
 - **`fl_transport(action="stop")` and `action="pause"` are errors when FL does not answer.** They pressed the space bar, which can start a song.

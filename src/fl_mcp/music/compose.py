@@ -81,6 +81,8 @@ class Composer:
         self.picks = picks
         self.per = g.chords.per
         self.prev_voicing: dict[str, list[int] | None] = {}
+        self._unit_bass: dict[str, list[Ev]] = {}
+        self._first_lead_hook_sec: tuple[str, int] | None = None
 
     def rng(self, *tag) -> random.Random:
         return random.Random(":".join(map(str, (self.seed, *tag))))
@@ -303,25 +305,138 @@ class Composer:
             prev = pitch
         return row
 
+    @staticmethod
+    def _bass_at(bass_evs: Sequence[Ev], t: float, tol: float = 0.08) -> int | None:
+        """Pitch of a bass note actively sounding at `t` within boundary tolerance `tol`."""
+        if not bass_evs:
+            return None
+        chosen: int | None = None
+        chosen_start = -1e9
+        for e in bass_evs:
+            if e.t - tol > t:
+                break
+            if e.t - tol <= t <= e.t + max(0.0, e.d) + tol and e.t >= chosen_start:
+                chosen_start = e.t
+                chosen = e.p
+        return chosen
+
+    @staticmethod
+    def _bass_support_at(bass_evs: Sequence[Ev], t: float, tol: float = 0.08) -> int | None:
+        """Active sounding bass at `t`, or latest same-bar bass onset when bass is staccato."""
+        active = Composer._bass_at(bass_evs, t, tol)
+        if active is not None:
+            return active
+        if not bass_evs:
+            return None
+        bar = int((t + 0.03) // 4)
+        chosen: int | None = None
+        for e in bass_evs:
+            if e.t <= t + tol:
+                if int((e.t + 0.03) // 4) == bar:
+                    chosen = e.p
+            else:
+                break
+        return chosen
+
+    @staticmethod
+    def _motion_cost(
+        p0: int,
+        p1: int,
+        b0: int | None,
+        b1: int | None,
+        *,
+        weight: float = 1.0,
+        par_run: int = 0,
+    ) -> float:
+        """Counterpoint cost of a lead transition against bass.
+
+        Normal parallel thirds/sixths and short (1-2 step) similar motion carry zero penalty,
+        and contrary/oblique motion carries no generic reward that overrides melodic shape.
+        Only parallel unisons/octaves/fifths, direct leaps into fifths/octaves, and long
+        contiguous same-direction runs (>=3 consecutive parallel steps) are penalized.
+        """
+        if b0 is None or b1 is None or b0 == b1:
+            return 0.0
+        dl = p1 - p0
+        db = b1 - b0
+        if dl == 0 or dl * db < 0:
+            return 0.0
+        iv0 = (p0 - b0) % 12
+        iv1 = (p1 - b1) % 12
+        cost = 0.0
+        if iv0 == iv1 and iv1 in (0, 7):
+            cost += 8.0 * weight
+        elif iv1 in (0, 7) and abs(dl) > 2:
+            cost += 3.0 * weight
+        if par_run >= 2:
+            cost += 5.0 * weight
+        return cost
+
+    def _next_par_run(
+        self, bass_evs: Sequence[Ev], t0: float, t1: float, p0: int, p1: int, par_run: int
+    ) -> int:
+        """Update contiguous same-phrase active-bass parallel run length."""
+        if not bass_evs or t0 < 0 or (t1 - t0) > 4.0:
+            return 0
+        if int((t0 + 0.03) // 8.0) != int((t1 + 0.03) // 8.0):
+            return 0
+        b0, b1 = self._bass_at(bass_evs, t0), self._bass_at(bass_evs, t1)
+        if b0 is None or b1 is None or b0 == b1 or p0 == p1:
+            return 0
+        return par_run + 1 if (p1 - p0) * (b1 - b0) > 0 else 0
+
+    def _step_bass_cost(
+        self,
+        bass_evs: Sequence[Ev],
+        t0: float,
+        t1: float,
+        p0: int,
+        p1: int,
+        par_run: int = 0,
+    ) -> float:
+        """Full counterpoint cost when bass actively sounds at both onsets; gentler harmonic
+        support cost when bass is staccato between onsets."""
+        if not bass_evs or t0 < 0:
+            return 0.0
+        b0, b1 = self._bass_at(bass_evs, t0), self._bass_at(bass_evs, t1)
+        if b0 is not None and b1 is not None:
+            return self._motion_cost(p0, p1, b0, b1, weight=1.0, par_run=par_run)
+        s0, s1 = self._bass_support_at(bass_evs, t0), self._bass_support_at(bass_evs, t1)
+        if s0 is not None and s1 is not None:
+            return self._motion_cost(p0, p1, s0, s1, weight=0.45, par_run=par_run)
+        return 0.0
+
+    @staticmethod
+    def _breath_trim(hits: list[tuple[int, int]], max_step: int) -> list[tuple[int, int]]:
+        """Drop bar-2 tail hits inside the phrase-end breath window while keeping >= 1 hit."""
+        kept = [h for h in hits if h[0] <= max_step]
+        return kept or hits[:1]
+
     def again(
-        self, phrase: list[tuple[int, int, int, int]], later: int, pool: list[int], before: int
+        self,
+        phrase: list[tuple[int, int, int, int]],
+        later: int,
+        pool: list[int],
+        before: int,
+        bass_evs: Sequence[Ev] = (),
+        before_t: float = -1.0,
     ) -> list[tuple[int, int, int, int]]:
-        """The phrase once more `later` bars on: the same rhythm and shape, moved in the scale as
-        far as its chords have moved, or nearly, where that would leap. `before` is the note it
-        follows."""
+        """The phrase once more `later` bars on: the same rhythm and shape, transposed to follow
+        harmony smoothly while favoring contrary/oblique motion against the bass line."""
         degrees = list(dict.fromkeys(p % 12 for p in pool))
 
         def degree(pc: int) -> int:
             near = min(degrees, key=lambda d: min((d - pc) % 12, (pc - d) % 12))
             return degrees.index(near)
 
-        size, last, out = len(degrees), before, []
+        size, last, last_t, out = len(degrees), before, before_t, []
         for bar in sorted({row[0] for row in phrase}):
             here = [row for row in phrase if row[0] == bar]
             notes = [(s, pool.index(p)) for _, s, p, _ in here]
             low, high = min(k for _, k in notes), max(k for _, k in notes)
             moved = (degree(self.chord(bar + later)[0]) - degree(self.chord(bar)[0])) % size
             tones = self.chord_pcs(bar + later)
+            times = [(bar + later) * 4 + s * STEP for s, _ in notes]
             best = []
             for by in range(-size, size + 1):
                 row = self.shifted(notes, by, pool, tones, last)
@@ -329,11 +444,194 @@ class Composer:
                 steps = zip([last, *row], row, strict=False)
                 leaps = sum(max(0, abs(q - p) - 7) for p, q in steps)
                 beyond = max(0, -low - by) + max(0, high + by - len(pool) + 1)
-                best.append((off + 4 * leaps + 3 * beyond + 0.1 * abs(by), by, row))
+                par_cost = 0.0
+                run = 0
+                for p, q, tp, tq in zip([last, *row], row, [last_t, *times], times, strict=False):
+                    par_cost += self._step_bass_cost(bass_evs, tp, tq, p, q, run)
+                    run = self._next_par_run(bass_evs, tp, tq, p, q, run)
+                best.append(
+                    (0.75 * off + 12.0 * leaps + 3.0 * beyond + 0.1 * abs(by) + par_cost, by, row)
+                )
             row = min(best)[2]
             out += [(bar + later, s, p, v) for (_, s, _, v), p in zip(here, row, strict=True)]
             last = row[-1]
+            last_t = times[-1]
         return out
+
+    def _contrary_nudge(
+        self,
+        phrase: list[tuple[int, int, int, int]],
+        pool: list[int],
+        bass_evs: Sequence[Ev],
+        before: int,
+        before_t: float,
+        *,
+        protect_head: int = 0,
+        lock_last: bool = False,
+    ) -> None:
+        """Adjust eligible notes by 1-2 scale steps only for parallel fifths/octaves, direct
+        leaps into fifths/octaves, or long (>=3 step) contiguous parallel runs."""
+        if not bass_evs or not phrase:
+            return
+        last_idx = len(phrase) - (1 if lock_last else 0)
+        head_budget = max(1, len(phrase) // 3)
+        head_used = 0
+        par_run = 0
+        for i in range(last_idx):
+            bar, s, p, v = phrase[i]
+            t = bar * 4 + s * STEP
+            p_prev = phrase[i - 1][2] if i > 0 else before
+            t_prev = (phrase[i - 1][0] * 4 + phrase[i - 1][1] * STEP) if i > 0 else before_t
+            p_next = phrase[i + 1][2] if i + 1 < len(phrase) else None
+            t_next = (
+                (phrase[i + 1][0] * 4 + phrase[i + 1][1] * STEP) if i + 1 < len(phrase) else -1.0
+            )
+            cur_in_cost = (
+                self._step_bass_cost(bass_evs, t_prev, t, p_prev, p, par_run)
+                if t_prev >= 0
+                else 0.0
+            )
+            cur_next_run = (
+                self._next_par_run(bass_evs, t_prev, t, p_prev, p, par_run) if t_prev >= 0 else 0
+            )
+            cur_out_cost = (
+                self._step_bass_cost(bass_evs, t, t_next, p, p_next, cur_next_run)
+                if (p_next is not None and lock_last and i == last_idx - 1)
+                else 0.0
+            )
+            if cur_in_cost <= 0 and cur_out_cost <= 0:
+                par_run = cur_next_run
+                continue
+            in_head = i < protect_head
+            severe = max(cur_in_cost, cur_out_cost) >= 6.0
+            if in_head and not severe and head_used >= head_budget:
+                par_run = cur_next_run
+                continue
+            pcs = self.chord_pcs(bar)
+            cands = []
+            for q in pool:
+                if q == p or abs(q - p) > 5:
+                    continue
+                if t_prev >= 0 and abs(q - p_prev) > 7:
+                    continue
+                if p_next is not None and abs(p_next - q) > 7:
+                    continue
+                if s % 4 == 0 and (q % 12 not in pcs or clashes(q, pcs)):
+                    continue
+                if i >= 2 and phrase[i - 1][2] == phrase[i - 2][2] == q:
+                    continue
+                q_run = (
+                    self._next_par_run(bass_evs, t_prev, t, p_prev, q, par_run)
+                    if t_prev >= 0
+                    else 0
+                )
+                cost = (
+                    self._step_bass_cost(bass_evs, t_prev, t, p_prev, q, par_run)
+                    if t_prev >= 0
+                    else 0.0
+                )
+                if p_next is not None:
+                    cost += self._step_bass_cost(bass_evs, t, t_next, q, p_next, q_run)
+                cands.append((cost, abs(q - p), q))
+            if cands:
+                best_cost, _, best_q = min(cands)
+                cur_cost = cur_in_cost + (
+                    self._step_bass_cost(bass_evs, t, t_next, p, p_next, cur_next_run)
+                    if p_next is not None
+                    else 0.0
+                )
+                if best_cost < cur_cost - 0.5:
+                    phrase[i] = (bar, s, best_q, v)
+                    p = best_q
+                    if in_head:
+                        head_used += 1
+            par_run = (
+                self._next_par_run(bass_evs, t_prev, t, p_prev, p, par_run) if t_prev >= 0 else 0
+            )
+
+    def _shape_answer_tail(
+        self,
+        phrase: list[tuple[int, int, int, int]],
+        question: list[tuple[int, int, int, int]],
+        pool: list[int],
+        nth: int,
+        theme: str,
+        style: str,
+        bass_evs: Sequence[Ev],
+        before: int,
+        before_t: float,
+    ) -> None:
+        """Shape consequent phrases (nth 1, 3) with an answer turn beyond pure transposition."""
+        if len(phrase) < 2:
+            return
+        q_contour = [
+            (1 if b[2] > a[2] else (-1 if b[2] < a[2] else 0))
+            for a, b in zip(question, question[1:], strict=False)
+        ]
+        bar, s, _, v = phrase[-1]
+        prev_p = phrase[-2][2]
+        prev_t = phrase[-2][0] * 4 + phrase[-2][1] * STEP
+        last_t = bar * 4 + s * STEP
+        pcs = self.chord_pcs(bar)
+        chord_tones = [p for p in pool if p % 12 in pcs] or pool
+        root = self.chord(bar)[0]
+
+        # Closing answer of a hook always resolves to root (or fifth if root is > 7 st away)
+        if nth == 3 and (theme == "h" or style in ("vocal", "makam", "club")):
+            roots = [p for p in chord_tones if p % 12 == root and abs(p - prev_p) <= 7]
+            if not roots:
+                fifth = (root + 7) % 12
+                roots = [p for p in chord_tones if p % 12 in (root, fifth) and abs(p - prev_p) <= 7]
+            end_pool = roots or [p for p in chord_tones if abs(p - prev_p) <= 7] or chord_tones
+        else:
+            end_pool = [p for p in chord_tones if abs(p - prev_p) <= 7] or chord_tones
+
+        q_last_dir = q_contour[-1] if q_contour else 0
+
+        # Prefer answering in a different final contour direction + contrary to bass
+        def score_end(cand: int) -> tuple[float, float]:
+            d_last = 1 if cand > prev_p else (-1 if cand < prev_p else 0)
+            same_dir_pen = (
+                3.0
+                if (q_last_dir != 0 and d_last == q_last_dir)
+                else (1.5 if d_last == q_last_dir else 0.0)
+            )
+            if style == "makam" and nth == 3 and cand >= prev_p:
+                same_dir_pen += 1.5  # makam karar prefers descending arrival where available
+            m_cost = self._step_bass_cost(bass_evs, prev_t, last_t, prev_p, cand)
+            run_pen = 4.0 if (len(phrase) >= 3 and phrase[-2][2] == phrase[-3][2] == cand) else 0.0
+            return (same_dir_pen + m_cost + run_pen + 0.25 * abs(cand - prev_p), abs(cand - prev_p))
+
+        final = min(end_pool, key=score_end)
+        phrase[-1] = (bar, s, final, v)
+
+        # If answer contour still matches question contour identically, inflect the penultimate note
+        a_contour = [
+            (1 if b[2] > a[2] else (-1 if b[2] < a[2] else 0))
+            for a, b in zip(phrase, phrase[1:], strict=False)
+        ]
+        if q_contour and a_contour == q_contour and len(phrase) >= 3:
+            pbar, ps, pp, pv = phrase[-2]
+            left_p = phrase[-3][2]
+            ppcs = self.chord_pcs(pbar)
+            pt = pbar * 4 + ps * STEP
+            lt = phrase[-3][0] * 4 + phrase[-3][1] * STEP
+            alts = []
+            for q in pool:
+                if q == pp or abs(q - pp) > 5 or abs(q - left_p) > 7 or abs(final - q) > 7:
+                    continue
+                if ps % 4 == 0 and (q % 12 not in ppcs or clashes(q, ppcs)):
+                    continue
+                d1 = 1 if q > left_p else (-1 if q < left_p else 0)
+                d2 = 1 if final > q else (-1 if final < q else 0)
+                if d1 == q_contour[-2] and d2 == q_contour[-1]:
+                    continue
+                mc = self._step_bass_cost(bass_evs, lt, pt, left_p, q) + self._step_bass_cost(
+                    bass_evs, pt, last_t, q, final
+                )
+                alts.append((mc + 0.3 * abs(q - pp), q))
+            if alts:
+                phrase[-2] = (pbar, ps, min(alts)[1], pv)
 
     def settle(
         self, phrase: list[tuple[int, int, int, int]], pool: list[int], end: float, before: int
@@ -378,72 +676,281 @@ class Composer:
     def lead(self, sec: Sec, key: str, unit_bars: int, occurrence: int, dens: float) -> list[Ev]:
         spec, events = self.g.lead, []
         pool = th.scale_pitches(self.tonic, self.scale, spec.lo, spec.hi)
+        bass_evs = self._unit_bass.get(key, ())
         prev = before = pool[len(pool) // 2]
-        hist = []
+        before_t = -1.0
+        hist: list[int] = []
         theme = {"hook": "h", "drop": "h", "verse": "v", "bridge": "b"}.get(sec.kind, "i")
+        if theme == "h" and self._first_lead_hook_sec is None:
+            self._first_lead_hook_sec = (sec.name, occurrence)
+        is_exact_hook_return = theme == "h" and (
+            occurrence == 0 or self._first_lead_hook_sec == (sec.name, occurrence)
+        )
         motifs: dict[int, list[tuple[int, int, int, int]]] = {}
+        p0_emitted: list[Ev] = []
+        extra_ans_breath = 0.25 if spec.style != "sequenced" else 0.0
+        max_end_step = max(4, int((4.0 - (spec.breath + extra_ans_breath) - 0.28) / STEP))
+
         for ph in range(0, unit_bars, 2):
             base = self.rng("lead", theme, ph % 8)  # same theme every time this kind returns
             var = self.rng("leadvar", key, ph, occurrence)  # but varied by occurrence
             opening = spec.cells[(self.picks.get("lead", 0) + ph // 2) % len(spec.cells)]
             cells = [opening, base.choice(spec.cells)]
-            # a hook is one idea: two bars, their answer on the next chords, both again, an end
-            nth = ph // 2 % 4 if theme == "h" else 0
+            # Four-phrase parallel period (A -> A' answer -> A return -> A'' close) for hooks and
+            # multi-phrase sections; 4-bar units form a 2-bar question + 2-bar answer.
+            nth = ph // 2 % 4
+
+            # Exact third-phrase return (P2 == P0 + 16.0 beats) on eligible hook/drop units whose
+            # bars 5-6 chords match bars 1-2 chords: reproduce P0's final emitted events verbatim.
+            if (
+                is_exact_hook_return
+                and nth == 2
+                and p0_emitted
+                and self.chord(ph) == self.chord(0)
+                and self.chord(ph + 1) == self.chord(1)
+            ):
+                p2_copy = [Ev(e.t + 16.0, e.d, e.p, e.v, e.slide) for e in p0_emitted]
+                events.extend(p2_copy)
+                p0_rows = motifs.get(ph - 4, [])
+                motifs[ph] = [(bar + 4, s, p, v) for bar, s, p, v in p0_rows]
+                for _, _, p, _ in motifs[ph]:
+                    hist.append(p)
+                    prev = p
+                if motifs[ph]:
+                    before = motifs[ph][-1][2]
+                    before_t = motifs[ph][-1][0] * 4 + motifs[ph][-1][1] * STEP
+                continue
+
             first = motifs.get(ph - {1: 2, 2: 4, 3: 4}.get(nth, 0), [])
-            phrase = self.again(first, 2 if nth == 1 else 4, pool, before) if nth and first else []
-            motifs[ph] = phrase
-            for i, (bar, s, pitch, v) in enumerate(phrase):
-                if nth == 3 and var.random() < 0.25 * min(1, occurrence):
-                    pitch = var.choice([q for q in pool if abs(q - pitch) <= 2])
+            phrase = (
+                self.again(first, 2 if nth == 1 else 4, pool, before, bass_evs, before_t)
+                if nth and first
+                else []
+            )
+            if phrase:
+                for i, (bar, s, pitch, v) in enumerate(phrase):
+                    if nth == 3 and var.random() < 0.25 * min(1, occurrence):
+                        cands = [q for q in pool if abs(q - pitch) <= 2]
+                        if cands:
+                            pitch = var.choice(cands)
+                    if len(hist) >= 2 and hist[-1] == hist[-2] == pitch:
+                        pcs = self.chord_pcs(bar)
+                        prefer = [q for q in pool if q % 12 in pcs and not clashes(q, pcs)]
+                        pitch = self.avoid_run(pitch, hist, pool, prefer if s % 4 == 0 else None)
                     phrase[i] = (bar, s, pitch, v)
-                hist.append(pitch)
-                prev = pitch
-            for bi in range(0 if phrase else min(2, unit_bars - ph)):
-                bar = ph + bi
-                tones = set(self.chord_pcs(bar))
-                for s, v in bar_hits(cells[bi], base, 1.0):
-                    strong = s % 4 == 0
-                    cands = ([p for p in pool if p % 12 in tones] if strong else pool) or pool
-                    reach = 5 if strong else 4
-                    near = [p for p in cands if 0 < abs(p - prev) <= reach]
-                    near = near or sorted(cands, key=lambda p: abs(p - prev))[:3]
-                    weights = [3 if abs(p - prev) <= 2 else 1 for p in near]
-                    pitch = base.choices(near, weights)[0]
-                    if var.random() < 0.25 * min(1, occurrence):  # return visits vary the line
-                        pitch = var.choice([q for q in pool if abs(q - pitch) <= 2] or [pitch])
-                    pitch = self.avoid_run(pitch, hist, pool)
                     hist.append(pitch)
-                    phrase.append((bar, s, pitch, v))
                     prev = pitch
-            if phrase:  # cadence: land the last note of the phrase on a chord tone
+            else:
+                prev_t = before_t
+                par_run = 0
+                for bi in range(min(2, unit_bars - ph)):
+                    bar = ph + bi
+                    tones = set(self.chord_pcs(bar))
+                    hits = bar_hits(cells[bi], base, 1.0)
+                    if bi == 1:
+                        hits = self._breath_trim(hits, max_end_step)
+                    for s, v in hits:
+                        t_now = bar * 4 + s * STEP
+                        strong = s % 4 == 0
+                        cands = ([p for p in pool if p % 12 in tones] if strong else pool) or pool
+                        reach = 5 if strong else 4
+                        near = [p for p in cands if 0 < abs(p - prev) <= reach]
+                        near = near or sorted(cands, key=lambda p: abs(p - prev))[:3]
+                        weights = []
+                        is_unit_start = ph == 0 and not phrase and theme == "h" and unit_bars >= 8
+                        b_start = self._bass_at(bass_evs, t_now) if is_unit_start else None
+                        wrap_moves = (
+                            is_unit_start
+                            and b_start is not None
+                            and self.chord(unit_bars - 1)[0] != self.chord(0)[0]
+                        )
+                        has_non_root = wrap_moves and any((p - b_start) % 12 != 0 for p in near)
+                        for p in near:
+                            w = 3.0 if abs(p - prev) <= 2 else 1.0
+                            mc = self._step_bass_cost(bass_evs, prev_t, t_now, prev, p, par_run)
+                            if mc >= 5.0:
+                                w *= 0.05
+                            elif mc > 0.0:
+                                w *= 0.35
+                            if has_non_root and (p - b_start) % 12 == 0:
+                                w *= 0.15
+                            weights.append(w)
+                        pitch = base.choices(near, weights)[0]
+                        if var.random() < 0.25 * min(1, occurrence):  # return visits vary the line
+                            alt_p = [q for q in pool if abs(q - pitch) <= 2] or [pitch]
+                            pitch = var.choice(alt_p)
+                        pitch = self.avoid_run(pitch, hist, pool)
+                        par_run = self._next_par_run(bass_evs, prev_t, t_now, prev, pitch, par_run)
+                        hist.append(pitch)
+                        phrase.append((bar, s, pitch, v))
+                        prev = pitch
+                        prev_t = t_now
+
+            # Save the un-thinned opening phrase for motif return before section thinning
+            motifs[ph] = list(phrase)
+
+            if phrase:
                 bar, s, _, v = phrase[-1]
-                end = [p for p in pool if p % 12 in self.chord_pcs(bar)] or pool
-                if nth == 3:  # the end of the idea comes to rest on the root
+                pcs = self.chord_pcs(bar)
+                end_tones = [p for p in pool if p % 12 in pcs] or pool
+                if nth in (1, 3):
+                    q_ref = motifs.get(ph - 2, first)
+                    self._shape_answer_tail(
+                        phrase, q_ref, pool, nth, theme, spec.style, bass_evs, before, before_t
+                    )
+                else:
+                    # Question cadence: vocal/makam/club prefer an open non-root chord tone
                     root = self.chord(bar)[0]
-                    near = phrase[-2][2] if len(phrase) > 1 else prev
-                    end = [p for p in end if p % 12 == root and abs(p - near) <= 7] or end
-                final = self.avoid_run(min(end, key=lambda p: abs(p - prev)), hist[:-1], pool, end)
-                hist[-1] = final
-                phrase[-1] = (bar, s, final, v)
-            if sec.intensity < 0.6:
+                    open_tones = [p for p in end_tones if p % 12 != root and abs(p - prev) <= 5]
+                    if spec.style in ("vocal", "makam", "club") and open_tones:
+                        end_pool = open_tones
+                    else:
+                        end_pool = [p for p in end_tones if abs(p - prev) <= 7] or end_tones
+                    prev_p = phrase[-2][2] if len(phrase) > 1 else before
+                    prev_t = (
+                        (phrase[-2][0] * 4 + phrase[-2][1] * STEP) if len(phrase) > 1 else before_t
+                    )
+                    end_t = bar * 4 + s * STEP
+                    final = min(
+                        end_pool,
+                        key=lambda p: (
+                            self._step_bass_cost(bass_evs, prev_t, end_t, prev_p, p)
+                            + 0.35 * abs(p - prev_p),
+                            abs(p - prev_p),
+                        ),
+                    )
+                    final = self.avoid_run(final, hist[:-1], pool, end_pool)
+                    phrase[-1] = (bar, s, final, v)
+                hist[-1] = phrase[-1][2]
+
+            # Reduce residual parallel motion against bass while keeping the opening motif head
+            if phrase and bass_evs:
+                head_keep = max(1, len(phrase) // 2) if nth in (1, 2, 3) else 0
+                self._contrary_nudge(
+                    phrase,
+                    pool,
+                    bass_evs,
+                    before,
+                    before_t,
+                    protect_head=head_keep,
+                    lock_last=(nth == 3 and theme == "h"),
+                )
+            if phrase:
+                hist[-1] = phrase[-1][2]
+                motifs[ph] = list(phrase)
+
+            if sec.intensity < 0.6 and len(phrase) >= 4:
                 phrase = phrase[::2]
+                # Thinning skips alternate notes; smooth any leap > fifth or >2-note repeat run
+                anchor = before
+                thin_hist = list(hist[-2:]) if len(hist) >= 2 else list(hist)
+                for i, (bar, s, p, v) in enumerate(phrase):
+                    pcs = self.chord_pcs(bar)
+                    if abs(p - anchor) > 7:
+                        cands = [
+                            q
+                            for q in pool
+                            if abs(q - anchor) <= 7
+                            and (s % 4 != 0 or (q % 12 in pcs and not clashes(q, pcs)))
+                        ]
+                        if cands:
+                            p = min(cands, key=lambda q: (abs(q - p), abs(q - anchor)))
+                    if len(thin_hist) >= 2 and thin_hist[-1] == thin_hist[-2] == p:
+                        prefer = [
+                            q
+                            for q in pool
+                            if abs(q - anchor) <= 7
+                            and (s % 4 != 0 or (q % 12 in pcs and not clashes(q, pcs)))
+                        ]
+                        p = self.avoid_run(p, thin_hist, pool, prefer or None)
+                    phrase[i] = (bar, s, p, v)
+                    thin_hist.append(p)
+                    anchor = p
             phrase = list(phrase)
             self.settle(phrase, pool, (ph + 2) * 4.0, before)
+            if (
+                phrase
+                and is_exact_hook_return
+                and nth == 1
+                and p0_emitted
+                and ph + 3 < unit_bars
+                and self.chord(ph + 2) == self.chord(0)
+                and self.chord(ph + 3) == self.chord(1)
+            ):
+                # Keep P1's ending within an octave of P2's verbatim opening note (P0[0])
+                # and avoid parallel fifths/octaves across the P1[-1] -> P2[0] boundary.
+                p0_first = p0_emitted[0].p
+                p2_first_t = p0_emitted[0].t + 16.0
+                bar, s, p_end, v = phrase[-1]
+                p1_last_t = bar * 4 + s * STEP
+                prev_p = phrase[-2][2] if len(phrase) > 1 else before
+                prev_t_p1 = (
+                    (phrase[-2][0] * 4 + phrase[-2][1] * STEP) if len(phrase) > 1 else before_t
+                )
+                bnd_perf = self._step_bass_cost(bass_evs, p1_last_t, p2_first_t, p_end, p0_first)
+                if abs(p_end - p0_first) > 12 or bnd_perf >= 6.0:
+                    pcs = self.chord_pcs(bar)
+                    bridge = [
+                        q
+                        for q in pool
+                        if q % 12 in pcs
+                        and not clashes(q, pcs)
+                        and abs(q - p0_first) <= 12
+                        and abs(q - prev_p) <= 12
+                    ]
+                    if bridge:
+                        phrase[-1] = (
+                            bar,
+                            s,
+                            min(
+                                bridge,
+                                key=lambda q: (
+                                    self._step_bass_cost(
+                                        bass_evs, p1_last_t, p2_first_t, q, p0_first
+                                    )
+                                    + self._step_bass_cost(
+                                        bass_evs, prev_t_p1, p1_last_t, prev_p, q
+                                    ),
+                                    abs(q - prev_p) > 7,
+                                    abs(q - p0_first),
+                                ),
+                            ),
+                            v,
+                        )
             if phrase:
                 before = phrase[-1][2]
-            for i, (bar, s, pitch, v) in enumerate(phrase):
-                nxt = (
-                    (phrase[i + 1][0] * 4 + phrase[i + 1][1] * STEP)
-                    if i + 1 < len(phrase)
-                    else (ph + 2) * 4
-                )
-                d = max(0.2, min(nxt - (bar * 4 + s * STEP), 2.0) * 0.92)
-                t = self.at(bar, s, var, "lead", 2)
-                if spec.ornament and d >= 0.5 and t >= 0.2 and var.random() < 0.25:
+                before_t = phrase[-1][0] * 4 + phrase[-1][1] * STEP
+
+            phrase_end = min(unit_bars * 4.0, (ph + 2) * 4.0)
+            target_breath = spec.breath + (extra_ans_breath if nth in (1, 3) else 0.0)
+            times = [self.at(bar, s, var, "lead", 2) for bar, s, _, _ in phrase]
+            phrase_evs: list[Ev] = []
+            for i, ((_bar, s, pitch, v), t) in enumerate(zip(phrase, times, strict=True)):
+                if i + 1 < len(phrase):
+                    gap = max(0.18, times[i + 1] - t)
+                    d = max(0.15, min(gap * spec.gate, spec.max_dur, gap - 0.01))
+                else:
+                    end_cap = phrase_end - target_breath
+                    d = max(0.18, min(max(0.18, end_cap - t), spec.max_dur, phrase_end - t - 0.02))
+                if (
+                    spec.ornament
+                    and (i > 0 or s > 0)
+                    and d >= 0.45
+                    and t >= 0.2
+                    and (not phrase_evs or (t - 0.125) - phrase_evs[-1].t >= 0.18)
+                    and var.random() < 0.25
+                ):
                     lower = [p for p in pool if p < pitch]
                     if lower:
-                        events.append(Ev(t - 0.125, 0.125, lower[-1], max(1, v - 25)))
-                events.append(Ev(t, d, pitch, jitter_vel(round(v * 0.9), var, 5)))
+                        grace_t = t - 0.125
+                        if phrase_evs:
+                            prev_ev = phrase_evs[-1]
+                            prev_ev.d = max(0.15, min(prev_ev.d, grace_t - prev_ev.t - 0.01))
+                        phrase_evs.append(Ev(grace_t, 0.125, lower[-1], max(1, v - 25)))
+                phrase_evs.append(Ev(t, d, pitch, jitter_vel(round(v * 0.9), var, 5)))
+            if nth == 0:
+                p0_emitted = [Ev(e.t, e.d, e.p, e.v, e.slide) for e in phrase_evs]
+            events.extend(phrase_evs)
         return events
 
     # ---- transitions
@@ -580,6 +1087,7 @@ def compose(
                         )
                     elif role == "bass":
                         ev = tidy_mono(cp.bass(sec, key_, ubars, dens), ubars * 4.0)
+                        cp._unit_bass[key_] = ev
                     elif role == "chords":
                         ev = cp.harmony("chords", g.chords, key_, ubars, dens)
                     elif role == "pad":
