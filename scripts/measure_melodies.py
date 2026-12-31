@@ -17,23 +17,39 @@ Metric definitions (frozen for baseline-vs-final comparison):
   * `contour_return`: best-partner interval-sign (Parsons) match ratio across non-constant phrases.
     Phrases with < 2 structural notes or constant pitch contour are labelled insufficient and
     excluded from contour/QA scoring instead of awarded automatic 1.0.
-  * Question/answer pairs `(P0->P1, P2->P3)`: separates `pure_transposition_frac` (identical
-    onsets, identical contour signs, and phrase-end rest difference < 0.25 beats) from
-    `qa_variation_frac` (returning motif with onset similarity >= 0.50 and opening/overall
-    contour similarity >= 0.45 PLUS genuine change in pitch contour, phrase-end breath >= 0.25
-    beats, or rhythmic tail).
-- Lead/bass parallel motion (song timeline, structural lead notes vs active bass in the same bar):
-  * Time alignment: for each lead onset `t`, `bass_at(t)` is the latest bass note at `bt <= t+0.08`
-    provided bass plays in bar `int(t // 4)`.
-  * Motion sign: `dl = sign(lead[k].p - lead[k-1].p)`, `db = sign(bass[k] - bass[k-1])`.
-    Same-direction (parallel/similar) when `dl * db > 0`; contrary when `dl * db < 0`;
-    oblique when exactly one voice moves.
-  * Three explicit denominators:
-    1. `parallel_all_lead_steps`: same-direction / all consecutive lead steps with active bass.
-    2. `parallel_simultaneous_active`: same-direction / steps where BOTH lead and bass move.
-    3. `parallel_bar_boundary`: same-direction / adjacent shared-bar first-note transitions where
-       both voices move.
-    Plus `parallel_perfect_frac`: parallel unison/octave/fifth fraction among simultaneous moves.
+  * Question/answer pairs `(P0->P1, P2->P3)` separate four distinct concepts:
+    1. `exact_transposition_frac`: identical onsets, identical semitone interval vector (constant
+       chromatic pitch offset across all notes), and phrase-end rest difference < 0.25 beats.
+    2. `diatonic_transposition_frac`: when `plan` is known, identical onsets, constant scale-degree
+       offset within the plan's scale, and phrase-end rest difference < 0.25 beats.
+    3. `same_contour_only_frac`: identical onsets, identical direction-sign vector (`contour`),
+       and phrase-end rest difference < 0.25 beats (direction-only similarity, NOT labelled exact
+       transposition).
+    4. `qa_variation_frac`: returning motif (`rhythm_onset_sim >= 0.50` and opening/overall contour
+       similarity `>= 0.45`) PLUS genuine variation beyond exact chromatic or constant diatonic
+       transposition: changed pitch contour direction (`changed_contour_frac`), distinct phrase-end
+       breath (`>= 0.25` beats), rhythmic tail change (`0.50 <= onset_sim < 1.0`), or non-diatonic
+       interval-size / modal alteration (`changed_interval_size_frac` when not constant diatonic
+       transposition).
+- Lead/bass motion (song timeline, structural lead notes vs bass):
+  * Active sounding bass lookup: a bass note `(bt, bd, bp)` is actively sounding at lead onset `t`
+    iff `bt - BASS_ALIGN_TOL <= t <= bt + bd + BASS_ALIGN_TOL` (`BASS_ALIGN_TOL = 0.08` beats for
+    swing/micro-timing boundary alignment; if two notes touch within tolerance, picks the latest
+    onset). Silence between bass notes returns `None`; sustained bass crossing a bar boundary is
+    properly included.
+  * Primary sounding-overlap denominators (returned as `None`/N/A when denominator is 0):
+    1. `parallel_all_lead_steps`: same-direction (`dl * db > 0`) / consecutive lead transitions
+       where bass is actively sounding at BOTH lead onsets (`all_lead_steps`).
+    2. `parallel_simultaneous_active`: same-direction / sounding transitions where BOTH lead and
+       bass change pitch (`both_move_steps`).
+    3. `parallel_perfect_frac`: parallel unison/octave/fifth fraction among `both_move_steps`.
+  * Separate, honestly labelled non-overlap context measures:
+    4. `parallel_harmonic_support_active` (`harmonic_support_both_move_steps`): compares lead
+       transitions against the latest same-bar bass onset (harmonic-support trajectory when bass
+       is staccato between lead onsets; never labelled as simultaneous sounding).
+    5. `parallel_bar_onset_boundary` (`bar_both_move_steps`): compares first structural lead onset
+       and first bass onset of adjacent bars where both have an onset (an onset comparison, NOT a
+       claim that both voices sound simultaneously at lead times).
 - No-lead genres (e.g. `jungle` in default `compose()`): reported explicitly with `status="N/A"`
   and `null` metrics rather than zero/pass.
 """
@@ -50,7 +66,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "src") not in sys.path:
-    sys.path.insert(0, str(ROOT / "src"))
+    sys.path.append(str(ROOT / "src"))
 
 from fl_mcp.music import GENRES, Plan, compose  # noqa: E402
 from fl_mcp.music import theory as th  # noqa: E402
@@ -59,7 +75,7 @@ from fl_mcp.music.plan import Ev, Pattern  # noqa: E402
 
 ORNAMENT_MAX_DUR = 0.15  # beats; grace notes in compose.py are 0.125 beats
 HUMANIZE_TOL = 0.03  # beats; micro(rng, 2) <= 2/96 = 0.0208 beats
-BASS_ALIGN_TOL = 0.08  # beats; allows swing/micro alignment between bass and lead
+BASS_ALIGN_TOL = 0.08  # beats; boundary tolerance for swing/micro alignment
 PHRASE_BEATS = 8.0  # 2-bar phrase window in 4/4
 
 
@@ -252,37 +268,41 @@ def _contour_similarity(ca: list[int], cb: list[int]) -> float | None:
     return sum(1 for x, y in zip(ca[:m], cb[:m], strict=False) if x == y) / max(len(ca), len(cb))
 
 
+def _is_constant_diatonic_shift(
+    pq: list[int], pa: list[int], scale_index: dict[int, int] | None
+) -> bool:
+    """True when every pitch shifts by the exact same diatonic scale-degree offset."""
+    if not scale_index or len(pq) != len(pa) or not pq:
+        return False
+    if any(p not in scale_index for p in pq) or any(p not in scale_index for p in pa):
+        return False
+    offsets = {scale_index[b] - scale_index[a] for a, b in zip(pq, pa, strict=True)}
+    return len(offsets) == 1
+
+
 def measure_pattern_motifs(pat: Pattern, plan: Plan | None = None) -> dict[str, Any]:
     """Measure returning rhythm (onsets & durations), contour, and Q/A variation for one pattern."""
+    empty_out = {
+        "ornament_only": False,
+        "phrase_count": 0,
+        "insufficient_phrases": 0,
+        "constant_contour_phrases": 0,
+        "rhythm_onset_return": None,
+        "rhythm_duration_return": None,
+        "contour_return": None,
+        "qa_pair_count": 0,
+        "exact_transposition_frac": None,
+        "diatonic_transposition_frac": None,
+        "same_contour_only_frac": None,
+        "changed_contour_frac": None,
+        "changed_interval_size_frac": None,
+        "qa_variation_frac": None,
+    }
     phrases, ornament_only = _extract_phrases(pat)
     if ornament_only:
-        return {
-            "ornament_only": True,
-            "phrase_count": 0,
-            "insufficient_phrases": 0,
-            "constant_contour_phrases": 0,
-            "rhythm_onset_return": None,
-            "rhythm_duration_return": None,
-            "contour_return": None,
-            "qa_pair_count": 0,
-            "pure_transposition_frac": None,
-            "changed_contour_frac": None,
-            "qa_variation_frac": None,
-        }
+        return {**empty_out, "ornament_only": True}
     if not phrases:
-        return {
-            "ornament_only": False,
-            "phrase_count": 0,
-            "insufficient_phrases": 0,
-            "constant_contour_phrases": 0,
-            "rhythm_onset_return": None,
-            "rhythm_duration_return": None,
-            "contour_return": None,
-            "qa_pair_count": 0,
-            "pure_transposition_frac": None,
-            "changed_contour_frac": None,
-            "qa_variation_frac": None,
-        }
+        return empty_out
 
     pat_beats = pat.bars * 4.0
     rest_info = measure_rests_and_sounding(pat.parts["lead"].events, pat_beats)
@@ -290,6 +310,11 @@ def measure_pattern_motifs(pat: Pattern, plan: Plan | None = None) -> dict[str, 
     feats = [_phrase_features(evs, i, pat_beats, plan) for i, evs in enumerate(phrases)]
     insufficient_n = sum(1 for f in feats if f["insufficient"])
     constant_n = sum(1 for f in feats if f["is_constant_contour"])
+
+    scale_index: dict[int, int] | None = None
+    if plan is not None and plan.scale in th.SCALES:
+        sp = th.scale_pitches(plan.tonic, plan.scale, 0, 127)
+        scale_index = {p: idx for idx, p in enumerate(sp)}
 
     valid_idxs = [i for i, f in enumerate(feats) if not f["insufficient"]]
     onset_returns: list[float] = []
@@ -319,8 +344,11 @@ def measure_pattern_motifs(pat: Pattern, plan: Plan | None = None) -> dict[str, 
 
     # Question/Answer pairs: (0, 1), (2, 3), ...
     qa_pairs = 0
-    pure_transp = 0
+    exact_transp = 0
+    diatonic_transp = 0
+    same_contour_only = 0
     changed_contour = 0
+    changed_iv_size = 0
     qa_varied = 0
     for k in range(0, len(feats) - 1, 2):
         fq, fa = feats[k], feats[k + 1]
@@ -332,7 +360,6 @@ def measure_pattern_motifs(pat: Pattern, plan: Plan | None = None) -> dict[str, 
         osim = _onset_jaccard(fq["onsets"], fa["onsets"])
         csim = _contour_similarity(fq["contour"], fa["contour"])
         assert csim is not None
-        # Opening-half contour similarity (for parallel period: same opening head, varied tail)
         half = max(1, min(len(fq["contour"]), len(fa["contour"])) // 2)
         head_sim = (
             sum(
@@ -343,18 +370,36 @@ def measure_pattern_motifs(pat: Pattern, plan: Plan | None = None) -> dict[str, 
             / half
         )
         contour_diff = fq["contour"] != fa["contour"]
+        iv_diff = fq["intervals"] != fa["intervals"]
         rest_q = ph_rests[k] if k < len(ph_rests) else 0.0
         rest_a = ph_rests[k + 1] if k + 1 < len(ph_rests) else 0.0
         breath_diff = abs(rest_q - rest_a) >= 0.25
         tail_rhythm_diff = 0.50 <= osim < 1.0
 
-        is_pure_t = fq["onsets"] == fa["onsets"] and not contour_diff and not breath_diff
-        if is_pure_t:
-            pure_transp += 1
+        same_onsets = fq["onsets"] == fa["onsets"]
+        is_exact_t = same_onsets and not iv_diff and not breath_diff
+        is_diatonic_t = (
+            same_onsets
+            and not breath_diff
+            and _is_constant_diatonic_shift(fq["pitches"], fa["pitches"], scale_index)
+        )
+        is_same_contour = same_onsets and not contour_diff and not breath_diff
+
+        if is_exact_t:
+            exact_transp += 1
+        if is_diatonic_t:
+            diatonic_transp += 1
+        if is_same_contour:
+            same_contour_only += 1
         if contour_diff:
             changed_contour += 1
+        if iv_diff:
+            changed_iv_size += 1
+
         motif_returns = osim >= 0.50 and (csim >= 0.45 or head_sim >= 0.50)
-        genuine_change = contour_diff or breath_diff or tail_rhythm_diff
+        genuine_change = (
+            contour_diff or breath_diff or tail_rhythm_diff or (iv_diff and not is_diatonic_t)
+        )
         if motif_returns and genuine_change:
             qa_varied += 1
 
@@ -367,19 +412,68 @@ def measure_pattern_motifs(pat: Pattern, plan: Plan | None = None) -> dict[str, 
         "rhythm_duration_return": round(statistics.fmean(dur_returns), 4) if dur_returns else None,
         "contour_return": round(statistics.fmean(contour_returns), 4) if contour_returns else None,
         "qa_pair_count": qa_pairs,
-        "pure_transposition_frac": round(pure_transp / qa_pairs, 4) if qa_pairs else None,
+        "exact_transposition_frac": round(exact_transp / qa_pairs, 4) if qa_pairs else None,
+        "diatonic_transposition_frac": (
+            round(diatonic_transp / qa_pairs, 4) if (qa_pairs and scale_index is not None) else None
+        ),
+        "same_contour_only_frac": round(same_contour_only / qa_pairs, 4) if qa_pairs else None,
         "changed_contour_frac": round(changed_contour / qa_pairs, 4) if qa_pairs else None,
+        "changed_interval_size_frac": round(changed_iv_size / qa_pairs, 4) if qa_pairs else None,
         "qa_variation_frac": round(qa_varied / qa_pairs, 4) if qa_pairs else None,
     }
+
+
+def sounding_bass_at(
+    bass_evs: list[tuple[float, float, int]], t: float, tol: float = BASS_ALIGN_TOL
+) -> int | None:
+    """Pitch of a bass note actively sounding at `t`: `bt - tol <= t <= bt + bd + tol`.
+
+    Returns `None` during silence between bass notes, and properly includes sustained bass notes
+    that started in an earlier bar and still sound at `t`.
+    """
+    chosen_pitch: int | None = None
+    chosen_start = -1e9
+    for bt, bd, bp in bass_evs:
+        if bt - tol > t:
+            break
+        if bt - tol <= t <= bt + max(0.0, bd) + tol and bt >= chosen_start:
+            chosen_start = bt
+            chosen_pitch = bp
+    return chosen_pitch
+
+
+def _harmonic_support_bass_at(
+    bass_evs: list[tuple[float, float, int]],
+    bass_bars: set[int],
+    t: float,
+    tol: float = BASS_ALIGN_TOL,
+) -> int | None:
+    """Latest bass onset at or before `t + tol` within the same bar (harmonic-support context,
+    NOT simultaneous sounding)."""
+    active = sounding_bass_at(bass_evs, t, tol)
+    if active is not None:
+        return active
+    bar = int((t + HUMANIZE_TOL) // 4)
+    if bar not in bass_bars:
+        return None
+    chosen: int | None = None
+    for bt, _, bp in bass_evs:
+        if bt <= t + tol:
+            if int((bt + HUMANIZE_TOL) // 4) == bar:
+                chosen = bp
+        else:
+            break
+    return chosen
 
 
 def measure_parallel_motion(
     lead_timeline: list[tuple[float, float, int]],
     bass_timeline: list[tuple[float, float, int]],
 ) -> dict[str, Any]:
-    """Measure lead/bass motion with explicit denominators, alignment, and motion classification.
+    """Measure lead/bass motion using true active sounding bass overlap, plus separate honestly
+    labelled harmonic-support (last-onset) and bar-onset boundary comparisons.
 
-    Inputs are sorted `(abs_start_beats, dur_beats, midi_pitch)` tuples.
+    Inputs are `(abs_start_beats, dur_beats, midi_pitch)` tuples.
     """
     lead_evs = sorted([(t, d, p) for t, d, p in lead_timeline if d >= ORNAMENT_MAX_DUR])
     bass_evs = sorted(bass_timeline)
@@ -387,10 +481,12 @@ def measure_parallel_motion(
         return {
             "all_lead_steps": 0,
             "both_move_steps": 0,
+            "harmonic_support_both_move_steps": 0,
             "bar_both_move_steps": 0,
             "parallel_all_lead_steps": None,
             "parallel_simultaneous_active": None,
-            "parallel_bar_boundary": None,
+            "parallel_harmonic_support_active": None,
+            "parallel_bar_onset_boundary": None,
             "contrary_simultaneous_active": None,
             "oblique_all_lead_steps": None,
             "parallel_perfect_frac": None,
@@ -398,46 +494,51 @@ def measure_parallel_motion(
 
     bass_bars = {int((t + HUMANIZE_TOL) // 4) for t, _, _ in bass_evs}
 
-    def bass_at(t: float) -> int | None:
-        if int((t + HUMANIZE_TOL) // 4) not in bass_bars:
-            return None
-        chosen = None
-        for bt, _, bp in bass_evs:
-            if bt <= t + BASS_ALIGN_TOL:
-                chosen = bp
-            else:
-                break
-        return chosen
-
+    # 1. Primary: true active/sounding bass overlap at BOTH consecutive lead onsets
     n_all = 0
     n_both = 0
     n_par = 0
     n_con = 0
     n_obl = 0
     n_par_perf = 0
+
+    # 2. Separate harmonic-support (last-onset within same bar) trajectory
+    hs_both = 0
+    hs_par = 0
+
     for (t0, _, p0), (t1, _, p1) in zip(lead_evs, lead_evs[1:], strict=False):
         if t1 - t0 > PHRASE_BEATS:
             continue
-        b0, b1 = bass_at(t0), bass_at(t1)
-        if b0 is None or b1 is None:
-            continue
         dl = _sign(p1 - p0)
-        db = _sign(b1 - b0)
-        n_all += 1
-        if dl != 0 and db != 0:
-            n_both += 1
-            if dl * db > 0:
-                n_par += 1
-                iv0 = (p0 - b0) % 12
-                iv1 = (p1 - b1) % 12
-                if iv0 == iv1 and iv1 in (0, 7):
-                    n_par_perf += 1
-            else:
-                n_con += 1
-        elif (dl == 0) != (db == 0):
-            n_obl += 1
 
-    # Bar-boundary motion across adjacent bars where both lead and bass sound
+        b0 = sounding_bass_at(bass_evs, t0)
+        b1 = sounding_bass_at(bass_evs, t1)
+        if b0 is not None and b1 is not None:
+            db = _sign(b1 - b0)
+            n_all += 1
+            if dl != 0 and db != 0:
+                n_both += 1
+                if dl * db > 0:
+                    n_par += 1
+                    iv0 = (p0 - b0) % 12
+                    iv1 = (p1 - b1) % 12
+                    if iv0 == iv1 and iv1 in (0, 7):
+                        n_par_perf += 1
+                else:
+                    n_con += 1
+            elif (dl == 0) != (db == 0):
+                n_obl += 1
+
+        s0 = _harmonic_support_bass_at(bass_evs, bass_bars, t0)
+        s1 = _harmonic_support_bass_at(bass_evs, bass_bars, t1)
+        if s0 is not None and s1 is not None:
+            ds = _sign(s1 - s0)
+            if dl != 0 and ds != 0:
+                hs_both += 1
+                if dl * ds > 0:
+                    hs_par += 1
+
+    # 3. Bar-onset boundary comparison (first structural lead onset vs first bass onset per bar)
     lead_bars = {int((t + HUMANIZE_TOL) // 4) for t, _, _ in lead_evs}
     shared_bars = sorted(lead_bars & bass_bars)
     bar_both = 0
@@ -464,10 +565,12 @@ def measure_parallel_motion(
     return {
         "all_lead_steps": n_all,
         "both_move_steps": n_both,
+        "harmonic_support_both_move_steps": hs_both,
         "bar_both_move_steps": bar_both,
         "parallel_all_lead_steps": round(n_par / n_all, 4) if n_all else None,
         "parallel_simultaneous_active": round(n_par / n_both, 4) if n_both else None,
-        "parallel_bar_boundary": round(bar_par / bar_both, 4) if bar_both else None,
+        "parallel_harmonic_support_active": round(hs_par / hs_both, 4) if hs_both else None,
+        "parallel_bar_onset_boundary": round(bar_par / bar_both, 4) if bar_both else None,
         "contrary_simultaneous_active": round(n_con / n_both, 4) if n_both else None,
         "oblique_all_lead_steps": round(n_obl / n_all, 4) if n_all else None,
         "parallel_perfect_frac": round(n_par_perf / n_both, 4) if n_both else None,
@@ -547,15 +650,19 @@ def measure_plan(plan: Plan) -> dict[str, Any]:
             "rhythm_onset_return": None,
             "rhythm_duration_return": None,
             "contour_return": None,
-            "pure_transposition_frac": None,
+            "exact_transposition_frac": None,
+            "diatonic_transposition_frac": None,
+            "same_contour_only_frac": None,
             "changed_contour_frac": None,
+            "changed_interval_size_frac": None,
             "qa_variation_frac": None,
             "parallel": measure_parallel_motion([], []),
             "invariants": check_plan_invariants(plan),
         }
 
     rests, ph_rests, soundings = [], [], []
-    onsets, durs, contours, pure_t, chg_c, qa_v = [], [], [], [], [], []
+    onsets, durs, contours = [], [], []
+    ex_t, dia_t, same_c, chg_c, chg_iv, qa_v = [], [], [], [], [], []
     note_count = phrase_count = qa_pair_count = 0
     ornament_only_n = insuff_n = const_n = 0
 
@@ -578,8 +685,11 @@ def measure_plan(plan: Plan) -> dict[str, Any]:
         onsets.append(m["rhythm_onset_return"])
         durs.append(m["rhythm_duration_return"])
         contours.append(m["contour_return"])
-        pure_t.append(m["pure_transposition_frac"])
+        ex_t.append(m["exact_transposition_frac"])
+        dia_t.append(m["diatonic_transposition_frac"])
+        same_c.append(m["same_contour_only_frac"])
         chg_c.append(m["changed_contour_frac"])
+        chg_iv.append(m["changed_interval_size_frac"])
         qa_v.append(m["qa_variation_frac"])
 
     lead_tl, bass_tl = plan_timelines(plan)
@@ -598,8 +708,11 @@ def measure_plan(plan: Plan) -> dict[str, Any]:
         "rhythm_onset_return": _agg(onsets)["median"],
         "rhythm_duration_return": _agg(durs)["median"],
         "contour_return": _agg(contours)["median"],
-        "pure_transposition_frac": _agg(pure_t)["median"],
+        "exact_transposition_frac": _agg(ex_t)["median"],
+        "diatonic_transposition_frac": _agg(dia_t)["median"],
+        "same_contour_only_frac": _agg(same_c)["median"],
         "changed_contour_frac": _agg(chg_c)["median"],
+        "changed_interval_size_frac": _agg(chg_iv)["median"],
         "qa_variation_frac": _agg(qa_v)["median"],
         "parallel": measure_parallel_motion(lead_tl, bass_tl),
         "invariants": check_plan_invariants(plan),
@@ -626,6 +739,7 @@ def measure_genre(genre: str, seeds: list[int], length: str = "short") -> dict[s
     insuff = sum(r["insufficient_phrases"] for r in per_seed.values())
     const_c = sum(r["constant_contour_phrases"] for r in per_seed.values())
 
+    na_agg = {"median": None, "min": None, "max": None}
     if lead_patterns == 0:
         return {
             "genre": genre,
@@ -640,34 +754,42 @@ def measure_genre(genre: str, seeds: list[int], length: str = "short") -> dict[s
             "constant_contour_phrases": 0,
             "active_bass_lead_steps": 0,
             "both_move_steps": 0,
-            "longest_rest_beats": {"median": None, "min": None, "max": None},
-            "phrase_end_rest_beats": {"median": None, "min": None, "max": None},
-            "sounding_fraction": {"median": None, "min": None, "max": None},
-            "rhythm_onset_return": {"median": None, "min": None, "max": None},
-            "rhythm_duration_return": {"median": None, "min": None, "max": None},
-            "contour_return": {"median": None, "min": None, "max": None},
-            "pure_transposition_frac": {"median": None, "min": None, "max": None},
-            "changed_contour_frac": {"median": None, "min": None, "max": None},
-            "qa_variation_frac": {"median": None, "min": None, "max": None},
-            "parallel_all_lead_steps": {"median": None, "min": None, "max": None},
-            "parallel_simultaneous_active": {"median": None, "min": None, "max": None},
-            "parallel_bar_boundary": {"median": None, "min": None, "max": None},
-            "parallel_perfect_frac": {"median": None, "min": None, "max": None},
+            "harmonic_support_both_move_steps": 0,
+            "bar_both_move_steps": 0,
+            "longest_rest_beats": dict(na_agg),
+            "phrase_end_rest_beats": dict(na_agg),
+            "sounding_fraction": dict(na_agg),
+            "rhythm_onset_return": dict(na_agg),
+            "rhythm_duration_return": dict(na_agg),
+            "contour_return": dict(na_agg),
+            "exact_transposition_frac": dict(na_agg),
+            "diatonic_transposition_frac": dict(na_agg),
+            "same_contour_only_frac": dict(na_agg),
+            "changed_contour_frac": dict(na_agg),
+            "changed_interval_size_frac": dict(na_agg),
+            "qa_variation_frac": dict(na_agg),
+            "parallel_all_lead_steps": dict(na_agg),
+            "parallel_simultaneous_active": dict(na_agg),
+            "parallel_harmonic_support_active": dict(na_agg),
+            "parallel_bar_onset_boundary": dict(na_agg),
+            "parallel_perfect_frac": dict(na_agg),
             "in_key_ok": True,
             "in_range_ok": True,
             "held_clashes": 0,
             "deterministic_ok": deterministic_ok,
         }
 
-    # Pool pattern-level rests/sounding/motifs across all seeds (matches fl-mcp.md baseline method)
     pat_rests: list[float] = []
     pat_ph_rests: list[float] = []
     pat_soundings: list[float] = []
     pat_onsets: list[float | None] = []
     pat_durs: list[float | None] = []
     pat_contours: list[float | None] = []
-    pat_pure_t: list[float | None] = []
+    pat_ex_t: list[float | None] = []
+    pat_dia_t: list[float | None] = []
+    pat_same_c: list[float | None] = []
     pat_chg_c: list[float | None] = []
+    pat_chg_iv: list[float | None] = []
     pat_qa_v: list[float | None] = []
 
     for seed in seeds:
@@ -684,8 +806,11 @@ def measure_genre(genre: str, seeds: list[int], length: str = "short") -> dict[s
             pat_onsets.append(m["rhythm_onset_return"])
             pat_durs.append(m["rhythm_duration_return"])
             pat_contours.append(m["contour_return"])
-            pat_pure_t.append(m["pure_transposition_frac"])
+            pat_ex_t.append(m["exact_transposition_frac"])
+            pat_dia_t.append(m["diatonic_transposition_frac"])
+            pat_same_c.append(m["same_contour_only_frac"])
             pat_chg_c.append(m["changed_contour_frac"])
+            pat_chg_iv.append(m["changed_interval_size_frac"])
             pat_qa_v.append(m["qa_variation_frac"])
 
     seed_vals = list(per_seed.values())
@@ -702,14 +827,21 @@ def measure_genre(genre: str, seeds: list[int], length: str = "short") -> dict[s
         "constant_contour_phrases": const_c,
         "active_bass_lead_steps": sum(r["parallel"]["all_lead_steps"] for r in seed_vals),
         "both_move_steps": sum(r["parallel"]["both_move_steps"] for r in seed_vals),
+        "harmonic_support_both_move_steps": sum(
+            r["parallel"]["harmonic_support_both_move_steps"] for r in seed_vals
+        ),
+        "bar_both_move_steps": sum(r["parallel"]["bar_both_move_steps"] for r in seed_vals),
         "longest_rest_beats": _agg(pat_rests),
         "phrase_end_rest_beats": _agg(pat_ph_rests),
         "sounding_fraction": _agg(pat_soundings),
         "rhythm_onset_return": _agg(pat_onsets),
         "rhythm_duration_return": _agg(pat_durs),
         "contour_return": _agg(pat_contours),
-        "pure_transposition_frac": _agg(pat_pure_t),
+        "exact_transposition_frac": _agg(pat_ex_t),
+        "diatonic_transposition_frac": _agg(pat_dia_t),
+        "same_contour_only_frac": _agg(pat_same_c),
         "changed_contour_frac": _agg(pat_chg_c),
+        "changed_interval_size_frac": _agg(pat_chg_iv),
         "qa_variation_frac": _agg(pat_qa_v),
         "parallel_all_lead_steps": _agg(
             [r["parallel"]["parallel_all_lead_steps"] for r in seed_vals]
@@ -717,7 +849,12 @@ def measure_genre(genre: str, seeds: list[int], length: str = "short") -> dict[s
         "parallel_simultaneous_active": _agg(
             [r["parallel"]["parallel_simultaneous_active"] for r in seed_vals]
         ),
-        "parallel_bar_boundary": _agg([r["parallel"]["parallel_bar_boundary"] for r in seed_vals]),
+        "parallel_harmonic_support_active": _agg(
+            [r["parallel"]["parallel_harmonic_support_active"] for r in seed_vals]
+        ),
+        "parallel_bar_onset_boundary": _agg(
+            [r["parallel"]["parallel_bar_onset_boundary"] for r in seed_vals]
+        ),
         "parallel_perfect_frac": _agg([r["parallel"]["parallel_perfect_frac"] for r in seed_vals]),
         "in_key_ok": all(r["invariants"]["in_key_ok"] for r in seed_vals),
         "in_range_ok": all(r["invariants"]["in_range_ok"] for r in seed_vals),
@@ -755,6 +892,21 @@ def measure_all(seeds: list[int], length: str = "short") -> dict[str, Any]:
         for g, r in genres_out.items()
         if r["longest_rest_beats"]["median"] is not None and r["longest_rest_beats"]["median"] < 0.2
     ]
+    p_all_vals = [
+        r["parallel_all_lead_steps"]["median"]
+        for r in active
+        if r["parallel_all_lead_steps"]["median"] is not None
+    ]
+    p_act_vals = [
+        r["parallel_simultaneous_active"]["median"]
+        for r in active
+        if r["parallel_simultaneous_active"]["median"] is not None
+    ]
+    p_hs_vals = [
+        r["parallel_harmonic_support_active"]["median"]
+        for r in active
+        if r["parallel_harmonic_support_active"]["median"] is not None
+    ]
     return {
         "meta": {
             "head": _git_head(),
@@ -775,21 +927,15 @@ def measure_all(seeds: list[int], length: str = "short") -> dict[str, Any]:
             "median_sounding_across_genres": round(
                 statistics.median(r["sounding_fraction"]["median"] for r in active), 4
             ),
-            "median_parallel_all_across_genres": round(
-                statistics.median(
-                    r["parallel_all_lead_steps"]["median"]
-                    for r in active
-                    if r["parallel_all_lead_steps"]["median"] is not None
-                ),
-                4,
+            "sounding_overlap_genres": len(p_act_vals),
+            "median_parallel_all_across_genres": (
+                round(statistics.median(p_all_vals), 4) if p_all_vals else None
             ),
-            "median_parallel_active_across_genres": round(
-                statistics.median(
-                    r["parallel_simultaneous_active"]["median"]
-                    for r in active
-                    if r["parallel_simultaneous_active"]["median"] is not None
-                ),
-                4,
+            "median_parallel_active_across_genres": (
+                round(statistics.median(p_act_vals), 4) if p_act_vals else None
+            ),
+            "median_parallel_harmonic_support_across_genres": (
+                round(statistics.median(p_hs_vals), 4) if p_hs_vals else None
             ),
             "all_in_key": all(r["in_key_ok"] for r in genres_out.values()),
             "all_in_range": all(r["in_range_ok"] for r in genres_out.values()),
@@ -812,38 +958,40 @@ def print_table(report: dict[str, Any]) -> None:
         f"Summary: rest<0.2b={s['genres_longest_rest_under_0_2']}/{m['measured_lead_genres']} | "
         f"med_rest={s['median_longest_rest_across_genres']:.2f}b | "
         f"med_snd={s['median_sounding_across_genres']:.2f} | "
-        f"med_parAll={s['median_parallel_all_across_genres']:.2f} | "
-        f"med_parAct={s['median_parallel_active_across_genres']:.2f} | "
+        f"med_pAll={_fmt(s['median_parallel_all_across_genres'], 4)} | "
+        f"med_pAct={_fmt(s['median_parallel_active_across_genres'], 4)} "
+        f"(n={s['sounding_overlap_genres']}) | "
+        f"med_pHS={_fmt(s['median_parallel_harmonic_support_across_genres'], 4)} | "
         f"key={s['all_in_key']} range={s['all_in_range']} clashes={s['total_held_clashes']} "
         f"det={s['all_deterministic']}"
     )
     print(
-        f"{'genre':<15} {'pats':>4} {'notes':>5} {'maxR':>5} {'minR':>5} {'phR':>5} {'snd':>5} "
-        f"{'rOns':>5} {'rDur':>5} {'cont':>5} {'chgC':>5} {'pureT':>5} {'qaVar':>5} {'pAll':>5} "
-        f"{'pAct':>5} {'pBar':>5}"
+        f"{'genre':<15} {'pats':>4} {'maxR':>5} {'phR':>5} {'snd':>5} "
+        f"{'rOns':>5} {'cont':>5} {'exT':>5} {'sameC':>5} {'qaVar':>5} "
+        f"{'nBth':>4} {'pAll':>5} {'pAct':>5} {'pHS':>5} {'pBar':>5}"
     )
     for g, r in sorted(report["genres"].items()):
         if r["status"] != "ok":
             print(
-                f"{g:<15} {r['lead_patterns']:>4} {r['note_count']:>5}   "
-                f"{r['status']} (phrases={r['phrase_count']})"
+                f"{g:<15} {r['lead_patterns']:>4}   "
+                f"{r['status']} (notes={r['note_count']}, phrases={r['phrase_count']})"
             )
             continue
         print(
-            f"{g:<15} {r['lead_patterns']:>4} {r['note_count']:>5} "
+            f"{g:<15} {r['lead_patterns']:>4} "
             f"{_fmt(r['longest_rest_beats']['median'])} "
-            f"{_fmt(r['longest_rest_beats']['min'])} "
             f"{_fmt(r['phrase_end_rest_beats']['median'])} "
             f"{_fmt(r['sounding_fraction']['median'])} "
             f"{_fmt(r['rhythm_onset_return']['median'])} "
-            f"{_fmt(r['rhythm_duration_return']['median'])} "
             f"{_fmt(r['contour_return']['median'])} "
-            f"{_fmt(r['changed_contour_frac']['median'])} "
-            f"{_fmt(r['pure_transposition_frac']['median'])} "
+            f"{_fmt(r['exact_transposition_frac']['median'])} "
+            f"{_fmt(r['same_contour_only_frac']['median'])} "
             f"{_fmt(r['qa_variation_frac']['median'])} "
+            f"{r['both_move_steps']:>4} "
             f"{_fmt(r['parallel_all_lead_steps']['median'])} "
             f"{_fmt(r['parallel_simultaneous_active']['median'])} "
-            f"{_fmt(r['parallel_bar_boundary']['median'])}"
+            f"{_fmt(r['parallel_harmonic_support_active']['median'])} "
+            f"{_fmt(r['parallel_bar_onset_boundary']['median'])}"
         )
 
 

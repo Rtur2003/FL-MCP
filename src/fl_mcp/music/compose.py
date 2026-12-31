@@ -305,36 +305,76 @@ class Composer:
         return row
 
     @staticmethod
-    def _bass_at(bass_evs: Sequence[Ev], t: float) -> int | None:
+    def _bass_at(bass_evs: Sequence[Ev], t: float, tol: float = 0.08) -> int | None:
+        """Pitch of a bass note actively sounding at `t` within boundary tolerance `tol`."""
+        if not bass_evs:
+            return None
+        chosen: int | None = None
+        chosen_start = -1e9
+        for e in bass_evs:
+            if e.t - tol > t:
+                break
+            if e.t - tol <= t <= e.t + max(0.0, e.d) + tol and e.t >= chosen_start:
+                chosen_start = e.t
+                chosen = e.p
+        return chosen
+
+    @staticmethod
+    def _bass_support_at(bass_evs: Sequence[Ev], t: float, tol: float = 0.08) -> int | None:
+        """Active sounding bass at `t`, or latest same-bar bass onset when bass is staccato."""
+        active = Composer._bass_at(bass_evs, t, tol)
+        if active is not None:
+            return active
         if not bass_evs:
             return None
         bar = int((t + 0.03) // 4)
-        if not any(int((e.t + 0.03) // 4) == bar for e in bass_evs):
-            return None
-        chosen = None
+        chosen: int | None = None
         for e in bass_evs:
-            if e.t <= t + 0.08:
-                chosen = e.p
+            if e.t <= t + tol:
+                if int((e.t + 0.03) // 4) == bar:
+                    chosen = e.p
             else:
                 break
         return chosen
 
     @staticmethod
-    def _motion_cost(p0: int, p1: int, b0: int | None, b1: int | None) -> float:
+    def _motion_cost(
+        p0: int,
+        p1: int,
+        b0: int | None,
+        b1: int | None,
+        *,
+        weight: float = 1.0,
+    ) -> float:
         """Counterpoint cost of a lead transition against bass: favors contrary/oblique motion."""
         if b0 is None or b1 is None or b0 == b1:
             return 0.0
         dl = p1 - p0
         db = b1 - b0
         if dl == 0:
-            return -0.8
+            return -0.8 * weight
         if dl * db < 0:
-            return -1.8
+            return -1.8 * weight
         iv0 = (p0 - b0) % 12
         iv1 = (p1 - b1) % 12
         if iv0 == iv1 and iv1 in (0, 7):
-            return 8.0
-        return 3.5
+            return 8.0 * weight
+        return 3.5 * weight
+
+    def _step_bass_cost(
+        self, bass_evs: Sequence[Ev], t0: float, t1: float, p0: int, p1: int
+    ) -> float:
+        """Full counterpoint cost when bass actively sounds at both onsets; gentler harmonic
+        support cost when bass is staccato between onsets."""
+        if not bass_evs or t0 < 0:
+            return 0.0
+        b0, b1 = self._bass_at(bass_evs, t0), self._bass_at(bass_evs, t1)
+        if b0 is not None and b1 is not None:
+            return self._motion_cost(p0, p1, b0, b1, weight=1.0)
+        s0, s1 = self._bass_support_at(bass_evs, t0), self._bass_support_at(bass_evs, t1)
+        if s0 is not None and s1 is not None:
+            return self._motion_cost(p0, p1, s0, s1, weight=0.45)
+        return 0.0
 
     @staticmethod
     def _breath_trim(hits: list[tuple[int, int]], max_step: int) -> list[tuple[int, int]]:
@@ -367,8 +407,6 @@ class Composer:
             moved = (degree(self.chord(bar + later)[0]) - degree(self.chord(bar)[0])) % size
             tones = self.chord_pcs(bar + later)
             times = [(bar + later) * 4 + s * STEP for s, _ in notes]
-            b_list = [self._bass_at(bass_evs, t) for t in times]
-            b_prev = self._bass_at(bass_evs, last_t) if last_t >= 0 else None
             best = []
             for by in range(-size, size + 1):
                 row = self.shifted(notes, by, pool, tones, last)
@@ -377,9 +415,9 @@ class Composer:
                 leaps = sum(max(0, abs(q - p) - 7) for p, q in steps)
                 beyond = max(0, -low - by) + max(0, high + by - len(pool) + 1)
                 par_cost = sum(
-                    self._motion_cost(p, q, bp, bq)
-                    for p, q, bp, bq in zip(
-                        [last, *row], row, [b_prev, *b_list], b_list, strict=False
+                    self._step_bass_cost(bass_evs, tp, tq, p, q)
+                    for p, q, tp, tq in zip(
+                        [last, *row], row, [last_t, *times], times, strict=False
                     )
                 )
                 best.append(
@@ -406,22 +444,31 @@ class Composer:
         if not bass_evs or not phrase:
             return
         last_idx = len(phrase) - (1 if lock_last else 0)
-        for i in range(protect_head, last_idx):
+        head_budget = max(1, len(phrase) // 3)
+        head_used = 0
+        for i in range(last_idx):
             bar, s, p, v = phrase[i]
             t = bar * 4 + s * STEP
             p_prev = phrase[i - 1][2] if i > 0 else before
             t_prev = (phrase[i - 1][0] * 4 + phrase[i - 1][1] * STEP) if i > 0 else before_t
             if t_prev < 0:
                 continue
-            b_prev, b_curr = self._bass_at(bass_evs, t_prev), self._bass_at(bass_evs, t)
-            if self._motion_cost(p_prev, p, b_prev, b_curr) <= 0:
+            in_head = i < protect_head
+            if in_head:
+                # Inside protected motif head, only fix true simultaneous sounding-bass parallels
+                if head_used >= head_budget:
+                    continue
+                b0, b1 = self._bass_at(bass_evs, t_prev), self._bass_at(bass_evs, t)
+                if b0 is None or b1 is None or (p - p_prev) * (b1 - b0) <= 0:
+                    continue
+            cur_in_cost = self._step_bass_cost(bass_evs, t_prev, t, p_prev, p)
+            if cur_in_cost <= 0:
                 continue
             pcs = self.chord_pcs(bar)
             p_next = phrase[i + 1][2] if i + 1 < len(phrase) else None
             t_next = (
                 (phrase[i + 1][0] * 4 + phrase[i + 1][1] * STEP) if i + 1 < len(phrase) else -1.0
             )
-            b_next = self._bass_at(bass_evs, t_next) if t_next >= 0 else None
             cands = []
             for q in pool:
                 if q == p or abs(q - p) > 5 or abs(q - p_prev) > 7:
@@ -432,17 +479,21 @@ class Composer:
                     continue
                 if i >= 2 and phrase[i - 1][2] == phrase[i - 2][2] == q:
                     continue
-                cost = self._motion_cost(p_prev, q, b_prev, b_curr)
+                cost = self._step_bass_cost(bass_evs, t_prev, t, p_prev, q)
                 if p_next is not None:
-                    cost += self._motion_cost(q, p_next, b_curr, b_next)
+                    cost += self._step_bass_cost(bass_evs, t, t_next, q, p_next)
                 cands.append((cost, abs(q - p), q))
             if cands:
                 best_cost, _, best_q = min(cands)
-                cur_cost = self._motion_cost(p_prev, p, b_prev, b_curr) + (
-                    self._motion_cost(p, p_next, b_curr, b_next) if p_next is not None else 0.0
+                cur_cost = cur_in_cost + (
+                    self._step_bass_cost(bass_evs, t, t_next, p, p_next)
+                    if p_next is not None
+                    else 0.0
                 )
                 if best_cost < cur_cost - 0.5:
                     phrase[i] = (bar, s, best_q, v)
+                    if in_head:
+                        head_used += 1
 
     def _shape_answer_tail(
         self,
@@ -467,7 +518,6 @@ class Composer:
         prev_p = phrase[-2][2]
         prev_t = phrase[-2][0] * 4 + phrase[-2][1] * STEP
         last_t = bar * 4 + s * STEP
-        b_prev, b_curr = self._bass_at(bass_evs, prev_t), self._bass_at(bass_evs, last_t)
         pcs = self.chord_pcs(bar)
         chord_tones = [p for p in pool if p % 12 in pcs] or pool
         root = self.chord(bar)[0]
@@ -494,7 +544,7 @@ class Composer:
             )
             if style == "makam" and nth == 3 and cand >= prev_p:
                 same_dir_pen += 1.5  # makam karar prefers descending arrival where available
-            m_cost = self._motion_cost(prev_p, cand, b_prev, b_curr)
+            m_cost = self._step_bass_cost(bass_evs, prev_t, last_t, prev_p, cand)
             run_pen = 4.0 if (len(phrase) >= 3 and phrase[-2][2] == phrase[-3][2] == cand) else 0.0
             return (same_dir_pen + m_cost + run_pen + 0.25 * abs(cand - prev_p), abs(cand - prev_p))
 
@@ -512,7 +562,6 @@ class Composer:
             ppcs = self.chord_pcs(pbar)
             pt = pbar * 4 + ps * STEP
             lt = phrase[-3][0] * 4 + phrase[-3][1] * STEP
-            bl, bp = self._bass_at(bass_evs, lt), self._bass_at(bass_evs, pt)
             alts = []
             for q in pool:
                 if q == pp or abs(q - pp) > 5 or abs(q - left_p) > 7 or abs(final - q) > 7:
@@ -523,7 +572,9 @@ class Composer:
                 d2 = 1 if final > q else (-1 if final < q else 0)
                 if d1 == q_contour[-2] and d2 == q_contour[-1]:
                     continue
-                mc = self._motion_cost(left_p, q, bl, bp) + self._motion_cost(q, final, bp, b_curr)
+                mc = self._step_bass_cost(bass_evs, lt, pt, left_p, q) + self._step_bass_cost(
+                    bass_evs, pt, last_t, q, final
+                )
                 alts.append((mc + 0.3 * abs(q - pp), q))
             if alts:
                 phrase[-2] = (pbar, ps, min(alts)[1], pv)
@@ -618,8 +669,8 @@ class Composer:
                         reach = 5 if strong else 4
                         near = [p for p in cands if 0 < abs(p - prev) <= reach]
                         near = near or sorted(cands, key=lambda p: abs(p - prev))[:3]
-                        b_prev = self._bass_at(bass_evs, prev_t) if prev_t >= 0 else None
-                        b_curr = self._bass_at(bass_evs, t_now)
+                        b_prev = self._bass_support_at(bass_evs, prev_t) if prev_t >= 0 else None
+                        b_curr = self._bass_support_at(bass_evs, t_now)
                         if b_prev is not None and b_curr is not None and b_curr != b_prev:
                             # Expand slightly within a fifth to allow contrary motion against bass
                             extra = [
@@ -633,13 +684,13 @@ class Composer:
                         weights = []
                         for p in near:
                             w = 3.0 if abs(p - prev) <= 2 else 1.0
-                            mc = self._motion_cost(prev, p, b_prev, b_curr)
+                            mc = self._step_bass_cost(bass_evs, prev_t, t_now, prev, p)
                             if mc < 0:
-                                w *= 4.5
-                            elif mc >= 8.0:
-                                w *= 0.04
+                                w *= 5.0
+                            elif mc >= 3.0:
+                                w *= 0.02
                             elif mc > 0:
-                                w *= 0.14
+                                w *= 0.10
                             weights.append(w)
                         pitch = base.choices(near, weights)[0]
                         if var.random() < 0.25 * min(1, occurrence):  # return visits vary the line
@@ -675,19 +726,18 @@ class Composer:
                     prev_t = (
                         (phrase[-2][0] * 4 + phrase[-2][1] * STEP) if len(phrase) > 1 else before_t
                     )
-                    b_prev = self._bass_at(bass_evs, prev_t) if prev_t >= 0 else None
-                    b_curr = self._bass_at(bass_evs, bar * 4 + s * STEP)
+                    end_t = bar * 4 + s * STEP
                     final = min(
                         end_pool,
                         key=lambda p: (
-                            self._motion_cost(prev_p, p, b_prev, b_curr) + 0.35 * abs(p - prev_p),
+                            self._step_bass_cost(bass_evs, prev_t, end_t, prev_p, p)
+                            + 0.35 * abs(p - prev_p),
                             abs(p - prev_p),
                         ),
                     )
                     final = self.avoid_run(final, hist[:-1], pool, end_pool)
                     phrase[-1] = (bar, s, final, v)
                 hist[-1] = phrase[-1][2]
-                motifs[ph] = list(phrase)
 
             # Reduce residual parallel motion against bass while keeping the opening motif head
             if phrase and bass_evs:
@@ -701,6 +751,9 @@ class Composer:
                     protect_head=head_keep,
                     lock_last=(nth == 3 and theme == "h"),
                 )
+            if phrase:
+                hist[-1] = phrase[-1][2]
+                motifs[ph] = list(phrase)
 
             if sec.intensity < 0.6 and len(phrase) >= 4:
                 phrase = phrase[::2]

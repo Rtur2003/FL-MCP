@@ -21,7 +21,7 @@ if str(ROOT / "scripts") not in sys.path:
 
 import measure_melodies as mm  # noqa: E402
 
-from fl_mcp.music import GENRES  # noqa: E402
+from fl_mcp.music import GENRES, compose  # noqa: E402
 from fl_mcp.music.compose import Composer, song_picks, tidy_mono  # noqa: E402
 from fl_mcp.music.genres import Sec  # noqa: E402
 from fl_mcp.music.plan import Ev, Part, Pattern  # noqa: E402
@@ -120,37 +120,73 @@ def test_synthetic_silence_overlap_and_tail_clipping():
     assert jitter["longest_rest_beats"] == pytest.approx(0.0, abs=1e-4)
 
 
-def test_synthetic_pure_transposition_vs_true_qa_variation():
-    # Phrase 0: steps 0, 4, 8, 12 -> pitches 60, 64, 62, 67 (contour +1, -1, +1)
-    # Phrase 1 (pure transposition +5): 65, 69, 67, 72 (identical rhythm, contour, and breath)
+def test_synthetic_pure_transposition_vs_interval_change_vs_true_qa():
+    # Phrase 0: steps 0, 4, 8, 12 -> 60, 64, 62, 67 (intervals +4, -2, +5; contour +1, -1, +1)
     p0 = [
         Ev(0.0, 0.75, 60, 90),
         Ev(1.0, 0.75, 64, 90),
         Ev(2.0, 0.75, 62, 90),
         Ev(3.0, 0.75, 67, 90),
     ]
-    p1_trans = [Ev(e.t + 8.0, e.d, e.p + 5, e.v) for e in p0]
-    pat_trans = Pattern("PureTransp", 4, {"lead": Part("lead", False, p0 + p1_trans)})
-    m_trans = mm.measure_pattern_motifs(pat_trans)
-    assert m_trans["rhythm_onset_return"] == 1.0
-    assert m_trans["rhythm_duration_return"] == 1.0
-    assert m_trans["contour_return"] == 1.0
-    assert m_trans["pure_transposition_frac"] == 1.0
-    assert m_trans["changed_contour_frac"] == 0.0
-    assert m_trans["qa_variation_frac"] == 0.0
+    # 1) Exact chromatic transposition (+5 constant semitone offset)
+    p1_exact = [Ev(e.t + 8.0, e.d, e.p + 5, e.v) for e in p0]
+    m_exact = mm.measure_pattern_motifs(
+        Pattern("ExactT", 4, {"lead": Part("lead", False, p0 + p1_exact)})
+    )
+    assert m_exact["rhythm_onset_return"] == 1.0
+    assert m_exact["rhythm_duration_return"] == 1.0
+    assert m_exact["contour_return"] == 1.0
+    assert m_exact["exact_transposition_frac"] == 1.0
+    assert m_exact["same_contour_only_frac"] == 1.0
+    assert m_exact["changed_interval_size_frac"] == 0.0
+    assert m_exact["changed_contour_frac"] == 0.0
+    assert m_exact["qa_variation_frac"] == 0.0
 
-    # Phrase 1 (true Q/A answer): same opening contour (+1, -1), turned tail (-1 instead of +1)
+    # 2) Same signs (+1, -1, +1) with non-constant offsets [5, 4, 5, 4] != exact transposition
+    p1_modal = [
+        Ev(8.0, 0.75, 65, 90),
+        Ev(9.0, 0.75, 68, 90),
+        Ev(10.0, 0.75, 67, 90),
+        Ev(11.0, 0.75, 71, 90),
+    ]
+    m_modal = mm.measure_pattern_motifs(
+        Pattern("ModalVar", 4, {"lead": Part("lead", False, p0 + p1_modal)})
+    )
+    assert m_modal["contour_return"] == 1.0
+    assert m_modal["exact_transposition_frac"] == 0.0
+    assert m_modal["same_contour_only_frac"] == 1.0
+    assert m_modal["changed_interval_size_frac"] == 1.0
+    assert m_modal["changed_contour_frac"] == 0.0
+    assert m_modal["qa_variation_frac"] == 1.0
+
+    # 3) Constant diatonic shift (+1 scale degree in C major) is distinguished from Q/A variation
+    c_maj_plan = compose("pop", key="C major", seed=1, length="sketch")
+    p1_dia = [
+        Ev(8.0, 0.75, 62, 90),
+        Ev(9.0, 0.75, 65, 90),
+        Ev(10.0, 0.75, 64, 90),
+        Ev(11.0, 0.75, 69, 90),
+    ]
+    m_dia = mm.measure_pattern_motifs(
+        Pattern("DiatonicT", 4, {"lead": Part("lead", False, p0 + p1_dia)}), c_maj_plan
+    )
+    assert m_dia["exact_transposition_frac"] == 0.0
+    assert m_dia["diatonic_transposition_frac"] == 1.0
+    assert m_dia["qa_variation_frac"] == 0.0
+
+    # 4) True Q/A answer: same opening contour (+1, -1), turned tail (-1 instead of +1)
     p1_qa = [
         Ev(8.0, 0.75, 65, 90),
         Ev(9.0, 0.75, 69, 90),
         Ev(10.0, 0.75, 67, 90),
         Ev(11.0, 0.50, 64, 90),
     ]
-    pat_qa = Pattern("TrueQA", 4, {"lead": Part("lead", False, p0 + p1_qa)})
-    m_qa = mm.measure_pattern_motifs(pat_qa)
+    m_qa = mm.measure_pattern_motifs(
+        Pattern("TrueQA", 4, {"lead": Part("lead", False, p0 + p1_qa)})
+    )
     assert m_qa["rhythm_onset_return"] == 1.0
     assert m_qa["contour_return"] == pytest.approx(2 / 3, abs=1e-3)
-    assert m_qa["pure_transposition_frac"] == 0.0
+    assert m_qa["exact_transposition_frac"] == 0.0
     assert m_qa["changed_contour_frac"] == 1.0
     assert m_qa["qa_variation_frac"] == 1.0
 
@@ -211,6 +247,41 @@ def test_synthetic_parallel_contrary_oblique_motion():
     assert obl["parallel_all_lead_steps"] == 0.0
     assert obl["parallel_simultaneous_active"] is None
     assert obl["oblique_all_lead_steps"] == 1.0
+
+    # Bass silent at BOTH lead onsets (silence between short bass notes) -> N/A for sounding,
+    # while separately reported under harmonic-support last-onset context
+    lead_gap = [(1.0, 0.25, 60), (2.0, 0.25, 62)]
+    bass_short = [(0.0, 0.1, 36), (1.5, 0.1, 38)]
+    silent = mm.measure_parallel_motion(lead_gap, bass_short)
+    assert silent["all_lead_steps"] == 0
+    assert silent["both_move_steps"] == 0
+    assert silent["parallel_all_lead_steps"] is None
+    assert silent["parallel_simultaneous_active"] is None
+    assert silent["harmonic_support_both_move_steps"] == 1
+    assert silent["parallel_harmonic_support_active"] == 1.0
+    assert Composer._bass_at([Ev(0.0, 0.1, 36, 90), Ev(1.5, 0.1, 38, 90)], 1.0) is None
+
+    # Sustained bass crossing a bar boundary (no onset in bar 1, still sounding at t=4.5)
+    bass_cross = [(0.0, 6.0, 36)]
+    lead_cross = [(1.0, 0.5, 60), (4.5, 0.5, 62)]
+    assert mm.sounding_bass_at(bass_cross, 4.5) == 36
+    assert Composer._bass_at([Ev(0.0, 6.0, 36, 90)], 4.5) == 36
+    cross = mm.measure_parallel_motion(lead_cross, bass_cross)
+    assert cross["all_lead_steps"] == 1
+    assert cross["oblique_all_lead_steps"] == 1.0
+    assert cross["parallel_all_lead_steps"] == 0.0
+
+    # Boundary tolerance (0.08 beats) and strict non-overlap outside tolerance
+    bass_bnd = [(0.0, 1.0, 36), (4.0, 1.0, 41)]
+    bass_bnd_ev = [Ev(0.0, 1.0, 36, 90), Ev(4.0, 1.0, 41, 90)]
+    assert mm.sounding_bass_at(bass_bnd, 1.06) == 36
+    assert Composer._bass_at(bass_bnd_ev, 1.06) == 36
+    assert mm.sounding_bass_at(bass_bnd, 1.12) is None
+    assert Composer._bass_at(bass_bnd_ev, 1.12) is None
+    assert mm.sounding_bass_at(bass_bnd, 3.95) == 41
+    assert Composer._bass_at(bass_bnd_ev, 3.95) == 41
+    assert mm.sounding_bass_at(bass_bnd, 3.85) is None
+    assert Composer._bass_at(bass_bnd_ev, 3.85) is None
 
     # Bass absent in bar 0 -> excluded
     no_overlap = mm.measure_parallel_motion(lead_up, [(8.0, 1.0, 36)])
@@ -304,10 +375,16 @@ def test_genre_meets_phrasing_motif_and_counterpoint_targets(genre):
             genre,
             res["parallel_all_lead_steps"],
         )
-    if res["parallel_simultaneous_active"]["median"] is not None:
+    if res["both_move_steps"] >= 4 and res["parallel_simultaneous_active"]["median"] is not None:
         assert res["parallel_simultaneous_active"]["median"] <= max_p_act, (
             genre,
             res["parallel_simultaneous_active"],
+            res["both_move_steps"],
+        )
+    if res["parallel_harmonic_support_active"]["median"] is not None:
+        assert res["parallel_harmonic_support_active"]["median"] <= max_p_act, (
+            genre,
+            res["parallel_harmonic_support_active"],
         )
 
 
@@ -363,5 +440,7 @@ def test_heldout_seeds_preserve_invariants_and_phrasing(genre):
     assert res["qa_variation_frac"]["median"] >= min_qa
     if res["parallel_all_lead_steps"]["median"] is not None:
         assert res["parallel_all_lead_steps"]["median"] <= max_p_all
-    if res["parallel_simultaneous_active"]["median"] is not None:
+    if res["both_move_steps"] >= 4 and res["parallel_simultaneous_active"]["median"] is not None:
         assert res["parallel_simultaneous_active"]["median"] <= max_p_act
+    if res["parallel_harmonic_support_active"]["median"] is not None:
+        assert res["parallel_harmonic_support_active"]["median"] <= max_p_act
