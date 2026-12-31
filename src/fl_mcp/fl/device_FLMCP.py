@@ -317,6 +317,7 @@ def _run(req):
     fn = _OPS.get(req.get("o"))
     if fn is None:
         raise ValueError("unknown op")
+    _slots.clear()  # a slot count is asked once for each request
     return fn(req)
 
 
@@ -405,6 +406,13 @@ _FEED_AREAS = (
         | getattr(midi, "HW_Dirty_ChannelRack", 262144),
         "channels",
     ),
+)
+# FL 26 reports undo history and Graph Editor changes (API 42 and 44): the script's own writes
+# make them too, and only a flag that midi names can be told from the older ones.
+_FEED_AREAS += tuple(
+    (getattr(midi, name), area)
+    for name, area in (("HW_Dirty_Undo", "undo"), ("HW_Dirty_GraphEditor", "graph"))
+    if hasattr(midi, name)
 )
 _feed = {"e": 0, "own": 0.0, "last": 0.0, "at": {}, "tempo": None, "seen": 0, "n": 0, "mine": 0}
 _feed["lag"] = 0.0  # the longest FL took to report one of the script's own writes
@@ -935,6 +943,28 @@ def _slot_max():
     return 10
 
 
+_slots = {}  # mixer track -> its slot count, for the request that is running
+
+
+def _slot_count(trk):
+    """How many effect slots a mixer track holds.
+
+    From FL 26.2 on a track has the slots it was given (mixer.getSlotCount, API 46); before
+    that every track has the same number. Each track is asked once for a request."""
+    n = _slots.get(trk)
+    if n is None:
+        fn = getattr(mixer, "getSlotCount", None)
+        got = _try(fn, trk) if fn is not None else None
+        n = got if isinstance(got, int) and not isinstance(got, bool) and got >= 0 else _slot_max()
+        _slots[trk] = n
+    return n
+
+
+def _slots_all():
+    """The most slots that every mixer track, the master included, has."""
+    return min(_slot_count(t) for t in range(max(1, mixer.trackCount() - 1)))
+
+
 def _plain(v, places=4):
     if v is None or isinstance(v, (bool, int, str)):
         return v
@@ -974,7 +1004,7 @@ def _ch_row(i):
 
 def _mx_row(i, n=None, slots=None):
     n = n or mixer.trackCount() - 1
-    slots = slots or _slot_max()
+    slots = _slot_count(i) if slots is None else slots
     fx = [
         plugins.getPluginName(i, s, False, False)
         for s in range(slots)
@@ -1062,9 +1092,8 @@ def _mk_plugins(everything):
     for c in range(channels.channelCount(True)):
         if channels.getChannelType(c, True) in (1, 2):
             where.append(("c", c, -1))
-    slots = _slot_max()
     for t in range(mixer.trackCount() - 1):
-        for s in range(slots):
+        for s in range(_slot_count(t)):
             if mixer.isTrackPluginValid(t, s):
                 where.append(("m", t, s))
 
@@ -1526,10 +1555,16 @@ def _plug_ref(r):
         slot, glob = -1, True
     elif t == "mixer":
         i = _idx(r["i"], 0, mixer.trackCount() - 2, "track")
-        slots = _slot_max()
+        slots = _slot_count(i)
         if r.get("s") is None:
+            if not slots:
+                raise ValueError("track %d has 0 effect slots" % i)
             raise ValueError("mixer needs slot 0-%d" % (slots - 1))
-        slot, glob = _idx(r["s"], 0, slots - 1, "slot"), False
+        slot, glob = int(r["s"]), False
+        if not 0 <= slot < slots:
+            raise ValueError(
+                "slot %d out of range: track %d has %d effect slots" % (slot, i, slots)
+            )
     else:
         raise ValueError("target must be channel or mixer")
     if not plugins.isValid(i, slot, glob):
@@ -1742,22 +1777,43 @@ def _slot_mix_set(i, slot, val):
     )
 
 
+def _slot_sense(flag):
+    """A slot is muted when it is not enabled, and enabled when it is not muted.
+
+    mixer.getPluginMuteState answers 1 for an enabled slot, against its name (the manual says
+    so), and the REC event for the slot's switch holds 1 for enabled too. This is the one place
+    that turns the sense round, for what is read and for what is written."""
+    return not bool(flag)
+
+
 def _slot_mute_get(i, slot):
+    fn = getattr(mixer, "getPluginMuteState", None)
+    state = _try(fn, i, slot) if fn is not None else None
+    if isinstance(state, (bool, int)):
+        return _slot_sense(state)
     eid = _plug_eid(i, slot, _REC_PLUG_MUTE)
     if eid is None:
         return False
     v = _try(device.getLinkedValue, eid)
     if v is not None and 0.0 <= v <= 1.0:
-        return v < 0.5
+        return _slot_sense(v >= 0.5)
     raw = _try(general.processRECEvent, eid, 0, midi.REC_GetValue)
-    return False if raw is None or raw < 0 else not bool(raw)
+    return False if raw is None or raw < 0 else _slot_sense(raw)
 
 
 def _slot_mute_set(i, slot, muted):
+    muted = bool(muted)
+    fn = getattr(mixer, "setPluginMuteState", None)
+    if fn is not None and getattr(mixer, "getPluginMuteState", None) is not None:
+        # an absolute value, never the toggle: FL 26.2.3 fixed this call (note 22979), and
+        # an older 26.2 may take it and change nothing, so the state is read back
+        _try(fn, i, slot, int(_slot_sense(muted)))
+        if _slot_mute_get(i, slot) == muted:
+            return
     eid = _plug_eid(i, slot, _REC_PLUG_MUTE)
     if eid is None:
         raise ValueError("cannot address mixer slot mute")
-    general.processRECEvent(eid, 0 if muted else 1, midi.REC_SetAll)
+    general.processRECEvent(eid, int(_slot_sense(muted)), midi.REC_SetAll)
 
 
 def _parse_toggle(item, on_words, off_words, default=None):
@@ -1936,7 +1992,7 @@ def _note_names(i, slot, glob, limit):
 
 def _track_slots_io(trk):
     rows = []
-    for s in range(_slot_max()):
+    for s in range(_slot_count(trk)):
         if plugins.isValid(trk, s, False):
             rows.append(
                 [
@@ -2622,6 +2678,9 @@ _OPTIONAL = (
     ("mixer", "getActiveEffectIndex"),
     ("mixer", "linkChannelToTrack"),
     ("mixer", "setPluginMixLevel"),
+    ("mixer", "getSlotCount"),
+    ("mixer", "getPluginMuteState"),
+    ("mixer", "setPluginMuteState"),
     ("mixer", "setCurrentTempo"),
     ("patterns", "setPatternLength"),
     ("channels", "getChannelType"),
@@ -2648,7 +2707,7 @@ def _op_probe(r):
         "n_ch": _try(channels.channelCount, True),
         "n_trk": _try(mixer.trackCount),
         "n_inserts": _insert_max(),
-        "n_slots": _slot_max(),
+        "n_slots": _slots_all(),
         "n_pat": _try(patterns.patternCount),
         "changed": _try(general.getChangedFlag),
         "port": _try(device.getPortNumber),

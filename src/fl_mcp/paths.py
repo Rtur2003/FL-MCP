@@ -255,9 +255,16 @@ def _is_isolated_home(home: Path) -> bool:
 
 
 def fl_version_sort_key(name: str) -> tuple[int, str]:
-    """Sort 'FL Studio 26' > 'FL Studio 25' > 'FL Studio 9' numerically."""
+    """Sort 'FL Studio 26' > 'FL Studio 25' > 'FL Studio 2024' > 'FL Studio 9' by release.
+
+    FL named its releases by number (20, 21), then by year (2024), and from FL 26 on the
+    registry key is 'FL Studio 26' beside the folder 'FL Studio 2026'. A number under 100 is
+    that year of this century, so it sorts with the year names."""
     match = re.search(r"(\d+)", name)
-    return (int(match.group(1)) if match else 0, name)
+    number = int(match.group(1)) if match else 0
+    if 0 < number < 100:
+        number += 2000
+    return (number, name)
 
 
 def fl_registry_version_keys() -> list[str]:
