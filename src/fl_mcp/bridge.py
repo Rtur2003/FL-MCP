@@ -306,6 +306,7 @@ _PORTS_CLOSED = False
 PROBE_TIMEOUT_S = 5.0
 _MAX_PROBE_LINE = 262_144
 _MAX_PROBE_STDERR = 4096
+_EXIT_REAP_WAIT_S = 0.25
 _GRACEFUL_EOF_WAIT_S = 0.2
 _TERMINATE_WAIT_S = 0.5
 _KILL_WAIT_S = 1.0
@@ -411,7 +412,7 @@ class _ProbeWorker:
         with self._io_lock:
             return self._io_thread
 
-    def close(self, *, graceful: bool = False) -> tuple[int | None, str]:
+    def close(self, *, graceful: bool = False, wait_exit: bool = False) -> tuple[int | None, str]:
         with self._close_lock:
             if self._closed:
                 return self._proc.poll(), self.stderr_tail()
@@ -419,6 +420,13 @@ class _ProbeWorker:
             proc = self._proc
             io_thread = self._active_io_thread()
             rc = proc.poll()
+            # When the worker closed its pipe on its own (e.g. native abort / os._exit), give OS
+            # process teardown a brief bounded window before terminate() could overwrite its rc.
+            if rc is None and wait_exit and io_thread is None:
+                try:
+                    rc = proc.wait(timeout=_EXIT_REAP_WAIT_S)
+                except subprocess.TimeoutExpired:
+                    rc = None
             # Only close stdin for graceful EOF when no I/O thread owns BufferedWriter's lock.
             if rc is None and graceful and io_thread is None:
                 if proc.stdin is not None:
@@ -507,7 +515,7 @@ class _ProbeWorker:
             return None
 
         if result["exc"] is not None or not result["line"]:
-            rc, err = self.close()
+            rc, err = self.close(wait_exit=True)
             if _is_ports_closed():
                 return None
             detail = f": {err}" if err else ""

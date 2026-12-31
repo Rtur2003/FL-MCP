@@ -302,6 +302,8 @@ class _FakePopen:
             return out
 
     def poll(self) -> int | None:
+        if self.returncode is not None:
+            self.waited = True
         return self.returncode
 
     def terminate(self) -> None:
@@ -554,14 +556,14 @@ def test_macos_isolated_worker_initial_abort_and_success_then_abort_with_recover
         b"MidiInCore::initialize: error creating OS-X MIDI client object (-50).\n"
     )
     spawned: list[_FakePopen] = []
-    # Modes per spawned worker:
-    # 0..4: immediate native abort on first request (covers all 5 callers)
-    # 5: first request succeeds, second request aborts (proves prior success never implies safety)
-    # 6: healthy recovery worker
-    modes = ["abort_first"] * 5 + ["ok_then_abort", "healthy"]
+    # Explicit phase control (avoids coupling to internal doctor_info sub-calls):
+    # - abort_first: immediate native abort on first request (covers all 5 discovery callers)
+    # - ok_then_abort: first request succeeds, second aborts (proves prior success != safety)
+    # - healthy: recovery worker
+    phase = {"mode": "abort_first"}
 
     def factory(cmd: list[str], **_kwargs: Any) -> _FakePopen:
-        mode = modes[min(len(spawned), len(modes) - 1)]
+        mode = phase["mode"]
         calls = {"n": 0}
 
         def handler(proc: _FakePopen, _req: dict[str, Any]) -> bytes | None:
@@ -584,25 +586,28 @@ def test_macos_isolated_worker_initial_abort_and_success_then_abort_with_recover
     monkeypatch.setattr(bridge, "_POPEN_FACTORY", factory)
 
     # 1) Initial abort across all 5 discovery callers: parent survives, meaningful error, reaped.
-    with pytest.raises(OSError, match=r"signal 6.*-50"):
+    with pytest.raises(OSError, match=r"(?s)signal 6.*-50"):
         bridge.list_ports()
     assert service_daemon._BackgroundPoller()._port_present() is False
-    with pytest.raises(bridge.FLError, match=r"signal 6.*-50"):
+    with pytest.raises(bridge.FLError, match=r"(?s)signal 6.*-50"):
         bridge.Bridge()._open()
+    assert install._mido_port_present("FL MCP") == (False, [], [])
     doc = dashboard.doctor_info()
     assert "signal 6" in doc["midi_error"] and "-50" in doc["midi_error"]
     assert doc["midi_port_found"] is False
     assert cli._doctor() == 1
     assert "-50" in capsys.readouterr().out
-    assert all(p.waited for p in spawned[:5])
+    assert len(spawned) >= 6 and all(p.waited for p in spawned)
 
     # 2) Prior healthy probe succeeds, then actual native abort happens on next call -> contained.
+    phase["mode"] = "ok_then_abort"
     assert bridge.list_ports() == (["IAC Driver Bus 1"], ["IAC Driver Bus 1"])
-    with pytest.raises(OSError, match=r"signal 6.*-50"):
+    with pytest.raises(OSError, match=r"(?s)signal 6.*-50"):
         bridge.list_ports()
-    assert spawned[5].waited is True
+    assert spawned[-1].waited is True
 
     # 3) Recovery: next call spawns a fresh healthy worker and succeeds.
+    phase["mode"] = "healthy"
     assert bridge.list_ports() == (["IAC Driver Bus 1"], ["IAC Driver Bus 1"])
     assert fake_rt.created_in == 0 and fake_rt.created_out == 0
 
