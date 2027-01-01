@@ -509,6 +509,7 @@ def _project_loaded():
     _journal["rows"] = []
     _journal["seen"] = None
     _mutes.clear()  # a mute still waiting belongs to the project that was closed
+    _solo.update(at=None, muted=[])
     _feed["e"] += 1
     _feed["at"] = {"project": _feed["e"]}
     _feed["tempo"] = _tempo()
@@ -807,6 +808,32 @@ def _mutes_settle():
             _feed_own()  # FL reports this write too: it is the script's, not the user's
             mixer.muteTrack(i, want)
             _mutes[i] = [want, now, tries + 1]
+
+
+_solo = {"at": None, "muted": []}  # the track the script soloed last, and the mutes before it
+
+
+def _solo_track(i, v):
+    """Solo a mixer track or take its solo off, and keep the mutes there were before the solo.
+
+    FL unmutes every mixer track when a solo is taken off (measured on 25.2.5). What was muted
+    before a solo that was set by hand is not known, so nothing is muted again after one."""
+    if bool(mixer.isTrackSolo(i)) == bool(v):
+        return
+    tracks = range(mixer.trackCount() - 1)
+    if v:
+        soloed = [t for t in tracks if mixer.isTrackSolo(t)]
+        if not soloed:
+            _solo["muted"] = [t for t in tracks if _muted(t)]
+        elif _solo["at"] not in soloed:
+            _solo["muted"] = []
+        _solo["at"] = i
+    mixer.soloTrack(i)
+    if not v:
+        if _solo["at"] == i:
+            for t in _solo["muted"]:
+                _mute_track(t, 1)
+        _solo.update(at=None, muted=[])
 
 
 def _put_once(items):
@@ -1188,7 +1215,7 @@ _SETTERS = {
         "volume": lambda i, v: mixer.setTrackVolume(i, _num(v, 0, 1, "volume")),
         "pan": lambda i, v: mixer.setTrackPan(i, _num(v, -1, 1, "pan")),
         "mute": lambda i, v: _mute_track(i, v),
-        "solo": lambda i, v: _flip(mixer.isTrackSolo(i), v, lambda: mixer.soloTrack(i)),
+        "solo": lambda i, v: _solo_track(i, v),
         "select": lambda i, v: (
             mixer.setTrackNumber(i, midi.curfxScrollToMakeVisible) if v else None
         ),

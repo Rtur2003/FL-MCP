@@ -742,8 +742,13 @@ class FakeFL:
         return bool(self.tracks[index]["solo"])
 
     def mixer_soloTrack(self, index, value, mode):
-        t = self.tracks[index]
-        t["solo"] = 1 - t["solo"] if value == -1 else value
+        """As measured on FL 25.2.5: one solo at a time, which mutes the other inserts, and
+        taking it off unmutes every track, those that were muted before it too."""
+        on = 1 - self.tracks[index]["solo"] if value == -1 else value
+        for i, t in enumerate(self.tracks):
+            t["solo"] = int(on and i == index)
+            if i:
+                t["mute"] = int(on and i != index)
 
     def slot_count(self, index):
         return self.tracks[index].get("n_slots", 10)

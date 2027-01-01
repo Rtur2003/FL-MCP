@@ -564,6 +564,42 @@ def test_a_quiet_request_is_not_logged_as_a_file_either(boxed, monkeypatch):
     assert len(logged) == 2
 
 
+def muted(fl):
+    return [i for i, t in enumerate(fl.fake.tracks) if t["mute"]]
+
+
+def solo(fl, track, on):
+    fl.call({"o": "set", "k": "mixer", "i": track, "p": {"solo": on}})
+
+
+def test_the_mutes_from_before_a_solo_are_there_after_it(fl):
+    fl.fake.enable_history()
+    for track in (1, 4):
+        fl.fake.tracks[track]["mute"] = 1
+    fl.call({"o": "undo", "a": "mark"})
+    solo(fl, 1, True)  # one of the muted tracks itself
+    assert 1 not in muted(fl) and 2 in muted(fl)
+    fl.call({"o": "undo", "a": "to"})
+    assert muted(fl) == [1, 4]  # a rollback
+    solo(fl, 2, True)
+    solo(fl, 3, True)  # the solo goes on to another track
+    solo(fl, 3, False)
+    assert muted(fl) == [1, 4]  # and a solo taken off
+
+
+def test_a_solo_set_by_hand_brings_back_no_mutes_of_an_earlier_one(fl):
+    fl.fake.tracks[4]["mute"] = 1
+    solo(fl, 1, True)
+    fl.fake.mixer_soloTrack(1, 0, 0)  # by hand: FL unmutes them all, and the user solos track 2
+    fl.fake.mixer_soloTrack(2, 1, 0)
+    solo(fl, 2, False)
+    assert muted(fl) == []
+    fl.fake.mixer_soloTrack(2, 1, 0)
+    solo(fl, 3, True)
+    solo(fl, 3, False)
+    assert muted(fl) == []
+
+
 def test_rollback_and_redo_restore_solo_on_channel_mixer_and_playlist(fl):
     fl.fake.enable_history()
     fl.call({"o": "undo", "a": "mark"})

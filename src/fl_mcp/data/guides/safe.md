@@ -21,7 +21,7 @@ Someone's unfinished song is open. Every change must be one they can see, check 
 - Earlier versions of a saved file: `fl_produce action=diff template=<song.flp>` lists FL's own backups and autosaves, the copies made before edits and the numbered saves, each with what changed after it; `plan="restore 2"` writes that version as a new file beside it and leaves the present one alone.
 - Put a value back with a rollback, not by writing what you read: readings come back rounded to four places, so a fader or an EQ band written back from a reading lands a hair off (a band read at 1500.31 Hz came back at 1500.66 Hz). The journal holds the exact value.
 
-Limits to tell the user about: notes written through the piano roll script are undone by FL's undo, not by the journal; a track that never had a colour comes back in FL's default colour, drawn a shade darker; a solo is not in the journal, and FL unmutes every mixer track when a solo is taken off, so mute the other tracks instead of soloing one when some are muted already; files written to disk (renders, new projects) stay; FL keeps 100 undo steps, and a rollback is refused rather than guessed when edits made by hand have pushed an entry out.
+Limits to tell the user about: notes written through the piano roll script are undone by FL's undo, not by the journal; a track that never had a colour comes back in FL's default colour, drawn a shade darker; FL unmutes every mixer track when a solo is taken off: the mutes from before a solo that the server set are put back, those from before a solo set by hand are not; files written to disk (renders, new projects) stay; FL keeps 100 undo steps, and a rollback is refused rather than guessed when edits made by hand have pushed an entry out.
 
 ## Plugin knobs
 
