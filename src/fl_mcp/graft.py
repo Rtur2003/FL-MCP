@@ -139,6 +139,7 @@ def _slot_levels(project: Flp) -> dict[tuple[int, int, int], int]:
 
 def _put(project: Flp, insert: int, block: list[Event], after: int = -1) -> int:
     """Put one effect into the first free slot of an insert behind slot `after`; returns it."""
+    project._ten_slots(insert)
     free = next((f for f in project.free_slots(insert) if f[1] > after), None)
     if free is None:
         raise FlpError(f"mixer insert {insert} has no free effect slot left")

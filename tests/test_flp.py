@@ -1159,6 +1159,37 @@ def test_an_insert_of_fl_26_with_one_slot_gets_ten_when_an_effect_needs_them():
     assert [s for _, s in back.free_slots(2)] == list(range(3, 10))
 
 
+def test_looking_for_free_slots_changes_nothing():
+    p = one_slot()
+    before = p.dumps()
+    assert [s for _, s in p.free_slots(2)] == list(range(10))
+    assert p.dumps() == before
+    p.fill_slot(2, 4, "Effect", b"x")
+    back = Flp.parse(p.dumps())
+    assert slots_of(back, 2) == ([10], list(range(10)))
+    assert [s for _, s in back.free_slots(2)] == [0, 1, 2, 3, 5, 6, 7, 8, 9]
+
+
+def test_an_old_project_with_an_empty_playlist_has_no_event_for_it():
+    """FL 11.1.1 wrote its 53 render tests without event 233; where there are clips, the event
+    stands right before the tracks."""
+    p = Flp.parse(template(version="11.1.1", sampler=True))
+    p.events = [e for e in p.events if e.id not in (flp.PLAYLIST, flp.NEW_ARR, 241)]
+    if p.first(flp.TRACK_DATA) is None:
+        p.events.append(Event(flp.TRACK_DATA, struct.pack("<I", 1) + bytes(62)))
+    raw = p.dumps()
+    p = Flp.parse(raw)
+    assert p.dumps() == raw
+    assert p.playlist_items() == [] and p.markers() == [] and p.muted_tracks() is not None
+    assert p.verify()["bars"] == 0
+    pattern = next(iter(p.patterns()))
+    assert p.set_playlist([(0, pattern, 384, 1)], mode="replace") == 1
+    back = Flp.parse(p.dumps())
+    assert [c["pattern"] for c in back.playlist_items()] == [pattern]
+    ids = [e.id for e in back.events]
+    assert ids.index(flp.TRACK_DATA) == ids.index(flp.PLAYLIST) + 1
+
+
 def test_new_inserts_of_an_fl_26_project_say_how_many_slots_they_have():
     p = one_slot()
     have = p.last_insert()

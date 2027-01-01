@@ -486,6 +486,10 @@ class Flp:
     @classmethod
     def parse(cls, raw: bytes) -> "Flp":
         header, _, _, events = _parse_header_and_events(raw, expected_formats=(0,))
+        ids = [e.id for e in events]
+        if TRACK_DATA in ids and PLAYLIST not in ids and NEW_ARR not in ids:
+            # FL 11 leaves an empty playlist out. This one writes nothing until it gets a clip.
+            events.insert(ids.index(TRACK_DATA), Event(PLAYLIST, b"", raw=b""))
         return cls(header, events)
 
     @classmethod
@@ -1566,23 +1570,21 @@ class Flp:
 
         An effect of that name that is already on the insert is changed, otherwise the first free
         slot takes it."""
-        self._ten_slots(insert)
         held, slot, free = self._insert_effect(insert, name)
         if held is not None:
             held.data, held.raw = state, None
             return slot
         if free is None:
+            free = next(iter(self.free_slots(insert)), None)
+        if free is None:
             raise FlpError(f"mixer insert {insert} has no free effect slot for {name}")
         self.fill_slot(insert, free[1], name, state)
         return free[1]
 
-    def _ten_slots(self, insert: int) -> None:
-        """Give an insert that FL 26.2 saved with fewer slots the ten that the others have."""
-        blocks = self._insert_blocks()
-        if not 0 <= insert < len(blocks):
-            return
+    def _slots_said(self, insert: int) -> tuple[Event | None, int, int]:
+        """(what FL 26.2 says of the number of slots, index of the last slot's end, slots)."""
         said, at, have = None, 0, 0
-        for i in range(blocks[insert] + 1, len(self.events)):
+        for i in range(self._insert_blocks()[insert] + 1, len(self.events)):
             ev = self.events[i]
             if ev.id == INSERT_OUTPUT:
                 break
@@ -1590,6 +1592,11 @@ class Flp:
                 said, at = ev, i
             elif ev.id == SLOT_END:
                 at, have = i, struct.unpack("<H", ev.data)[0] + 1
+        return said, at, have
+
+    def _ten_slots(self, insert: int) -> None:
+        """Give an insert that FL 26.2 saved with fewer slots the ten that the others have."""
+        said, at, have = self._slots_said(insert)
         if said is None or have >= 10:
             return
         new = [Event(SLOT_END, struct.pack("<H", slot)) for slot in range(have, 10)]
@@ -1597,8 +1604,8 @@ class Flp:
         said.data, said.raw = b"\x0a", None
 
     def free_slots(self, insert: int) -> list[tuple[int, int]]:
-        """(event index, slot) of every empty effect slot of an insert, in order."""
-        self._ten_slots(insert)
+        """(event index, slot) of every empty effect slot of an insert, in order. The slots that
+        an insert of FL 26.2 can still get have the index behind its last one."""
         out, empty = [], True
         for i in range(self._insert_blocks()[insert] + 1, len(self.events)):
             ev = self.events[i]
@@ -1610,10 +1617,12 @@ class Flp:
                 if empty:
                     out.append((i, struct.unpack("<H", ev.data)[0]))
                 empty = True
-        return out
+        said, at, have = self._slots_said(insert)
+        return out + [(at + 1, slot) for slot in range(have, 10) if said is not None]
 
     def fill_slot(self, insert: int, slot: int, name: str, state: bytes) -> None:
         """Write the effect `name` with the plugin state `state` into an empty slot."""
+        self._ten_slots(insert)
         at = next((i for i, s in self.free_slots(insert) if s == slot), None)
         if at is None:
             raise FlpError(f"effect slot {slot} of mixer insert {insert} is not free")
