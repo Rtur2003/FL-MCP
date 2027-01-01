@@ -883,7 +883,7 @@ class Flp:
                 return size
         raise FlpError("unrecognised playlist layout; this project version is not supported")
 
-    def playlist_items(self, arrangement: int = 0) -> list[dict[str, int]]:
+    def playlist_items(self, arrangement: int | None = None) -> list[dict[str, int]]:
         ev = self._playlist_event(arrangement)
         size = self._record_size(ev.data)
         out = []
@@ -905,7 +905,10 @@ class Flp:
                 )
         return out
 
-    def _playlist_event(self, arrangement: int) -> Event:
+    def _playlist_event(self, arrangement: int | None) -> Event:
+        """The clips of an arrangement; without a number, of the one that FL opens."""
+        if arrangement is None:
+            arrangement = self.current_arrangement()
         found = [e for e in self.events if e.id == PLAYLIST]
         if arrangement >= len(found):
             raise FlpError("project has no playlist data")
@@ -1022,7 +1025,7 @@ class Flp:
         self,
         items: list[tuple[int, int, int, int]],
         mode: str = "append",
-        arrangement: int = 0,
+        arrangement: int | None = None,
         *,
         synthesize: bool = False,
         instead_of: Collection[int] = (),
@@ -1090,7 +1093,7 @@ class Flp:
         gain_db: float = 0.0,
         offset_s: float = 0.0,
         seconds: float | None = None,
-        arrangement: int = 0,
+        arrangement: int | None = None,
     ) -> int:
         """Place `sample` in the playlist as an audio clip (ticks); returns its channel id.
 
@@ -1145,7 +1148,9 @@ class Flp:
         head = self.version.split(".")[0]
         return int(head) if head.isdigit() else 0
 
-    def _arrangement_bounds(self, arrangement: int = 0) -> tuple[int, int]:
+    def _arrangement_bounds(self, arrangement: int | None = None) -> tuple[int, int]:
+        if arrangement is None:
+            arrangement = self.current_arrangement()
         arrs = [i for i, e in enumerate(self.events) if e.id == NEW_ARR]
         if not arrs:
             ev = self._playlist_event(arrangement)
@@ -1157,7 +1162,7 @@ class Flp:
         stop = arrs[arrangement + 1] if arrangement + 1 < len(arrs) else len(self.events)
         return start, stop
 
-    def markers(self, arrangement: int = 0) -> list[dict[str, Any]]:
+    def markers(self, arrangement: int | None = None) -> list[dict[str, Any]]:
         """Return arrangement time markers (position ticks, flags, name, event indices)."""
         start, stop = self._arrangement_bounds(arrangement)
         pl_idx = next(
@@ -1193,7 +1198,7 @@ class Flp:
         return out
 
     def set_end_marker(
-        self, ticks: int, arrangement: int = 0, *, create: bool = True
+        self, ticks: int, arrangement: int | None = None, *, create: bool = True
     ) -> dict[str, Any] | None:
         """Move the arrangement 'end' marker to `ticks` (preserving upper flag bits), or insert."""
         if ticks < 0:
@@ -1214,7 +1219,7 @@ class Flp:
             return None
         return self.add_marker(ticks, "end", arrangement=arrangement)
 
-    def _marker_place(self, ticks: int, arrangement: int) -> int:
+    def _marker_place(self, ticks: int, arrangement: int | None) -> int:
         """Where a marker's events go: FL stores the markers in the order of their time."""
         marks = self.markers(arrangement)
         later = next((m for m in marks if m["position"] > ticks), None)
@@ -1236,7 +1241,7 @@ class Flp:
         mode: int = 0,
         ts_num: int = 4,
         ts_den: int = 4,
-        arrangement: int = 0,
+        arrangement: int | None = None,
     ) -> dict[str, Any]:
         """Insert a playlist marker (mode=8 for time-signature change) into `arrangement`."""
         if ticks < 0:
@@ -1261,7 +1266,7 @@ class Flp:
         }
 
     def set_time_signature(
-        self, numerator: int, denominator: int, *, ticks: int = 0, arrangement: int = 0
+        self, numerator: int, denominator: int, *, ticks: int = 0, arrangement: int | None = None
     ) -> dict[str, Any]:
         """Insert a time-signature marker (`mode=8`) at `ticks` in `arrangement`."""
         return self.add_marker(
@@ -1273,7 +1278,7 @@ class Flp:
             arrangement=arrangement,
         )
 
-    def _bar_lengths(self, arrangement: int = 0) -> list[tuple[int, int]]:
+    def _bar_lengths(self, arrangement: int | None = None) -> list[tuple[int, int]]:
         """(tick, ticks to the bar) from tick 0. A marker with a time signature starts a new bar."""
         return [(at, max(1, 4 * self.ppq * n // d)) for at, n, d in self.signatures(arrangement)]
 
@@ -1282,7 +1287,7 @@ class Flp:
         num, den = (ev.data[0] if ev is not None and ev.data[0] else 4 for ev in own)
         return num, den
 
-    def signatures(self, arrangement: int = 0) -> list[tuple[int, int, int]]:
+    def signatures(self, arrangement: int | None = None) -> list[tuple[int, int, int]]:
         """(tick, beats, beat unit) from tick 0: the project's own, then the markers with one."""
         steps = {0: self.own_signature()}
         for mark in self.markers(arrangement):
@@ -1292,7 +1297,7 @@ class Flp:
                 steps[mark["position"]] = (num, den)
         return [(at, n, d) for at, (n, d) in sorted(steps.items())]
 
-    def bars_at(self, ticks: int, arrangement: int = 0) -> float:
+    def bars_at(self, ticks: int, arrangement: int | None = None) -> float:
         """How many bars lie before `ticks`."""
         steps = self._bar_lengths(arrangement)
         ends = [*(at for at, _ in steps[1:]), ticks]
@@ -1300,14 +1305,14 @@ class Flp:
             max(0, min(end, ticks) - at) / bar for (at, bar), end in zip(steps, ends, strict=True)
         )
 
-    def next_bar(self, ticks: int, arrangement: int = 0) -> int:
+    def next_bar(self, ticks: int, arrangement: int | None = None) -> int:
         """The first bar line at or after `ticks`."""
         steps = self._bar_lengths(arrangement)
         at, bar = max(s for s in steps if s[0] <= ticks)
         line = at - (at - ticks) // bar * bar
         return min([line, *(s[0] for s in steps if s[0] >= ticks)])
 
-    def tempo_steps(self, arrangement: int = 0) -> list[tuple[int, float]]:
+    def tempo_steps(self, arrangement: int | None = None) -> list[tuple[int, float]]:
         """The tempo as (tick, bpm) steps from tick 0: the project's own and the tempo events of
         the patterns and of the automation clips in the playlist."""
         if self.first(PLAYLIST) is None:
@@ -1738,7 +1743,7 @@ class Flp:
         points: list[tuple[int, float]],
         *,
         pattern_iid: int | None = None,
-        arrangement: int = 0,
+        arrangement: int | None = None,
     ) -> dict[str, Any]:
         """Write a multi-point tempo map: base TEMPO plus REC_Tempo event automation.
 
@@ -1845,7 +1850,7 @@ class Flp:
         at = self._first_arrangement() if at is None else at
         self.events[at:at] = blocks
 
-    def muted_tracks(self, arrangement: int = 0) -> set[int]:
+    def muted_tracks(self, arrangement: int | None = None) -> set[int]:
         """Playlist tracks that are switched off."""
         start, stop = self._arrangement_bounds(arrangement)
         return {
@@ -1875,7 +1880,7 @@ class Flp:
         muted = sorted(self.muted_tracks() & {it["track"] for it in items})
         if muted:
             out.append(f"clips on muted playlist tracks stay silent: {', '.join(map(str, muted))}")
-        data = self._playlist_event(0).data
+        data = self._playlist_event(None).data
         size = self._record_size(data)
         audio = {c.iid for c in self.channels() if c.kind == "audio"}
         gone = sum(
@@ -2016,7 +2021,7 @@ class Flp:
         lanes: dict[int, list[tuple[int, int]]],
         *,
         track: int | None = None,
-        arrangement: int = 0,
+        arrangement: int | None = None,
     ) -> dict[str, Any]:
         """Write event automation lanes, {REC id: [(tick, raw value), ...]}, to one pattern.
         A mixer insert the project does not have is refused.
@@ -2255,7 +2260,7 @@ class Flp:
                     out.setdefault(note[2], []).append(row)
         return {iid: sorted(rows) for iid, rows in sorted(out.items())}
 
-    def _last_sound(self, arrangement: int = 0) -> int:
+    def _last_sound(self, arrangement: int | None = None) -> int:
         """The tick where the last note or audio clip of the playlist ends. The clip of a pattern
         is often longer than its music."""
         notes = {

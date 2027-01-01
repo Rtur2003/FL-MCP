@@ -1170,6 +1170,38 @@ def test_looking_for_free_slots_changes_nothing():
     assert [s for _, s in back.free_slots(2)] == [0, 1, 2, 3, 5, 6, 7, 8, 9]
 
 
+def second_shown(**kw):
+    """A project that FL opens with its second arrangement, which is empty."""
+    p = Flp.parse(template(version="25.2.5.5319", inserts=3, sampler=True, **kw))
+    p.events.append(Event(flp.CURRENT_ARR, b"\x01\x00"))
+    p = Flp.parse(p.dumps())
+    assert p.current_arrangement() == 1
+    return p
+
+
+def test_clips_and_markers_go_into_the_arrangement_fl_opens():
+    p = second_shown()
+    first = p.playlist_items(0)
+    pattern = next(iter(p.patterns()))
+    p.set_playlist([(0, pattern, 768, 3)], mode="replace", synthesize=True)
+    p.add_audio_clip("C:/a.wav", 384, 384, 4)
+    p.add_marker(384, "Drop")
+    p.set_end_marker(1152)
+    back = Flp.parse(p.dumps())
+    assert back.playlist_items(0) == first and back.markers(0) == []
+    assert [c["position"] for c in back.playlist_items(1)] == [0, 384]
+    assert [m["name"] for m in back.markers(1)] == ["Drop", "end"]
+
+
+def test_a_check_looks_at_the_arrangement_fl_opens():
+    p = second_shown()
+    assert p.playlist_items(0) and p.verify()["playlist_items"] == 0
+    assert p.summary()["playlist_items"] == 0
+    pattern = next(iter(p.patterns()))
+    p.set_playlist([(0, pattern, 4 * 4 * p.ppq, 3)], mode="replace", synthesize=True)
+    assert p.verify()["bars"] == 4.0 and p.summary()["playlist_items"] == 1
+
+
 def before_arrangements(version, slots=True):
     """A project as FL 12 and older wrote it: no arrangements, so the playlist, its tracks and
     the mixer follow the last channel. FL 11 has no events for empty effect slots either."""

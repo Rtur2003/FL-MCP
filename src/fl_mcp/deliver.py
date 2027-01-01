@@ -117,7 +117,8 @@ def song_midi(project: str | Path, out_mid: str | Path) -> dict[str, Any]:
         tracks.append(_track(msgs, name))
         counts[name if name not in counts else f"{name} ({iid})"] = len(rows)
     if not counts:
-        raise ValueError(f"no channel of {Path(project).name} that is on has notes in the playlist")
+        why = "; ".join(song.silence_causes()) or "its patterns have no notes"
+        raise ValueError(f"nothing that {Path(project).name} plays has notes: {why}")
     out = Path(out_mid).expanduser()
     out.parent.mkdir(parents=True, exist_ok=True)
     mido.MidiFile(ticks_per_beat=song.ppq, tracks=tracks, charset="utf-8").save(out)

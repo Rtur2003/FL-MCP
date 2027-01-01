@@ -425,7 +425,7 @@ def automation_clips(project: Flp) -> list[dict[str, Any]]:
     return out
 
 
-def tempo(project: Flp, arrangement: int = 0) -> list[tuple[int, float]]:
+def tempo(project: Flp, arrangement: int | None = None) -> list[tuple[int, float]]:
     """The tempo that automation clips play, as (tick, bpm) steps. A ramp is cut into eighths of a
     beat, each at the tempo of its middle; a bent one counts as straight."""
     linked, kinds = links(project), {c.iid: c.kind for c in project.channels()}

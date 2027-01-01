@@ -280,6 +280,18 @@ def test_the_eq_sections_are_the_bells_and_shelves_they_should_be():
 # ---- the files of a delivery
 
 
+def test_a_song_whose_clips_are_all_muted_says_so(song, tmp_path):
+    p = Flp.open(song)
+    clips = next(e for e in p.events if e.id == flp.PLAYLIST)
+    data, size = bytearray(clips.data), p._record_size(clips.data)
+    for at in range(flp.CLIP_FLAGS_AT, len(data), size):
+        struct.pack_into("<H", data, at, flp.CLIP_MUTED | flp.CLIP_PLAYS)
+    clips.data, clips.raw = bytes(data), None
+    song.write_bytes(p.dumps())
+    with pytest.raises(ValueError, match="playlist clips are muted and stay silent"):
+        deliver.song_midi(song, tmp_path / "song.mid")
+
+
 def test_a_song_becomes_midi_without_fl(song, tmp_path):
     p = Flp.open(song)
     p.set_tempo_map([(0, 120.0), (4 * p.ppq, 90.0)])
