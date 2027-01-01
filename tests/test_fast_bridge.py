@@ -587,6 +587,21 @@ def test_the_mutes_from_before_a_solo_are_there_after_it(fl):
     assert muted(fl) == [1, 4]  # and a solo taken off
 
 
+def test_a_mute_the_script_still_watches_does_not_break_into_a_solo(fl, monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(fl.script, "_clock", lambda: now[0])
+    fl.call({"o": "set", "k": "mixer", "i": 2, "p": {"mute": False}})
+    fl.call({"o": "set", "k": "mixer", "i": 4, "p": {"mute": True}})
+    solo(fl, 4, True)
+    now[0] += 0.2
+    fl.script.OnIdle()  # the time at which a mute that FL lost is written again
+    assert 2 in muted(fl) and 4 not in muted(fl)
+    solo(fl, 4, False)
+    now[0] += 0.2
+    fl.script.OnIdle()
+    assert muted(fl) == [4]
+
+
 def test_a_solo_set_by_hand_brings_back_no_mutes_of_an_earlier_one(fl):
     fl.fake.tracks[4]["mute"] = 1
     solo(fl, 1, True)

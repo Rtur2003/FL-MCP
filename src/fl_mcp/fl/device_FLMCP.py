@@ -828,6 +828,7 @@ def _solo_track(i, v):
         elif _solo["at"] not in soloed:
             _solo["muted"] = []
         _solo["at"] = i
+        _mutes.clear()  # until the solo is taken off it decides what is muted
     mixer.soloTrack(i)
     if not v:
         if _solo["at"] == i:
