@@ -37,6 +37,11 @@ pytestmark = pytest.mark.anyio
         ("OTT", "comp"),
         ("Gross Beat", "mod"),
         ("Mystery FX", "other"),
+        ("Emphasis", "limiter"),
+        ("Pressure", "comp"),
+        ("Soundgoodizer", "comp"),
+        ("Transmitter", "comp"),
+        ("PitchHiker", "pitch"),
     ],
 )
 def test_plugins_are_classified_by_what_they_do(name, kind):

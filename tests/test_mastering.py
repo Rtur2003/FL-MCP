@@ -31,16 +31,16 @@ def limited(fl):
 
 
 def test_it_finds_the_limiter_on_the_master(limited):
-    assert mastering.find_limiter(limited.call) == {"slot": 9, "plugin": "Fruity Limiter"}
+    assert mastering.find_limiters(limited.call) == [{"slot": 9, "plugin": "Fruity Limiter"}]
 
 
 def test_a_master_without_a_limiter_says_how_to_add_one(fl):
     with pytest.raises(ValueError, match="no limiter.*fl_ui action=load"):
-        mastering.find_limiter(fl.call)
+        mastering.find_limiters(fl.call)
     fl.fake.tracks[0]["slots"][0] = "Fruity Parametric EQ 2"
     fl.fake.params[("m", 0, 0)] = [["Band 1 gain", 0.5, "db"]]
     with pytest.raises(ValueError, match="no limiter"):
-        mastering.find_limiter(fl.call)
+        mastering.find_limiters(fl.call)
 
 
 def test_the_gain_moves_by_the_error_until_the_target_is_met(limited):
@@ -85,6 +85,16 @@ def test_a_peak_over_the_ceiling_lowers_the_ceiling_and_fails_the_goal(limited):
 def test_a_silent_render_is_not_mistaken_for_quiet(limited):
     with pytest.raises(ValueError, match="render is silent"):
         mastering.run(limited.call, Meter(limited, silent=True), target=-8.0)
+
+
+@pytest.mark.parametrize("other", ["Emphasis", "Fruity Soft Clipper"])
+@pytest.mark.parametrize("slot", [2, 11])
+def test_the_limiter_that_can_be_driven_is_taken_among_several(limited, other, slot):
+    limited.fake.tracks[0]["slots"][slot] = other
+    rows = {"Emphasis": [["Input", 0.5, "pct"]], "Fruity Soft Clipper": [["Threshold", 0.5, "db"]]}
+    limited.fake.params[("m", 0, slot)] = rows[other]
+    out = mastering.run(limited.call, Meter(limited), target=-24.0, ceiling=-1.0)
+    assert out["limiter"]["plugin"] == "Fruity Limiter" and out["reached"] is True
 
 
 def test_a_limiter_without_a_db_gain_is_explained(fl):

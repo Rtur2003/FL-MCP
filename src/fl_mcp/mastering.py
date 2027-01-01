@@ -20,15 +20,20 @@ NO_LIMITER = (
 )
 
 
-def find_limiter(call: Call) -> dict[str, Any]:
+def find_limiters(call: Call) -> list[dict[str, Any]]:
+    """The limiters on the master, the one that sets the loudness first: the last of the chain,
+    and a clipper only after every limiter."""
+    found: list[dict[str, Any]] = []
     start: int | None = 0
     while start is not None:
         out = call({"o": "list", "k": "plugins", "s": start, "n": 60, "a": 1})
         for _, at, index, slot, plugin, *_ in out["rows"]:
             if at == "m" and index == 0 and plugins_kb.classify(plugin) == "limiter":
-                return {"slot": slot, "plugin": plugin}
+                found.append({"slot": slot, "plugin": plugin})
         start = out.get("next")
-    raise ValueError(NO_LIMITER)
+    if not found:
+        raise ValueError(NO_LIMITER)
+    return sorted(found, key=lambda lim: ("clip" in lim["plugin"].lower(), -lim["slot"]))
 
 
 def parameters(call: Call, slot: int) -> list[list[Any]]:
@@ -57,12 +62,15 @@ def _db(text: str) -> float | None:
 def run(
     call: Call, measure: Measure, target: float, ceiling: float = -1.0, passes: int = PASSES
 ) -> dict[str, Any]:
-    lim = find_limiter(call)
-    rows = parameters(call, lim["slot"])
-    gain, sign = _pick(rows, "limitgain"), 1.0
-    if gain is None:  # a limiter driven by its threshold: lower threshold means louder
-        gain, sign = _pick(rows, "limitthreshold"), -1.0
-    if gain is None or _db(gain[3]) is None:
+    limiters = find_limiters(call)
+    for lim in limiters:
+        rows = parameters(call, lim["slot"])
+        gain, sign = _pick(rows, "limitgain"), 1.0
+        if gain is None:  # a limiter driven by its threshold: lower threshold means louder
+            gain, sign = _pick(rows, "limitthreshold"), -1.0
+        if gain is not None and _db(gain[3]) is not None:
+            break
+    else:
         names = ", ".join(str(r[1]) for r in rows[:12])
         raise ValueError(
             f"cannot find a dB gain or threshold parameter on {lim['plugin']} (it has: {names}): "
