@@ -1,5 +1,5 @@
 {
-  "_note": "What plugins do, in our own words: [name, jobs, what it does, further search words, flag]. The stock plugins were checked against Image-Line's online manual (2026-12-22). Flag: trial = runs as a trial in editions that do not include it, and a project saved that way does not keep its settings; old = kept for old projects. Languages: the start of a word without its accents, and the English word the search knows.",
+  "_note": "What plugins do, in our own words: [name, jobs, what it does, further search words, flag]. The stock plugins were checked against Image-Line's online manual (2026-12-22, those new in FL Studio 26 on 2027-01-01). Flag: trial = runs as a trial in editions that do not include it, and a project saved that way does not keep its settings; old = kept for old projects. Languages: the start of a word without its accents, and the English word the search knows.",
   "languages": {
     "tr": {
       "kompresor": "compressor", "sikistir": "compressor", "limitleyici": "limiter", "sinirlayici": "limiter", "kapi": "gate", "ekolayzer": "eq", "ekolayzir": "eq", "esitleyici": "eq", "filtre": "filter", "yankilan": "reverb", "yanki": "echo", "eko": "echo", "gecikme": "delay", "distorsiyon": "distortion", "bozulma": "distortion", "bozuk": "distortion", "saturasyon": "saturation", "doygunluk": "saturation", "doyum": "saturation", "modulasyon": "modulation", "genis": "wide", "perde": "pitch", "akort": "tuning", "vokoder": "vocoder", "olcer": "meter", "olcum": "meter", "analiz": "analyzer", "otomasyon": "automation",
@@ -77,11 +77,14 @@
     ["Newtone", ["pitch", "edit"], "corrects and edits the pitch and timing of a recording note by note", "vocal tune autotune melody correct harmony"],
     ["Patcher", ["utility"], "holds instruments, effects and controls as one patch", "rack chain macro parallel split"],
     ["Pitch Shifter", ["pitch"], "shifts pitch and formants in real time", "formant octave harmony vocal down up deep"],
+    ["PitchHiker", ["pitch"], "live pitch correction of voices and single lines, with harmonies, formants, vibrato and an arpeggiator; also played from MIDI", "vocal autotune tune correct harmony chords formant arp", "trial"],
     ["Pitcher", ["pitch"], "live pitch correction and harmonies, also played from MIDI", "vocal autotune tune correct harmony robot"],
+    ["Pressure", ["comp"], "stereo compressor with eleven characters, from transparent to analog, with sidechain and mid-side", "glue bus master sidechain duck parallel upward punch warm vintage"],
     ["Razer Chroma", ["video"], "lights Razer hardware in time with the music", "light"],
     ["Soundgoodizer", ["limiter", "comp"], "one knob of Maximus: louder, denser, brighter", "loud loudness maximizer enhancer quick easy"],
     ["Spreader", ["stereo"], "widens a sound so that it stays whole in mono", "wide widen mono compatible"],
     ["Transient Processor", ["transient"], "makes attacks and tails louder or quieter", "punch attack sustain drums snap", "trial"],
+    ["Transmitter", ["transient"], "splits a sound into attack and sustain and treats or routes each on its own", "punch attack sustain drums split sidechain", "trial"],
     ["Transporter", ["time"], "catches loops at the hits of the incoming sound and repeats them", "glitch stutter loop relooper"],
     ["Tuner", ["meter"], "shows the pitch of one note at a time", "tune guitar"],
     ["VFX Color Mapper", ["control"], "in Patcher: one instrument per note colour", "split layer midi"],
@@ -143,6 +146,8 @@
     ["Sytrus", ["synth", "bass"], "six-operator FM, ring, subtractive and additive synthesizer", "fm lead pad pluck bell growl organ dubstep complex"],
     ["Toxic Biohazard", ["synth"], "FM and subtractive hybrid with a hard sound and a step sequencer", "fm lead trance aggressive edm arp", "trial"],
     ["Transistor Bass", ["bass", "synth"], "a Roland TB-303 with its sequencer", "303 acid squelch techno", "trial"],
+    ["Wasp", ["synth"], "the synthesizer that Wasp XT took the place of", "subtractive lead bass retro", "old"],
+    ["Wasp XT", ["synth"], "three oscillators with FM, ring and pulse-width modulation and distortion; discontinued since FL Studio 20", "subtractive lead bass retro", "old"],
     ["Wave Traveller", ["sampler"], "scratches a sample along paths that you draw", "scratch vinyl dj"],
     ["Sampler", ["sampler"], "plays one sample with envelopes, filter and loop", "one-shot sample drum 808 reverse"],
     ["Layer", ["utility"], "plays several channels from one", "stack split"]

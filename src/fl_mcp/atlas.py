@@ -25,7 +25,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from fl_mcp import knobs, paths, plugins_kb, wine
+from fl_mcp import knobs, library, paths, plugins_kb, wine
 
 INSTRUMENTS = frozenset({"synth", "bass", "drums", "sampler", "piano", "strings", "guitar"})
 # job: other words people use for it
@@ -286,6 +286,13 @@ def plugin_folders() -> list[Path]:
     return [base / kind for base in bases for kind in ("VST3", "CLAP")] + more
 
 
+def own_folders() -> dict[str, Path]:
+    """Where FL Studio keeps the plugins that come with it, by kind of plugin."""
+    data = (d / rel for d in paths.fl_install_dirs() for rel in library._PATCHES)
+    own = next((p.parents[1] / "Plugins" / "Fruity" for p in data if p.is_dir()), None)
+    return {kind: own / kind for kind in ("Effects", "Generators")} if own else {}
+
+
 def _walk(root: Path, stamps: dict[str, Any], depth: int = 6) -> list[Path]:
     """The files below a folder, plugin bundles as one; each folder's state goes into `stamps`."""
     out: list[Path] = []
@@ -313,6 +320,8 @@ def _walk(root: Path, stamps: dict[str, Any], depth: int = 6) -> list[Path]:
 def _look() -> tuple[dict[str, Any], list[Path], list[Path]]:
     stamps: dict[str, Any] = {}
     listed = _walk(database(), stamps)
+    for root in own_folders().values():
+        _walk(root, stamps, 0)
     return stamps, listed, [f for root in plugin_folders() for f in _walk(root, stamps, 3)]
 
 
@@ -337,8 +346,18 @@ def _infos(listed: list[Path]) -> dict[Path, dict[str, str]]:
     return out
 
 
+def _not_scanned(own: Path | None, presets: set[Path], base: Path) -> list[Path]:
+    """The presets of FL's own plugins. An update brings a plugin and its preset; the list of
+    installed plugins gets it only with the next scan of the plugin manager."""
+    try:
+        names = {_key(d.name) for d in own.iterdir()} if own else set()
+    except OSError:
+        return []
+    return sorted(f for f in presets if f.is_relative_to(base) and _key(f.stem) in names)
+
+
 def _collect(listed: list[Path], infos: dict[Path, dict[str, str]]) -> list[dict[str, Any]]:
-    base = database()
+    base, own = database(), own_folders()
     presets = {f for f in listed if f.suffix.lower() == ".fst"}
     out: dict[tuple[str, str], dict[str, Any]] = {}
     for folder, kind in (("Effects", "effect"), ("Generators", "generator")):
@@ -378,6 +397,11 @@ def _collect(listed: list[Path], infos: dict[Path, dict[str, str]]) -> list[dict
             row["formats"] = sorted({*row["formats"], *formats})
             if path and (not row["path"] or "/New/" in row["path"]):
                 row["path"] = path
+        for f in _not_scanned(own.get(folder), presets, base / folder):
+            row = {"name": f.stem, "kind": kind, "formats": ["Fruity"], "vendor": "Image-Line"}
+            row |= {"category": "", "folders": [p for p in sorted_into[_key(f.stem)] if p != "New"]}
+            row["path"] = f.relative_to(base).as_posix()
+            out.setdefault((_key(f.stem), kind), row)
     return sorted(out.values(), key=lambda p: p["name"].casefold())
 
 
