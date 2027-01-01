@@ -15,29 +15,62 @@ SAME_DB = -60.0  # a rest this far below the music is not heard
 PLACES = 3
 
 
+def _mono(np: Any, x: Any) -> Any:
+    """One channel to line two versions up: the middle, or the side when the middle cancels."""
+    x = np.asarray(x)
+    if x.ndim == 1:
+        return x.astype("float64")
+    mid = x.mean(axis=1, dtype="float64")
+    if x.shape[1] > 1:
+        side = (x[:, 0].astype("float64") - x[:, 1]) * 0.5
+        if float(np.square(side).sum()) > float(np.square(mid).sum()) * 1.01:
+            return side
+    return mid
+
+
 def _shift(np: Any, a: Any, b: Any, fs: int) -> tuple[int, float]:
     """How many samples `a` is behind `b`, and how alike they then are (0 to 1)."""
     from scipy import signal
 
-    slow = max(1, fs // 4000)
-    n = min(len(a), len(b), 60 * fs) + round(FARTHEST_S * fs)
-    low = [signal.resample_poly(v[:n].mean(axis=1), 1, slow) for v in (a, b)]
-    cross = signal.correlate(low[0], low[1], method="fft")
-    middle, reach = len(low[1]) - 1, round(FARTHEST_S * fs / slow)
-    first = max(0, middle - reach)
-    near = first + int(np.abs(cross[first : middle + reach + 1]).argmax()) - middle
-    # to the sample, within the step of the slow one
-    at, span = near * slow, 2 * slow
-    size = 1 << 18
-    end = min(len(b), len(a) - at) - span
+    reach = round(FARTHEST_S * fs)
+    n = min(len(a), len(b), 60 * fs) + reach
+    ma, mb = _mono(np, a[:n]), _mono(np, b[:n])
+    if not len(ma) or not len(mb):
+        return 0, 0.0
+    cross = signal.correlate(ma, mb, method="fft")
+    offset = len(mb) - 1
+    lo = max(-reach, -(len(mb) - 1))
+    hi = min(reach, len(ma) - 1)
+    if lo > hi:
+        return 0, 0.0
+    lags = np.arange(lo, hi + 1)
+    a0, a1 = np.maximum(0, lags), np.minimum(len(ma), lags + len(mb))
+    b0, b1 = np.maximum(0, -lags), np.minimum(len(mb), len(ma) - lags)
+    overlap = np.minimum(a1 - a0, b1 - b0)
+    ca = np.concatenate([[0.0], np.cumsum(np.square(ma))])
+    cb = np.concatenate([[0.0], np.cumsum(np.square(mb))])
+    ea = np.maximum(0.0, ca[a1] - ca[a0])
+    eb = np.maximum(0.0, cb[b1] - cb[b0])
+    den = np.sqrt(ea * eb)
+    ok = (overlap >= fs // 4) & (den > 1e-12 * float(ca[-1] + cb[-1]))
+    if not ok.any():
+        return 0, 0.0
+    r = np.zeros(len(lags))
+    r[ok] = cross[offset + lags][ok] / den[ok]
+    score = np.abs(r)
+    best = float(score[ok].max())
+    if best < 0.3:
+        at = int(lags[int(np.argmax(score))])
+    else:
+        cand = np.flatnonzero(ok & (score >= best - 1e-5))
+        at = int(lags[cand[int(np.argmax(ea[cand] + eb[cand]))]])
+    span, size = 2 * max(1, fs // 4000), 1 << 18
+    end = min(len(mb), len(ma) - at) - span
     start = _loudest(np, b, size, max(0, -at) + span, end)
     if end - start < fs // 4:
         return at, 0.0
-    piece = b[start : min(start + size, end)].mean(axis=1).astype("float64")
-    wide = a[start + at - span : start + at + len(piece) + span].mean(axis=1).astype("float64")
-    fine = signal.correlate(wide, piece, mode="valid", method="fft")
-    at += int(np.abs(fine).argmax()) - span
-    same = a[start + at : start + at + len(piece)].mean(axis=1).astype("float64")
+    piece = mb[start : min(start + size, end)]
+    same = ma[at + start : at + start + len(piece)]
     alike = float(np.dot(same, piece)) / math.sqrt(
         max(1e-20, float(np.dot(same, same)) * float(np.dot(piece, piece)))
     )
@@ -70,6 +103,8 @@ def ab(path: str | Path, before: str | Path, out_dir: str | Path | None = None) 
     a, b = (np.repeat(v, wide, axis=1) if v.shape[1] < wide else v for v in (a, b))
     if min(len(a), len(b)) < fs:
         raise ValueError("both files must be at least a second long")
+    if any(audio.loudness(v, fs)["lufs_i"] is None for v in (a, b)):
+        raise ValueError("one of the files is silent")
     late, alike = _shift(np, a, b, fs)
     if abs(alike) < 0.3:
         raise ValueError(

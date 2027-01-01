@@ -102,3 +102,39 @@ def test_the_place_of_a_change_is_as_loud_relative_to_the_music_whatever_the_lev
     assert louder["most_changed"][0]["rest_db"] == pytest.approx(
         same["most_changed"][0]["rest_db"], abs=1.0
     )
+
+
+def test_a_later_copy_of_a_held_tone_is_lined_up_to_the_sample(file):
+    t = np.arange(3 * FS) / FS
+    clip = np.stack([0.2 * np.sin(2 * np.pi * 220 * t), np.zeros(len(t))], axis=1)
+    later = np.concatenate([np.zeros((2 * FS, 2)), clip])
+    out = abtest.ab(file("b.wav", later), file("a.wav", clip))
+    assert out["late_ms"] == pytest.approx(2000.0, abs=0.01)
+    assert "polarity" not in out and out["rest_db"] < -100
+    assert out["changed"] == ["nothing"]
+
+
+def test_a_short_clip_that_starts_well_into_a_longer_file_is_lined_up(file):
+    rng = np.random.default_rng(1)
+    t = np.arange(FS) / FS
+    sound = 0.2 * np.sin(2 * np.pi * 220 * t) + 0.05 * rng.normal(size=FS)
+    clip = np.stack([sound, sound * 0.8], axis=1)
+    later = np.concatenate([np.zeros((round(0.6 * FS), 2)), clip])[:FS]
+    out = abtest.ab(file("b.wav", later), file("a.wav", clip))
+    assert out["late_ms"] == pytest.approx(600.0, abs=0.05)
+    assert out["rest_db"] < -60 and out["changed"] == ["nothing"]
+
+
+def test_an_out_of_phase_stereo_file_compares_with_itself(file):
+    t = np.arange(3 * FS) / FS
+    tone = 0.2 * np.sin(2 * np.pi * 220 * t)
+    clip = np.stack([tone, -tone], axis=1)
+    out = abtest.ab(file("b.wav", clip), file("a.wav", clip))
+    assert out["late_ms"] == 0 and "polarity" not in out
+    assert out["rest_db"] < -100 and out["changed"] == ["nothing"]
+
+
+def test_a_silent_file_is_named_as_silent(file):
+    quiet = np.zeros((2 * FS, 2))
+    with pytest.raises(ValueError, match="one of the files is silent"):
+        abtest.ab(file("b.wav", quiet), file("a.wav", quiet))
