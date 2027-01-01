@@ -1129,6 +1129,45 @@ def test_an_eq_and_a_compressor_say_what_was_measured_in_fl():
         flp.compressor_state(threshold_db=-20, ratio=0.5)
 
 
+def one_slot():
+    """A project as FL 26.2 writes it, with inserts that have a single effect slot."""
+    p = Flp.parse(template(version="26.1.99.5772", inserts=4, sampler=True))
+    for k in reversed(range(len(p.events))):
+        e = p.events[k]
+        if e.id == flp.INSERT_FLAGS:
+            p.events.insert(k + 1, Event(flp.INSERT_SLOTS, b"\x01"))
+        elif e.id == flp.SLOT_END and e.data != b"\0\0":
+            del p.events[k]
+    return Flp.parse(p.dumps())
+
+
+def slots_of(p, insert):
+    """How many slots an insert says it has, and the numbers of those it has."""
+    block = _insert_events(p, insert)
+    said = [e.data[0] for e in block if e.id == flp.INSERT_SLOTS]
+    return said, [struct.unpack("<H", e.data)[0] for e in block if e.id == flp.SLOT_END]
+
+
+def test_an_insert_of_fl_26_with_one_slot_gets_ten_when_an_effect_needs_them():
+    p = one_slot()
+    assert slots_of(p, 2) == ([1], [0])
+    for n in range(3):
+        assert p.set_insert_effect(2, f"Effect {n}", b"x") == n
+    back = Flp.parse(p.dumps())
+    assert slots_of(back, 2) == ([10], list(range(10)))
+    assert slots_of(back, 1) == ([1], [0])  # the others stay as they were
+    assert [s for _, s in back.free_slots(2)] == list(range(3, 10))
+
+
+def test_new_inserts_of_an_fl_26_project_say_how_many_slots_they_have():
+    p = one_slot()
+    have = p.last_insert()
+    assert p.add_inserts(have + 3)
+    for insert in range(have + 4):
+        said, slots = slots_of(p, insert)
+        assert said == [len(slots)], insert
+
+
 def test_an_effect_takes_the_first_free_slot_and_is_changed_after_that():
     p = Flp.parse(template(version="25.2.5.5319", inserts=3))
     before = [e.encode() for e in _insert_events(p, 1)]

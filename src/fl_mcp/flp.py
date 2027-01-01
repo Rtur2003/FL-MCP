@@ -34,7 +34,8 @@ INSERT_OUTPUT, INSERT_FLAGS = 147, 236  # last and first event of a mixer insert
 INSERT_EFFECTS_ON = 4  # in the second number of 236
 INSERT_ROUTES = 235  # one byte per target insert: 1 = this insert plays into it
 MIXER_BLOCKS = 103  # how many insert blocks follow, with the master and the current track
-SLOT_END = 98  # closes one of the ten effect slots of an insert; the effect's events precede it
+SLOT_END = 98  # closes an effect slot of an insert; the effect's events precede it
+INSERT_SLOTS = 53  # FL 26.2 and newer: how many slots the insert has; before that all have ten
 PLUGIN_FLAGS, PLUGIN_PARAMS = 212, 213
 CHAN_ROUTE, CHAN_ROUTE_16, CHAN_COLOR, CHAN_LEVELS = 22, 104, 128, 219  # insert, RGB, pan/vol
 NEW_PAT, PAT_NAME, PAT_COLOR, AUTOMATION_DATA, NOTES, INIT_EVENTS = 65, 193, 150, 223, 224, 225
@@ -1436,7 +1437,8 @@ class Flp:
         ends = [i for i, e in enumerate(self.events) if e.id == INSERT_OUTPUT]
         if len(ends) < 2:
             return False  # a mixer cut down to its master: nothing to copy an insert from
-        plain = (42, INSERT_FLAGS, SLOT_END, INSERT_ROUTES, 165, 166, 49, 154, INSERT_OUTPUT)
+        plain = (42, INSERT_FLAGS, INSERT_SLOTS, SLOT_END, INSERT_ROUTES)
+        plain += (165, 166, 49, 154, INSERT_OUTPUT)
         current = self.events[ends[-2] + 1 : ends[-1] + 1]
 
         shape = list(current)
@@ -1564,6 +1566,7 @@ class Flp:
 
         An effect of that name that is already on the insert is changed, otherwise the first free
         slot takes it."""
+        self._ten_slots(insert)
         held, slot, free = self._insert_effect(insert, name)
         if held is not None:
             held.data, held.raw = state, None
@@ -1573,8 +1576,29 @@ class Flp:
         self.fill_slot(insert, free[1], name, state)
         return free[1]
 
+    def _ten_slots(self, insert: int) -> None:
+        """Give an insert that FL 26.2 saved with fewer slots the ten that the others have."""
+        blocks = self._insert_blocks()
+        if not 0 <= insert < len(blocks):
+            return
+        said, at, have = None, 0, 0
+        for i in range(blocks[insert] + 1, len(self.events)):
+            ev = self.events[i]
+            if ev.id == INSERT_OUTPUT:
+                break
+            if ev.id == INSERT_SLOTS:
+                said, at = ev, i
+            elif ev.id == SLOT_END:
+                at, have = i, struct.unpack("<H", ev.data)[0] + 1
+        if said is None or have >= 10:
+            return
+        new = [Event(SLOT_END, struct.pack("<H", slot)) for slot in range(have, 10)]
+        self.events[at + 1 : at + 1] = new
+        said.data, said.raw = b"\x0a", None
+
     def free_slots(self, insert: int) -> list[tuple[int, int]]:
         """(event index, slot) of every empty effect slot of an insert, in order."""
+        self._ten_slots(insert)
         out, empty = [], True
         for i in range(self._insert_blocks()[insert] + 1, len(self.events)):
             ev = self.events[i]
