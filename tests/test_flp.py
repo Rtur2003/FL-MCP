@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from fl_mcp import flp, flpdiff
+from fl_mcp import flp, flpdiff, graft
 from fl_mcp.flp import Event, Flp, FlpError, build, note_record
 from fl_mcp.music import compose
 from fl_mcp.music import theory as th
@@ -1178,6 +1178,42 @@ def test_looking_for_free_slots_changes_nothing():
     back = Flp.parse(p.dumps())
     assert slots_of(back, 2) == ([10], list(range(10)))
     assert [s for _, s in back.free_slots(2)] == [0, 1, 2, 3, 5, 6, 7, 8, 9]
+
+
+@pytest.mark.parametrize(
+    "version, spell",
+    [("11.1.1", "cp1252"), ("12.5.0.59", "utf-16le"), ("26.1.99.5772", "utf-16le")],
+)
+def test_names_and_paths_are_spelled_as_the_version_of_the_project_does(version, spell):
+    p = Flp.parse(template(version=version, sampler=True))
+    p.add_sampler("Hit", "C:/x/hit.wav", 0, (1, 2, 3))
+    p.put_pattern(9, [note_record(0, 24, 60, 0, 90)], "Verse")
+    p.add_marker(384, "Drop")
+    back = Flp.parse(p.dumps())
+    texts = {e.data for e in back.events if e.id >= 192}
+    for name in ("Hit", "Verse", "Drop"):
+        assert f"{name}\0".encode(spell) in texts
+    path = next(e.data for e in reversed(back.events) if e.id == flp.SAMPLE_PATH)
+    assert path.decode(spell).rstrip("\0").endswith("hit.wav")
+    assert back.version == version and back.dumps() == p.dumps()
+
+
+def test_a_path_an_old_project_cannot_spell_is_refused():
+    p = Flp.parse(template(version="11.1.1", sampler=True))
+    p.add_sampler("Hit", "C:/\u015fark\u0131/hit.wav", 0, (1, 2, 3))
+    with pytest.raises(FlpError, match="save it once in a newer FL Studio"):
+        p.dumps()
+
+
+def test_a_sound_of_an_old_project_is_spelled_anew_in_a_new_one(tmp_path):
+    old = Flp.parse(template(version="11.1.1", channels=("Harmor", "Bass")))
+    for e in old.events:
+        e.raw = None
+    (tmp_path / "old.flp").write_bytes(old.dumps())
+    assert b"Harmor\0" in old.dumps()
+    p = Flp.parse(template(version="26.1.99.5772", inserts=3))
+    graft.channel(p, f"{tmp_path / 'old.flp'}#0", graft.Donors(), "Lead", 1)
+    assert b"Harmor\0" not in p.dumps() and "Harmor\0".encode("utf-16le") in p.dumps()
 
 
 def second_shown(**kw):

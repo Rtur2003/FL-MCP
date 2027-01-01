@@ -246,6 +246,10 @@ def _utf16(text: str) -> bytes:
     return text.encode("utf-16le") + b"\x00\x00"
 
 
+# every event that holds a name, a path or a comment; 199, the version, is ASCII in every project
+TEXTS = frozenset({*range(192, 199), *range(200, 208), 231, 239, 241})
+
+
 def _encode_varint(n: int) -> bytes:
     out = bytearray()
     size = n
@@ -518,7 +522,23 @@ class Flp:
                 raise FlpError(f"{p.name} is not a whole zip file: {exc}") from None
         return cls.parse(raw)
 
+    def _single_bytes(self) -> bool:
+        """FL Studio 11 and older write text in single bytes, later ones in UTF-16."""
+        found = re.match(r"(\d+)\.(\d+)", self.version)
+        return found is not None and (int(found[1]), int(found[2])) < (11, 5)
+
     def dumps(self) -> bytes:
+        old = self._single_bytes()
+        for e in self.events:  # what was written here or comes from a project of another version
+            if e.raw is None and e.data and e.id in TEXTS:
+                text = _text(e.data)
+                single = text.encode("cp1252", "replace")
+                if old and e.id == SAMPLE_PATH and single.decode("cp1252") != text:
+                    raise FlpError(
+                        f"a project of FL Studio {self.version} cannot hold the path {text!r}: "
+                        "save it once in a newer FL Studio"
+                    )
+                e.data = single + b"\0" if old else _utf16(text)
         body = b"".join(e.encode() for e in self.events)
         return self.header + b"FLdt" + struct.pack("<I", len(body)) + body
 
