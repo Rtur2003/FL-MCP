@@ -165,10 +165,19 @@ def test_new_patterns_clone_the_structure_flp_wrote():
     }
 
 
-def test_a_template_without_a_seed_pattern_is_explained():
+def test_patterns_go_into_a_project_with_none_to_copy():
+    """The Empty template of FL has no pattern, most of its demos only ones without a name."""
     p = Flp.parse(template(seed=False))
-    with pytest.raises(FlpError, match="named pattern that contains a note"):
-        p.put_pattern(2, [], "x")
+    had = p.patterns()
+    p.put_pattern(2, [note_record(0, 24, 60, 0, 90)], "Verse", (10, 20, 30))
+    p.put_pattern(3, [note_record(0, 24, 62, 0, 90)] * 2, "Chorus")
+    back = Flp.parse(p.dumps())
+    assert back.patterns() == {
+        **had,
+        2: {"name": "Verse", "notes": 1},
+        3: {"name": "Chorus", "notes": 2},
+    }
+    assert [c.name for c in back.channels()] == [c.name for c in p.channels()]
 
 
 def test_playlist_modes():
@@ -289,10 +298,11 @@ def test_build_override_and_errors(tmp_path):
     assert report["channels"] == {"kick": 2, "bass": 0}
     with pytest.raises(FlpError, match="out of range"):
         build(src, plan, tmp_path / "o2.flp", {"kick": 9})
-    src.write_bytes(template(seed=False))
-    with pytest.raises(FlpError, match="named pattern"):
-        build(src, plan, tmp_path / "o3.flp")
-    assert not (tmp_path / "o3.flp").exists()
+    assert not (tmp_path / "o2.flp").exists()
+    src.write_bytes(template(seed=False, clips=0))
+    had = len(Flp.open(src).patterns())
+    build(src, plan, tmp_path / "o3.flp")
+    assert len(Flp.open(tmp_path / "o3.flp").patterns()) == had + len(plan.patterns)
 
 
 def test_build_replace_mode_drops_the_templates_demo_clips(tmp_path):

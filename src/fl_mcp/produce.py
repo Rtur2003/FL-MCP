@@ -340,7 +340,8 @@ def _template_dirs() -> list[Path]:
 
 
 def discover_templates(limit: int = 40) -> list[dict[str, Any]]:
-    """Find valid .flp templates on disk and report which ones are ready for flp.build()."""
+    """Find valid .flp templates on disk. A ready one has clips and a named pattern with notes, so
+    it is a piece to build on; `flp.build()` takes the others too."""
     found: list[dict[str, Any]] = []
     seen: set[Path] = set()
     for root in _template_dirs():

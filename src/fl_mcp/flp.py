@@ -956,32 +956,26 @@ class Flp:
         notes: list[bytes],
         name: str,
         color: tuple[int, int, int] | None = None,
-        *,
-        synthesize: bool = False,
-        force_synthesize: bool = False,
     ) -> None:
-        """Set a pattern's notes and name; patterns that do not exist yet are cloned from a seed."""
+        """Set a pattern's notes and name. One that does not exist yet is cloned from a named
+        pattern with notes, or written from nothing in a project without one."""
         blob = b"".join(sorted(notes, key=lambda n: struct.unpack_from("<I", n)[0]))
         blocks = self._pattern_blocks()
         if iid not in blocks:
             seed = self._seed_pattern()
             if seed is None:
-                if force_synthesize or (synthesize and not blocks):
-                    anchor = next(
-                        (idx for idx, ev in enumerate(self.events) if ev.id in (NEW_ARR, PLAYLIST)),
-                        len(self.events),
-                    )
-                    col = color or (153, 153, 153)
-                    self.events[anchor:anchor] = [
-                        Event(NEW_PAT, struct.pack("<H", iid)),
-                        Event(PAT_COLOR, bytes([*col, 0])),
-                        Event(PAT_NAME, _utf16(name)),
-                        Event(NOTES, blob),
-                    ]
-                    return
-                raise FlpError(
-                    "the template needs one named pattern that contains a note to build on"
+                anchor = next(
+                    (idx for idx, ev in enumerate(self.events) if ev.id in (NEW_ARR, PLAYLIST)),
+                    len(self.events),
                 )
+                col = color or (153, 153, 153)
+                self.events[anchor:anchor] = [
+                    Event(NEW_PAT, struct.pack("<H", iid)),
+                    Event(PAT_COLOR, bytes([*col, 0])),
+                    Event(PAT_NAME, _utf16(name)),
+                    Event(NOTES, blob),
+                ]
+                return
             self._clone_pattern(seed, iid)
             blocks = self._pattern_blocks()
         wrote_notes = False
@@ -3018,13 +3012,11 @@ def build(
     playlist: str = "append",
     sounds: dict[str, str] | None = None,
     inserts: bool = True,
-    blank: bool = False,
 ) -> dict:
     """Write `out` = template + the plan's patterns and playlist. The template is never changed.
 
     sounds maps a role to a sample (.wav/.ogg), plugin preset (.fst), or SoundFont (.sf2):
-    that role gets its own channel on a free mixer insert (unless inserts is False). `blank`: the
-    template is an empty project, with no pattern to make the others after."""
+    that role gets its own channel on a free mixer insert (unless inserts is False)."""
     from fl_mcp.produce import GROUP_COLORS, detect_roles
 
     flp = Flp.open(template)
@@ -3097,8 +3089,6 @@ def build(
             notes,
             pat.name,
             tuple(int(hexcolor[k : k + 2], 16) for k in (0, 2, 4)),
-            synthesize=True,
-            force_synthesize=blank,
         )
     flp.set_tempo(plan.bpm)
     written = flp.set_playlist(
@@ -3441,7 +3431,7 @@ def build_from_score(
                     sec_notes.append(note_record(rel_tk, d_tk, int(pitch), iid, int(vel)))
         if sec_notes:
             pat_iid += 1
-            flp.put_pattern(pat_iid, sec_notes, s_name, force_synthesize=True)
+            flp.put_pattern(pat_iid, sec_notes, s_name)
             clips.append((s_start_tk, pat_iid, s_len_tk, 1))
 
     if clips or audio_specs:

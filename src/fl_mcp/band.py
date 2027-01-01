@@ -361,7 +361,6 @@ def export(
         override,
         playlist if template else "replace",
         files or None,
-        blank=template is None,
     )
     song = flp.Flp.parse(Path(out).read_bytes())
     begins = _begins(song, parts, report["clips"])

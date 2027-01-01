@@ -153,7 +153,7 @@ def build_calibration_flp(
         proj.rename_insert(insert, name)
 
     total_ticks = int(round((0.5 + len(channel_specs) * step_s + 1.0) * ticks_per_sec))
-    proj.put_pattern(1, notes, "Calibration", force_synthesize=True)
+    proj.put_pattern(1, notes, "Calibration")
     proj.set_playlist([(0, 1, total_ticks, 1)], mode="replace", synthesize=True)
     proj.set_end_marker(total_ticks, create=True)
 
