@@ -11,6 +11,7 @@ import soundfile as sf
 from fl_mcp import oneshot, selftest
 from fl_mcp.bridge import SCRIPT_VERSION, FLError
 from tests import flpgen
+from tests.test_fl26_script import rig
 
 
 @pytest.fixture
@@ -531,3 +532,44 @@ def test_a_song_of_its_own_is_written_rendered_and_mastered(fl, monkeypatch, tmp
     late, result["final"]["lufs_i"] = 0.05, -16.0
     checks = by_name(selftest.run(fl.call, renders=True))
     assert checks["hidden render"]["status"] == checks["mastering"]["status"] == "fail"
+
+
+def slots(monkeypatch, api, was=False, name="Fruity Reeverb 2"):
+    r = rig(monkeypatch, api)
+    r.fake.tracks[1]["slots"] = {0: name}
+    r.fake.params[("m", 1, 0)] = [["Wet", 0.3, "%"]]
+    r.fake.slot_ctrl[(1, 0)] = {"muted": was, "mix": 1.0, "auto": True}
+    r.run = selftest.Run(r.call)
+    r.run.lists()
+    return r
+
+
+@pytest.mark.parametrize("api", (37, 46))
+@pytest.mark.parametrize("was", (False, True))
+def test_an_effect_is_switched_and_left_as_it_was(monkeypatch, api, was):
+    r = slots(monkeypatch, api, was)
+    assert "the effect of track 1 slot 0 switched and set back" in r.run.effect_slots()
+    assert r.fake.slot_ctrl[(1, 0)]["muted"] is was
+    assert ("set", 1, 0, int(was)) in r.fake.mute_calls or api < 46
+
+
+def test_a_switch_read_the_wrong_way_round_is_named_and_not_used(monkeypatch):
+    r = slots(monkeypatch, 46)
+    monkeypatch.setattr(r.script, "_slot_sense", bool)
+    with pytest.raises(RuntimeError, match="the script reads muted=1, FL muted=0"):
+        r.run.effect_slots()
+    assert not [c for c in r.fake.mute_calls if c[0] == "set"]
+
+
+def test_a_switch_that_does_nothing_is_named(monkeypatch):
+    r = slots(monkeypatch, 46)
+    monkeypatch.setattr(r.script, "_slot_mute_set", lambda *a: None)
+    with pytest.raises(RuntimeError, match="switched the effect of track 1 slot 0 off"):
+        r.run.effect_slots()
+
+
+def test_no_effect_is_switched_while_the_song_plays(monkeypatch):
+    r = slots(monkeypatch, 46, name="Fruity Limiter")
+    r.call({"o": "tr", "a": "play"})
+    assert "while the song stands" in r.run.effect_slots()
+    assert not [c for c in r.fake.mute_calls if c[0] == "set"]

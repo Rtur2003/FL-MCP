@@ -548,6 +548,59 @@ class Run:
         self.ctx["params"] = listing
         return f"{pick['plugin']} ({where} {pick['idx']}): {len(listing['rows'])} parameters shown"
 
+    def effect_slots(self) -> str:
+        """The slots each mixer track holds, and the switch of one effect there and back.
+
+        From FL 26.2 on FL answers 1 for an effect that is on, where the script says muted: both
+        are read, so a switch that works the other way round is seen."""
+        tracks = self.call({"o": "call", "c": [["mixer.trackCount"]]})[0] - 1
+        ask = [["mixer.getSlotCount", i] for i in range(min(tracks, 64))]
+        try:
+            held = self.call({"o": "call", "c": ask})
+        except Exception:  # before FL 26.2 every track has the same number
+            held = []
+        told = self.call({"o": "probe"})["n_slots"]
+        if held and told > min(held):
+            raise RuntimeError(f"a track holds {min(held)} slots, the script counts on {told}")
+        count = f"{min(held)} to {max(held)} slots on a track" if held else f"{told} slots"
+        cols = self.ctx["plugins"]["cols"]
+        rows = [dict(zip(cols, r, strict=False)) for r in self.ctx["plugins"]["rows"]]
+        found = sorted((r["idx"] == 0, r["idx"], r["slot"]) for r in rows if r["at"] == "m")
+        if not found:
+            return f"{count}; no effect in the project to switch"
+        if self.call({"o": "status"})["play"]:
+            return f"{count}; an effect is switched only while the song stands"
+        _, i, slot = found[0]
+        at = {"o": "param", "t": "mixer", "i": i, "s": slot}
+
+        def state() -> tuple[int, int]:
+            by_slot = {r[0]: r[2] for r in self.call({**at, "a": "io"})["fx_slots"]}
+            muted = by_slot[slot]
+            own = [["mixer.getPluginMuteState", i, slot]]
+            return muted, 1 - self.call({"o": "call", "c": own})[0] if held else muted
+
+        was, own = state()
+        if was != own:  # nothing is switched by a script that reads the switch wrongly
+            raise RuntimeError(
+                f"track {i} slot {slot}: the script reads muted={was}, FL muted={own}"
+            )
+        try:
+            self.call({**at, "p": "fl:mute", "v": 1 - was})
+            time.sleep(0.1)
+            now = state()
+        finally:
+            self.call({**at, "p": "fl:mute", "v": was})
+        time.sleep(0.1)
+        left = state()
+        if left != (was, was):
+            raise RuntimeError(f"track {i} slot {slot} was left {'muted' if left[1] else 'on'}")
+        if now != (1 - was, 1 - was):
+            raise RuntimeError(
+                f"switched the effect of track {i} slot {slot} {'on' if was else 'off'}: the "
+                f"script reads muted={now[0]}, FL muted={now[1]}; it is set back"
+            )
+        return f"{count}; the effect of track {i} slot {slot} switched and set back"
+
     def plugin_units(self) -> str:
         where, index, slot = self.ctx.get("plugin", (None, None, None))
         if where is None or "params" not in self.ctx:
@@ -739,6 +792,7 @@ def run(call: Call, deep: str | None = None, renders: bool = False) -> dict[str,
             "mixer laws",
             "meter scale",
             "plugin params",
+            "effect slots",
         ):
             t.results.append({"check": name, "status": SKIP, "detail": "no link to FL", "ms": 0})
     else:
@@ -754,6 +808,7 @@ def run(call: Call, deep: str | None = None, renders: bool = False) -> dict[str,
         t.check("mixer laws", t.mixer_laws if "mixer" in t.ctx else _skip("lists failed"))
         t.check("meter scale", lambda: t.meter_scale(bool(deep)))
         t.check("plugin params", t.plugin_params if "plugins" in t.ctx else _skip("lists failed"))
+        t.check("effect slots", t.effect_slots if "plugins" in t.ctx else _skip("lists failed"))
         t.check("plugin real units", t.plugin_units)
         t.check("plugin presets", t.presets)
         t.check("windows", t.windows)

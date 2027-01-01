@@ -50,6 +50,7 @@ Work with care:
 - **Earlier versions of a project**: `fl_produce action=diff template=<song.flp>` lists FL's backups and autosaves, the copies made before edits and the numbered saves, each with what changed after it. `plan="restore 2"` brings one back as a new file.
 - **`FL_MCP_ALLOWED_DIRS`** keeps the tools to the folders you name.
 - **`fl-mcp selftest --render`** writes a small song, renders it in a hidden FL Studio and masters it, and compares what comes out with what was asked for.
+- **`fl-mcp selftest` checks the effect slots** (`effect slots`): how many each mixer track holds, and one effect switched and set back, read both by the script and by FL. Nothing is switched while the song plays.
 - A `transcribe` playbook, so there are 19.
 
 ### Changed
