@@ -16,16 +16,28 @@ PLACES = 3
 
 
 def _mono(np: Any, x: Any) -> Any:
-    """One channel to line two versions up: the middle, or the side when the middle cancels."""
     x = np.asarray(x)
-    if x.ndim == 1:
-        return x.astype("float64")
-    mid = x.mean(axis=1, dtype="float64")
-    if x.shape[1] > 1:
-        side = (x[:, 0].astype("float64") - x[:, 1]) * 0.5
-        if float(np.square(side).sum()) > float(np.square(mid).sum()) * 1.01:
-            return side
-    return mid
+    return x.astype("float64") if x.ndim == 1 else x.mean(axis=1, dtype="float64")
+
+
+def _side(np: Any, x: Any) -> Any:
+    x = np.asarray(x)
+    if x.ndim == 1 or x.shape[1] < 2:
+        return None
+    return (x[:, 0].astype("float64") - x[:, 1]) * 0.5
+
+
+def _read_as_side(np: Any, a: Any, b: Any) -> bool:
+    """Both versions read as the side only when one of them has no middle: one choice for
+    both, so a change of width or level stays the same signal."""
+    sa, sb = _side(np, a), _side(np, b)
+    if sa is None or sb is None or not len(sa) or not len(sb):
+        return False
+    ea, eb = float(np.square(sa).sum()), float(np.square(sb).sum())
+    if ea <= 0.0 or eb <= 0.0:
+        return False
+    ma, mb = _mono(np, a), _mono(np, b)
+    return min(float(np.square(ma).sum()) / ea, float(np.square(mb).sum()) / eb) < 0.01
 
 
 def _shift(np: Any, a: Any, b: Any, fs: int) -> tuple[int, float]:
@@ -34,7 +46,11 @@ def _shift(np: Any, a: Any, b: Any, fs: int) -> tuple[int, float]:
 
     reach = round(FARTHEST_S * fs)
     n = min(len(a), len(b), 60 * fs) + reach
-    ma, mb = _mono(np, a[:n]), _mono(np, b[:n])
+    a, b = a[:n], b[:n]
+    if _read_as_side(np, a, b):
+        ma, mb = _side(np, a), _side(np, b)
+    else:
+        ma, mb = _mono(np, a), _mono(np, b)
     if not len(ma) or not len(mb):
         return 0, 0.0
     cross = signal.correlate(ma, mb, method="fft")

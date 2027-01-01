@@ -138,3 +138,14 @@ def test_a_silent_file_is_named_as_silent(file):
     quiet = np.zeros((2 * FS, 2))
     with pytest.raises(ValueError, match="one of the files is silent"):
         abtest.ab(file("b.wav", quiet), file("a.wav", quiet))
+
+
+def test_a_change_of_stereo_width_lines_up_the_same_piece():
+    fs = 8000
+    rng = np.random.default_rng(17)
+    m = rng.normal(size=3 * fs) * 0.1
+    s = rng.normal(size=3 * fs) * 0.1
+    a = np.stack([m + 0.9 * s, m - 0.9 * s], axis=1)
+    b = np.stack([m + 1.1 * s, m - 1.1 * s], axis=1)
+    late, alike = abtest._shift(np, a.astype("float32"), b.astype("float32"), fs)
+    assert late == 0 and alike == pytest.approx(1.0, abs=0.01)
