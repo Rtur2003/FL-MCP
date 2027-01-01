@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from fl_mcp import flp, flpdiff
+from fl_mcp import flp, flpdiff, graft
 from fl_mcp.flp import Event, Flp, FlpError, build, note_record
 from fl_mcp.music import compose
 from fl_mcp.music import theory as th
@@ -165,10 +165,19 @@ def test_new_patterns_clone_the_structure_flp_wrote():
     }
 
 
-def test_a_template_without_a_seed_pattern_is_explained():
+def test_patterns_go_into_a_project_with_none_to_copy():
+    """The Empty template of FL has no pattern, most of its demos only ones without a name."""
     p = Flp.parse(template(seed=False))
-    with pytest.raises(FlpError, match="named pattern that contains a note"):
-        p.put_pattern(2, [], "x")
+    had = p.patterns()
+    p.put_pattern(2, [note_record(0, 24, 60, 0, 90)], "Verse", (10, 20, 30))
+    p.put_pattern(3, [note_record(0, 24, 62, 0, 90)] * 2, "Chorus")
+    back = Flp.parse(p.dumps())
+    assert back.patterns() == {
+        **had,
+        2: {"name": "Verse", "notes": 1},
+        3: {"name": "Chorus", "notes": 2},
+    }
+    assert [c.name for c in back.channels()] == [c.name for c in p.channels()]
 
 
 def test_playlist_modes():
@@ -289,10 +298,11 @@ def test_build_override_and_errors(tmp_path):
     assert report["channels"] == {"kick": 2, "bass": 0}
     with pytest.raises(FlpError, match="out of range"):
         build(src, plan, tmp_path / "o2.flp", {"kick": 9})
-    src.write_bytes(template(seed=False))
-    with pytest.raises(FlpError, match="named pattern"):
-        build(src, plan, tmp_path / "o3.flp")
-    assert not (tmp_path / "o3.flp").exists()
+    assert not (tmp_path / "o2.flp").exists()
+    src.write_bytes(template(seed=False, clips=0))
+    had = len(Flp.open(src).patterns())
+    build(src, plan, tmp_path / "o3.flp")
+    assert len(Flp.open(tmp_path / "o3.flp").patterns()) == had + len(plan.patterns)
 
 
 def test_build_replace_mode_drops_the_templates_demo_clips(tmp_path):
@@ -558,7 +568,10 @@ def test_fl2025_event_172_80_byte_playlist_and_16bit_routing(tmp_path):
 
 
 def _make_fst(
-    plugin: str = "3x Osc", name: str = "Warm Lead", sf2_path: str | None = None
+    plugin: str = "3x Osc",
+    name: str = "Warm Lead",
+    sf2_path: str | None = None,
+    params: bytes = b"\x01\x02\x03\x04",
 ) -> bytes:
     ev = [
         Event(201, txt(plugin)),
@@ -571,7 +584,7 @@ def _make_fst(
         blob = bytes(56) + flp._encode_varint(len(raw_path)) + raw_path + b"\x00\x00\x01\x02"
         ev.append(Event(213, blob))
     else:
-        ev.append(Event(213, b"\x01\x02\x03\x04"))
+        ev.append(Event(213, params))
     body = b"".join(e.encode() for e in ev)
     return (
         b"FLhd"
@@ -599,7 +612,7 @@ def test_read_fst_add_plugin_and_soundfont_patching(tmp_path):
 
     bad_file = tmp_path / "song.flp"
     bad_file.write_bytes(template())
-    with pytest.raises(FlpError, match=r"expected \.fst format 48"):
+    with pytest.raises(FlpError, match="no preset of a plugin or a channel"):
         flp.read_fst(bad_file)
 
     proj = Flp.parse(template())
@@ -1126,6 +1139,175 @@ def test_an_eq_and_a_compressor_say_what_was_measured_in_fl():
         flp.compressor_state(threshold_db=-20, ratio=0.5)
 
 
+def one_slot():
+    """A project as FL 26.2 writes it, with inserts that have a single effect slot."""
+    p = Flp.parse(template(version="26.1.99.5772", inserts=4, sampler=True))
+    for k in reversed(range(len(p.events))):
+        e = p.events[k]
+        if e.id == flp.INSERT_FLAGS:
+            p.events.insert(k + 1, Event(flp.INSERT_SLOTS, b"\x01"))
+        elif e.id == flp.SLOT_END and e.data != b"\0\0":
+            del p.events[k]
+    return Flp.parse(p.dumps())
+
+
+def slots_of(p, insert):
+    """How many slots an insert says it has, and the numbers of those it has."""
+    block = _insert_events(p, insert)
+    said = [e.data[0] for e in block if e.id == flp.INSERT_SLOTS]
+    return said, [struct.unpack("<H", e.data)[0] for e in block if e.id == flp.SLOT_END]
+
+
+def test_an_insert_of_fl_26_with_one_slot_gets_ten_when_an_effect_needs_them():
+    p = one_slot()
+    assert slots_of(p, 2) == ([1], [0])
+    for n in range(3):
+        assert p.set_insert_effect(2, f"Effect {n}", b"x") == n
+    back = Flp.parse(p.dumps())
+    assert slots_of(back, 2) == ([10], list(range(10)))
+    assert slots_of(back, 1) == ([1], [0])  # the others stay as they were
+    assert [s for _, s in back.free_slots(2)] == list(range(3, 10))
+
+
+def test_looking_for_free_slots_changes_nothing():
+    p = one_slot()
+    before = p.dumps()
+    assert [s for _, s in p.free_slots(2)] == list(range(10))
+    assert p.dumps() == before
+    p.fill_slot(2, 4, "Effect", b"x")
+    back = Flp.parse(p.dumps())
+    assert slots_of(back, 2) == ([10], list(range(10)))
+    assert [s for _, s in back.free_slots(2)] == [0, 1, 2, 3, 5, 6, 7, 8, 9]
+
+
+@pytest.mark.parametrize(
+    "version, spell",
+    [("11.1.1", "cp1252"), ("12.5.0.59", "utf-16le"), ("26.1.99.5772", "utf-16le")],
+)
+def test_names_and_paths_are_spelled_as_the_version_of_the_project_does(version, spell):
+    p = Flp.parse(template(version=version, sampler=True))
+    p.add_sampler("Hit", "C:/x/hit.wav", 0, (1, 2, 3))
+    p.put_pattern(9, [note_record(0, 24, 60, 0, 90)], "Verse")
+    p.add_marker(384, "Drop")
+    back = Flp.parse(p.dumps())
+    texts = {e.data for e in back.events if e.id >= 192}
+    for name in ("Hit", "Verse", "Drop"):
+        assert f"{name}\0".encode(spell) in texts
+    path = next(e.data for e in reversed(back.events) if e.id == flp.SAMPLE_PATH)
+    assert path.decode(spell).rstrip("\0").endswith("hit.wav")
+    assert back.version == version and back.dumps() == p.dumps()
+
+
+def test_a_path_an_old_project_cannot_spell_is_refused():
+    p = Flp.parse(template(version="11.1.1", sampler=True))
+    p.add_sampler("Hit", "C:/\u015fark\u0131/hit.wav", 0, (1, 2, 3))
+    with pytest.raises(FlpError, match="save it once in a newer FL Studio"):
+        p.dumps()
+
+
+def test_a_sound_of_an_old_project_is_spelled_anew_in_a_new_one(tmp_path):
+    old = Flp.parse(template(version="11.1.1", channels=("Harmor", "Bass")))
+    for e in old.events:
+        e.raw = None
+    (tmp_path / "old.flp").write_bytes(old.dumps())
+    assert b"Harmor\0" in old.dumps()
+    p = Flp.parse(template(version="26.1.99.5772", inserts=3))
+    graft.channel(p, f"{tmp_path / 'old.flp'}#0", graft.Donors(), "Lead", 1)
+    assert b"Harmor\0" not in p.dumps() and "Harmor\0".encode("utf-16le") in p.dumps()
+
+
+def second_shown(**kw):
+    """A project that FL opens with its second arrangement, which is empty."""
+    p = Flp.parse(template(version="25.2.5.5319", inserts=3, sampler=True, **kw))
+    p.events.append(Event(flp.CURRENT_ARR, b"\x01\x00"))
+    p = Flp.parse(p.dumps())
+    assert p.current_arrangement() == 1
+    return p
+
+
+def test_clips_and_markers_go_into_the_arrangement_fl_opens():
+    p = second_shown()
+    first = p.playlist_items(0)
+    pattern = next(iter(p.patterns()))
+    p.set_playlist([(0, pattern, 768, 3)], mode="replace", synthesize=True)
+    p.add_audio_clip("C:/a.wav", 384, 384, 4)
+    p.add_marker(384, "Drop")
+    p.set_end_marker(1152)
+    back = Flp.parse(p.dumps())
+    assert back.playlist_items(0) == first and back.markers(0) == []
+    assert [c["position"] for c in back.playlist_items(1)] == [0, 384]
+    assert [m["name"] for m in back.markers(1)] == ["Drop", "end"]
+
+
+def test_a_check_looks_at_the_arrangement_fl_opens():
+    p = second_shown()
+    assert p.playlist_items(0) and p.verify()["playlist_items"] == 0
+    assert p.summary()["playlist_items"] == 0
+    pattern = next(iter(p.patterns()))
+    p.set_playlist([(0, pattern, 4 * 4 * p.ppq, 3)], mode="replace", synthesize=True)
+    assert p.verify()["bars"] == 4.0 and p.summary()["playlist_items"] == 1
+
+
+def before_arrangements(version, slots=True):
+    """A project as FL 12 and older wrote it: no arrangements, so the playlist, its tracks and
+    the mixer follow the last channel. FL 11 has no events for empty effect slots either."""
+    p = Flp.parse(template(version=version, inserts=3, sampler=True))
+    gone = {flp.NEW_ARR, 241} | (set() if slots else {flp.SLOT_END})
+    p.events = [e for e in p.events if e.id not in gone]
+    second = [k for k, e in enumerate(p.events) if e.id == flp.PLAYLIST][1:]
+    p.events = [e for k, e in enumerate(p.events) if k not in second]
+    return Flp.parse(p.dumps())
+
+
+def test_a_copy_of_the_last_channel_of_an_old_project_leaves_the_mixer_out():
+    p = before_arrangements("12.3.0.72")
+    last = max(c.iid for c in p.channels())
+    start, stop = p._channel_spans()[last]
+    held = {e.id for e in p.events[start:stop]}
+    assert not held & {flp.PLAYLIST, flp.TRACK_DATA, flp.INSERT_FLAGS, flp.INIT_EVENTS}
+    inserts = p.last_insert()
+    p.add_sampler("New", "C:/new.wav", 1)
+    back = Flp.parse(p.dumps())
+    assert back.last_insert() == inserts
+    assert sum(e.id == flp.PLAYLIST for e in back.events) == 1
+    assert "New" in {c.name for c in back.channels()}
+
+
+def test_an_effect_in_a_project_of_fl_11_says_why_it_cannot_be_written():
+    p = before_arrangements("11.0.3", slots=False)
+    with pytest.raises(FlpError, match="saved by FL Studio 11.0.3.*save it once in a newer"):
+        p.set_insert_eq(1, [{"hz": 300, "db": -2}])
+
+
+def test_an_old_project_with_an_empty_playlist_has_no_event_for_it():
+    """FL 11.1.1 wrote its 53 render tests without event 233; where there are clips, the event
+    stands right before the tracks."""
+    p = Flp.parse(template(version="11.1.1", sampler=True))
+    p.events = [e for e in p.events if e.id not in (flp.PLAYLIST, flp.NEW_ARR, 241)]
+    if p.first(flp.TRACK_DATA) is None:
+        p.events.append(Event(flp.TRACK_DATA, struct.pack("<I", 1) + bytes(62)))
+    raw = p.dumps()
+    p = Flp.parse(raw)
+    assert p.dumps() == raw
+    assert p.playlist_items() == [] and p.markers() == [] and p.muted_tracks() is not None
+    assert p.verify()["bars"] == 0
+    pattern = next(iter(p.patterns()))
+    assert p.set_playlist([(0, pattern, 384, 1)], mode="replace") == 1
+    back = Flp.parse(p.dumps())
+    assert [c["pattern"] for c in back.playlist_items()] == [pattern]
+    ids = [e.id for e in back.events]
+    assert ids.index(flp.TRACK_DATA) == ids.index(flp.PLAYLIST) + 1
+
+
+def test_new_inserts_of_an_fl_26_project_say_how_many_slots_they_have():
+    p = one_slot()
+    have = p.last_insert()
+    assert p.add_inserts(have + 3)
+    for insert in range(have + 4):
+        said, slots = slots_of(p, insert)
+        assert said == [len(slots)], insert
+
+
 def test_an_effect_takes_the_first_free_slot_and_is_changed_after_that():
     p = Flp.parse(template(version="25.2.5.5319", inserts=3))
     before = [e.encode() for e in _insert_events(p, 1)]
@@ -1203,3 +1385,134 @@ def test_a_channel_can_be_switched_off(tmp_path):
     assert [x.data for x in p.events[s:e] if x.id == flp.CHAN_ENABLED] == [b"\x00"]
     with pytest.raises(FlpError, match="not found"):
         p.set_channel_enabled(99, True)
+
+
+def test_a_new_channel_is_on_though_the_one_it_is_made_after_is_off(tmp_path):
+    """A template keeps its Sampler switched off, so that it does not click. Every channel made
+    after it was off as well: the render was silent, without a word about it."""
+    donor = Flp.parse(template(version="25.2.5.5319", sampler=True))
+    donor.set_channel_enabled(3, False)
+    p = Flp.parse(donor.dumps())
+    made = [
+        p.add_sampler("Kick", "/s/k.wav", insert=1),
+        p.add_sampler_from_donor(donor, "Snare", "/s/s.wav", insert=2),
+        p.add_audio_clip("a.wav", 0, 96, 1),
+    ]
+    p = Flp.parse(p.dumps())
+    spans = p._channel_spans()
+    assert [p._is_on(*spans[iid]) for iid in [3, *made]] == [False, True, True, True]
+
+
+def test_a_new_sampler_leaves_the_arpeggio_and_the_root_note_of_its_seed_behind():
+    raw = template(version="25.2.5.5319", sampler=True)
+    for size in (125, 168):  # FL 20 writes a shorter event
+        p = Flp.parse(raw)
+        start, end = p._channel_spans()[3]
+        p.events[start:end] = [
+            Event(flp.CHAN_PARAMS, bytes([9]) * size) if e.id == flp.CHAN_PARAMS else e
+            for e in p.events[start:end]
+        ]
+        if not any(e.id == flp.CHAN_PARAMS for e in p.events[start:end]):
+            p.events.insert(end, Event(flp.CHAN_PARAMS, bytes([9]) * size))
+        made = p.add_sampler("Kick", "/s/k.wav")
+        states = [e.data for e in p.events[slice(*p._channel_spans()[made])] if e.id == 215]
+        assert states == [flp.SAMPLER_DEFAULTS[:size]]
+
+
+def test_a_channel_that_is_off_but_has_notes_is_named():
+    p = Flp.parse(template(sampler=True))
+    p.set_channel_enabled(3, False)
+    assert p.silence_causes() == []  # it has no notes
+    p.set_channel_enabled(0, False)
+    assert p.silence_causes() == ["switched-off channels stay silent: Kick"]
+
+
+def test_bars_and_seconds_follow_the_time_signature_and_the_tempo():
+    p = Flp.parse(template(clips=0))
+    bar = 4 * p.ppq
+    p.set_playlist([(k * bar, 1, bar, 1) for k in range(8)])
+    assert p.next_bar(bar + 1) == 2 * bar and p.next_bar(2 * bar) == 2 * bar
+    assert p.verify()["bars"] == 8 and p.verify()["duration_s"] == 16.0
+    p.add_marker(4 * bar, "waltz", mode=8, ts_num=3, ts_den=4)
+    three = 3 * p.ppq
+    assert p.next_bar(4 * bar + 1) == 4 * bar + three
+    assert p.next_bar(3 * bar + 1) == 4 * bar
+    assert p.bars_at(4 * bar + 2 * three) == 6
+    assert p.verify()["bars"] == round(4 + 16 / 3, 2)
+    p.set_tempo_map([(0, 120.0), (4 * bar, 60.0)])
+    assert p.tempo_steps()[-1] == (4 * bar, 60.0)
+    # the last note ends one beat into the last bar: 4 bars of 2 s, then 13 beats of 1 s
+    assert p.song_seconds() == pytest.approx(8 + 12 + 0.25, abs=0.01)
+
+
+def test_a_time_signature_fl_cannot_hold_is_refused():
+    p = Flp.parse(template(clips=0))
+    for num, den in ((17, 8), (0, 4), (4, 3), (4, 32)):
+        with pytest.raises(FlpError, match=f"invalid time signature {num}/{den}"):
+            p.add_marker(0, "odd", mode=8, ts_num=num, ts_den=den)
+    assert p.signatures() == [(0, 4, 4)]
+
+
+def test_the_length_of_a_song_stops_at_its_end_marker_and_needs_a_playlist():
+    p = Flp.parse(template(clips=4))
+    p.set_song_mode(True)
+    whole = p.song_seconds()
+    assert whole == pytest.approx(6 + 0.125)  # three bars and the 24 ticks of the last note
+    p.set_end_marker(2 * 4 * p.ppq)
+    assert p.song_seconds() == 4.0
+    p.set_song_mode(False)
+    assert p.song_seconds() is None
+
+
+def test_the_soundfont_preset_is_looked_for_in_fl_folders_only(monkeypatch, tmp_path):
+    """The install folder can be the user's home; walking it took minutes."""
+    user, home = tmp_path / "Image-Line" / "FL Studio", tmp_path / "home"
+    monkeypatch.setenv("FL_MCP_FL_USER_DIR", str(user))
+    monkeypatch.setattr(flp.paths, "fl_install_dirs", lambda: [home])
+    stray = home / "Downloads" / "SoundFont Player.fst"
+    stray.parent.mkdir(parents=True)
+    stray.write_bytes(b"")
+    assert flp._find_soundfont_fst() is None
+    factory = home / "Data" / "Patches" / "Plugin database" / "Generators" / "Misc"
+    factory.mkdir(parents=True)
+    (factory / "SoundFont Player.fst").write_bytes(b"")
+    assert flp._find_soundfont_fst() == factory / "SoundFont Player.fst"
+    own = user / "Presets" / "Plugin database" / "Installed" / "Generators"
+    own.mkdir(parents=True)
+    (own / "Fruity soundfont player.fst").write_bytes(b"")
+    assert flp._find_soundfont_fst() == own / "Fruity soundfont player.fst"
+
+
+def test_a_write_that_fails_keeps_the_old_file(tmp_path, monkeypatch):
+    target = tmp_path / "melody.fsc"
+    flp.write_fsc(target, [[60, 0.0, 1.0, 100]])
+    before = target.read_bytes()
+
+    def refuse(*_args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "replace", refuse)
+    with pytest.raises(OSError):
+        flp.write_fsc(target, [[72, 0.0, 2.0, 50]])
+    assert target.read_bytes() == before
+    assert list(tmp_path.iterdir()) == [target]
+
+
+def test_zipped_loop_package_is_capped_and_stays_in_its_folder(tmp_path, monkeypatch):
+    import zipfile
+
+    project = template(clips=1)
+    escape = tmp_path / "escape.zip"
+    with zipfile.ZipFile(escape, "w") as zf:
+        zf.writestr("../project.flp", project)
+    with pytest.raises(FlpError, match="contains no .flp project"):
+        Flp.open(escape)
+
+    loop = tmp_path / "loop.zip"
+    with zipfile.ZipFile(loop, "w") as zf:
+        zf.writestr("project.flp", project)
+    monkeypatch.setattr(flp, "MAX_PACKED_PROJECT", len(project) - 1)
+    with pytest.raises(FlpError, match="larger than"):
+        Flp.open(loop)
+    monkeypatch.setattr(flp, "MAX_PACKED_PROJECT", len(project))
+    assert len(Flp.open(loop).playlist_items()) == 1

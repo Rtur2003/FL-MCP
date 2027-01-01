@@ -250,6 +250,8 @@ def _open_webview(url: str, *, title: str, width: int, height: int) -> str:
 
 
 def _http_json(url: str, method: str = "GET", timeout: float = 1.5) -> dict[str, Any] | None:
+    from fl_mcp.service_daemon import DIRECT
+
     req = urllib.request.Request(
         url,
         data=(b"{}" if method == "POST" else None),
@@ -258,7 +260,7 @@ def _http_json(url: str, method: str = "GET", timeout: float = 1.5) -> dict[str,
     if method == "POST":
         req.add_header("Content-Type", "application/json")
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with DIRECT.open(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))
             return data if isinstance(data, dict) else None
     except (urllib.error.URLError, TimeoutError, ValueError, OSError):
@@ -402,11 +404,11 @@ def _run_native_tk(url: str, *, host: str, port: int, runtime: dict[str, Any]) -
 
     def connect_all_clients() -> None:
         try:
-            from fl_mcp import clients
+            from fl_mcp import clients, service_daemon
 
-            results = clients.install_all(
-                source="local", transport="http", url=f"http://{host}:{port}/mcp"
-            )
+            # the service's address: this window may run on a port that is gone when it closes
+            url = str(service_daemon.service_status()["mcp_url"])
+            results = clients.install_all(source="local", transport="http", url=url)
             active = [r for r in results if r.get("ok") and not r.get("skipped")]
             skipped = [r for r in results if r.get("skipped")]
             errors = [r for r in results if not r.get("ok")]
@@ -828,6 +830,10 @@ def _ensure_stdio() -> None:
 def main(argv: list[str] | None = None) -> None:
     """Desktop App entrypoint supporting frozen ``--mcp`` / ``--cli`` dispatch."""
     raw = list(sys.argv[1:] if argv is None else argv)
+    if raw and raw[0] == "--midi-probe":
+        from fl_mcp._midi_probe import main as probe_main
+
+        raise SystemExit(probe_main(raw[1:]))
     if raw and raw[0] in ("--mcp", "--stdio"):
         from fl_mcp.server import serve as server_main
 

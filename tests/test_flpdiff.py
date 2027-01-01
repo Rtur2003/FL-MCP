@@ -97,8 +97,8 @@ def test_a_named_insert_keeps_its_number_when_the_ones_before_it_have_no_name(tm
     )
     assert flpdiff.diff(a, b)["mixer"] == {
         "changed": [
-            {"i": 1, "what": {"name": ["Piano", "Lead"]}},
-            {"i": 2, "what": {"name": ["", "Runs"]}},
+            {"i": 1, "name": "Lead", "what": {"name": ["Piano", "Lead"]}},
+            {"i": 2, "name": "Runs", "what": {"name": ["", "Runs"]}},
         ]
     }
 
@@ -244,3 +244,35 @@ def test_a_score_file_that_is_none_is_named_in_words(tmp_path):
         file.write_bytes(data)
         with pytest.raises(ValueError, match=f"song.json is {says}"):
             reference.inspect_score(file)
+
+
+def test_effects_and_plugin_settings_are_differences(tmp_path):
+    def with_reverb(p, wet=0.2):
+        p.patch_fruity_reeverb2(insert=2, wet=wet)
+
+    base = template(sampler=True, inserts=3)
+    a = _write(tmp_path, "a.flp", base)
+    b = _write(tmp_path, "b.flp", _edit(base, with_reverb))
+    c = _write(tmp_path, "c.flp", _edit(base, lambda p: with_reverb(p, 0.5)))
+    added = flpdiff.diff(a, b)["mixer"]["changed"][0]
+    assert added["i"] == 2 and added["what"]["effects"] == [[], ["Fruity Reeverb 2"]]
+    turned = flpdiff.diff(b, c)["mixer"]["changed"][0]
+    assert turned["what"]["settings"] == ["Fruity Reeverb 2"]
+
+
+def test_what_is_not_compared_is_counted_and_a_plain_save_is_the_same(tmp_path):
+    a = _write(tmp_path, "a.flp", template())
+
+    def saved_again(p):
+        p.events.append(flp.Event(237, b"later"))
+
+    def other(p):
+        p.events.append(flp.Event(199, b"?"))
+
+    assert flpdiff.diff(a, _write(tmp_path, "b.flp", _edit(template(), saved_again))) == {
+        "same": True
+    }
+    assert flpdiff.diff(a, _write(tmp_path, "c.flp", _edit(template(), other))) == {
+        "same": True,
+        "other_events": 1,
+    }

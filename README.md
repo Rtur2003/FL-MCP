@@ -8,8 +8,10 @@ MCP server for **FL Studio**. Any MCP client that can start a local server (Clau
 
 - **Local.** The server runs on your machine and talks to FL Studio through a virtual MIDI port. No cloud is involved in controlling FL.
 - **14 tools, about 4k tokens** for the whole list (a test holds the line). Flat schemas (no `$ref`/`anyOf`/`title`) and plain JSON results, so small and strict models can use them. An opt-in 15th tool, `fl_desk`, adds screen and keyboard control.
+- **A song finished while FL is closed.** Mix a saved project to role targets, master it to a loudness, cut a loop without a seam, or write the whole delivery (master, stems, MP3, MIDI, measurements): `fl_audio` renders in a hidden FL Studio, measures, corrects and renders again. Your project is never changed.
+- **It listens.** Drums, chords, bass and groove of a recording come back as notes; a drum loop becomes a project you can edit; presets are chosen by how they sound, not by their name.
 - **Beyond the API.** Where FL's scripting API stops (load a plugin, write notes, export audio, create channels), a ladder of other routes takes over: FL's own UI driven from inside FL, generated `.flp` projects, FL's command-line render, and the desktop. See `docs/CAPABILITIES.md`.
-- **Playbooks for every client.** 18 playbooks (drums, bass, arrangement, sound design, vocals, reference matching, mixing, mastering, delivery, review, careful editing and more) tell a model which calls to make, in what order, and which numbers to check. One source, four readers: the tool call `fl_api module=guide`, MCP resources, MCP prompts and Claude Code skills. A test fails when a playbook names a tool, action or parameter that does not exist.
+- **Playbooks for every client.** 19 playbooks (drums, bass, arrangement, sound design, vocals, reference matching, mixing, mastering, delivery, review, careful editing and more) tell a model which calls to make, in what order, and which numbers to check. One source, four readers: the tool call `fl_api module=guide`, MCP resources, MCP prompts and Claude Code skills. A test fails when a playbook names a tool, action or parameter that does not exist.
 - **Look before it happens.** `fl_transport action=draft value=1` stages every edit instead of applying it. You read the queue, drop what you do not want, then `apply` runs the rest under one checkpoint.
 - **Knows what you changed by hand.** FL Studio tells the controller script what changed, and the script tells its own edits from yours. `fl_status` returns `changed` once per client, so a model stops working from a picture of the project that is no longer true.
 - **Hears what plays.** `fl_mix action=listen` records the output for a few seconds while the project plays and returns loudness, crest, stereo width and a seven-band spectrum, with no render (the `listen` extra). Give it tracks and it hears each one alone and names the bands two of them crowd.
@@ -98,24 +100,24 @@ fl-mcp uninstall          # list what setup, onboard and service put here; --yes
 /plugin install fl-studio@fl-mcp
 ```
 
-The plugin starts the server and adds 18 skills, one per playbook (**setup**, **produce**, **compose**, **sample**, **mix**, **plugins**, **automation**, **drums**, **bass**, **arrange**, **sound**, **vocal**, **reference**, **master**, **deliver**, **review**, **safe**, **handoff**), and four subagents: `producer`, `mix-engineer`, `mastering-engineer` and a read-only `project-reviewer`. See `plugin/README.md`.
+The plugin starts the server and adds 19 skills, one per playbook (**setup**, **produce**, **compose**, **sample**, **transcribe**, **mix**, **plugins**, **automation**, **drums**, **bass**, **arrange**, **sound**, **vocal**, **reference**, **master**, **deliver**, **review**, **safe**, **handoff**), and four subagents: `producer`, `mix-engineer`, `mastering-engineer` and a read-only `project-reviewer`. See `plugin/README.md`.
 
 ## Tools
 
 | Tool | What it does |
 | --- | --- |
-| `fl_produce` | **Fast production.** Builds a genre-aware song plan, expands existing loops into sections (`arrange` keeping user melodies intact), exports MIDI, or writes full `.flp`/`.zip` projects (`flp`, `inspect` for `.flp/.zip/.fsc/.fst`); `audit` and `diff` read `.flp` files without FL; `edit` moves, cuts, mutes and places playlist clips and edits automation points of the open project |
+| `fl_produce` | **Fast production.** Builds a genre-aware song plan, expands existing loops into sections (`arrange` keeping user melodies intact), exports MIDI, or writes full `.flp`/`.zip` projects (`flp`, `inspect` for `.flp/.zip/.fsc/.fst`); `audit` and `diff` read `.flp` files without FL, and `diff` finds and restores earlier versions of a project; `score` builds a project from notes or from a drum loop; `edit` moves, cuts, mutes and places playlist clips and edits automation points of the open project |
 | `fl_mix` | `listen` measures loudness, stereo and spectrum of what plays, without a render; `doctor` finds issues; `fix` applies 1-call pan/HPF/mud EQ/clip protection; `meter` & `balance` drive faders; `bus` routes sends; `sidechain` keys a track's Fruity Limiter from another track (`targets='1->5'`); `chain` sets compressors/limiters/reverbs/delays by meaning |
-| `fl_audio` | **Audio & DSP.** BS.1770 loudness, active RMS, spectrum, stereo & advice; `render` (`wav/mp3/ogg/flac` + CLI `/M` `mid` & `/Z` `zip`); `transcribe` (BPM, key, F0 melody; `ops="hum"`: a hummed voice as notes); `separate` (a song into drums, bass, other and vocals); `masking` (which stem hides which in the ear's critical bands, with EQ cuts; or vocal vs backing); `compare` with a reference, also verse with verse and chorus with chorus (`sections`), & `master`; `chop` (slice, re-order, stutter, gate, tape-stop, stretch and pump a sample; `fl://guide/sample`) |
-| `fl_param` | **Any plugin**: filter by name or semantic category (`find="cat:Filter"`), solve real units (`real="-18 dB"`), batch `settings=`, read/load presets & `view="io"` routing |
+| `fl_audio` | **Audio & DSP.** BS.1770 loudness, active RMS, spectrum, stereo, faults (clicks, hum, noise, a cut end) & advice; `render` (`wav/mp3/ogg/flac`, `mid`, `zip`; `ops=loop` without a seam, `ops="pack ..."` for a delivery); `master` the open project or, with `project=`, a saved one (`ops=mix` mixes it first); `transcribe` (BPM, key, melody; `ops=` `drums`, `chords`, `bass`, `groove` or `hum`); `separate` (a song into drums, bass, other and vocals); `masking` (which stem hides which in the ear's critical bands, with EQ cuts; or vocal vs backing); `compare` with a reference, also verse with verse and chorus with chorus (`sections`), or `ops=ab` for before and after at equal loudness; `arc` (what changes from section to section); `chop` (slice, re-order, stutter, gate, tape-stop, stretch and pump a sample, or make a one-shot from nothing; `fl://guide/sample`). `ops=picture` adds an image, `ops=hear` ten seconds of sound |
+| `fl_param` | **Any plugin**: filter by name or semantic category (`find="cat:Filter"`), solve real units (`real="-18 dB"`), batch `settings=`, read/load presets & `view="io"` routing; `settings="mutate=0.1"`, `keep=`, `back=` and `blend=` make new sounds from the one it has |
 | `fl_list` | channels, mixer tracks (up to 500 inserts), patterns, playlist tracks or every plugin in the project |
-| `fl_library` | indexes sample packs, `.sf2` & `.fst`; multi-role CSV `find` (`kick,snare,hat`), acoustic closeness `similar`, genre drum kits, and installed plugins by what they do (`tape saturation`) |
+| `fl_library` | indexes sample packs, `.sf2` & `.fst`; multi-role CSV `find` (`kick,snare,hat`), acoustic closeness `similar`, words about the sound (`"kick: short dark"`), presets played in a hidden FL and ranked by ear, genre drum kits, and installed plugins by what they do (`tape saturation`) |
 | `fl_ui` | drives FL UI without mouse (`TQuickPopupMenuWindow` on Windows / JXA `Add` menu on macOS): focus windows, press keys, walk browser, `load` plugins/samples |
 | `fl_status` | FL version, tempo, state; `changed` lists what was edited by hand since this client last looked; `include="summary,probe,log,memory"` returns 1-call project summary + 3-layer context/memory + cached API probe + traffic telemetry |
 | `fl_transport` | play, pause, stop, record, loop mode, metronome, tempo, position (bar), save, `undo`/`redo` by steps, `history` of the server's edits, `checkpoint` and `rollback`; `draft` stages edits, `apply` runs them, `discard` drops them; `note` keeps the project's plan and notes |
 | `fl_set` | name, color, volume, pan, mute, solo, stereo width (`stereo`, 1 wide to -1 mono), disk record arm (`arm`), routing (`fx`, `send`/`level`), select across channel/mixer/pattern/playlist |
 | `fl_steps` | step sequencer: `on`/`off`/`clear` or velocity `grid` (`z.x.\|o...*4` tiling) with `swing`; warns if pattern length exceeds grid |
-| `fl_notes` | queue/apply piano roll notes, chord progressions (`Am7@0:4` or `bar\|beat` `Dm7@2\|1:n/8`), `transform=` DSL (`humanize`, `swing`, `transpose`, `snap`, `legato`, `ramp`, `ratchet`), `delete`, `clear`, `preview`, `_BAKED` pyscript fallback |
+| `fl_notes` | queue/apply piano roll notes, chord progressions (`Am7@0:4` or `bar\|beat` `Dm7@2\|1:n/8`), `transform=` DSL (`humanize`, `swing`, `transpose`, `snap`, `legato`, `ramp`, `ratchet`, `arp`, `strum`, `rhythm`, `bass`, `voicelead`, `groove` ...), `delete`, `clear`, `preview`, `_BAKED` pyscript fallback |
 | `fl_call` | raw FL scripting API, batched (`modules`: transport mixer channels patterns playlist plugins ui general arrangement) |
 | `fl_api` | API reference for `fl_call`: signatures and `midi` constants (`api.json` through v45+); works without FL. `module="live"` compares it with the names the running FL build has; `module="guide"` lists the playbooks or returns the one that fits `query` |
 | `fl_desk` | *opt-in* (`fl-mcp desktop stealth\|polite\|foreground\|on`). Non-intrusive screen capture (`PrintWindow`), background `PostMessage` keys, clicks, and macros that run the piano roll script, export audio, open and save projects |
@@ -124,7 +126,7 @@ Try: *"Make a 128 BPM techno track in F# minor, then mix and master it."*
 
 ## Fast production
 
-`fl_produce` composes with a seeded engine (the same seed gives the same song) in 12 genres: house, techno, trance, drum and bass, dubstep, trap, oriental trap (hicaz), boom bap, lo-fi, pop, synthwave, reggaeton. A plan has sections (intro, build, drop, break...), patterns for kick, snare, clap, hats, percussion, bass, chords, pad, arp, lead and fx, a playlist, markers, and mix targets per role (peak level, pan, EQ, send levels, sound hints). Fills, drop-outs, rolls and varying humanization keep it from sounding like a loop.
+`fl_produce` composes with a seeded engine (the same seed gives the same song) in 37 genres: house, tech house, techno, melodic techno, trance, psytrance, big room, future bass, UK garage, jersey club, hardstyle, eurodance, disco, drum and bass, jungle, dubstep, trap, oriental trap (hicaz), drill, phonk, grime, boom bap, lo-fi, trip hop, R&B, soul, pop, hyperpop, Turkish pop, rock, synthwave, reggaeton, dancehall, afrobeats, amapiano, cinematic and ambient. A plan has sections (intro, build, drop, break...), patterns for kick, snare, clap, hats, percussion, bass, chords, pad, arp, lead and fx, a playlist, markers, and mix targets per role (peak level, pan, EQ, send levels, sound hints). Fills, drop-outs, rolls and varying humanization keep it from sounding like a loop.
 
 | Action | Result |
 | --- | --- |
@@ -133,18 +135,18 @@ Try: *"Make a 128 BPM techno track in F# minor, then mix and master it."*
 | `apply`, `midi` | deliver or export a stored plan again |
 | `queue` | send one melodic part to the piano roll (see below) |
 | `inspect` | read a template `.flp`: channels, roles it can fill, patterns, playlist, automation; or a `.mid` / score `.json`: range, velocity, timing and texture per part, and what is still schematic (a MIDI file is also saved as a score) |
-| `score` | build a project from a note-level score `.json` (`plan=`): sections, mixer levels, a tempo map and automation (fades, pan, filter, tempo); `fl://guide/compose` documents the format and `fl://example/score` is a complete one |
-| `flp` | write a full project: your template plus every pattern with all notes and the playlist; `sounds=auto` also adds sample channels from one pack that `fl_library` chose |
+| `score` | build a project from a note-level score `.json` (`plan=`): sections, mixer levels, a tempo map and automation (fades, pan, filter, tempo); `fl://guide/compose` documents the format and `fl://example/score` is a complete one. A drum loop as `plan=` becomes a project whose hits are notes |
+| `flp` | write a whole song as a project: every pattern and the playlist, a sound for each part (a kit of your samples, FL Studio's own instruments chosen by measurement, a tuned 808, risers and impacts), levels, EQ, one reverb and one echo, ducking under the kick, section markers. With `template=` it builds on your project, and `sounds=auto` adds only what is missing |
 | `edit` | list and edit the playlist clips and automation clips of the open project: FL saves it, the file is backed up and edited, FL loads it again and saves it once more to prove the edit stayed; `plan=restore` goes back |
 
-**Templates.** Pass `template="auto"` (or a template name like `"4x4"`) to build on auto-discovered FL Studio templates, `inspect` with `template="list"` to list them, or pass any `.flp` path you saved (at least one named pattern with a note and one playlist clip). The template is never modified; the result is a new file. Channel names match roles automatically (`Kick`, `808 Bass`, `Lead Synth`...); `channels="kick=0,bass=3"` overrides. Open the result with `fl_desk macro=open` (desktop control on) or by hand.
+**Templates.** Without one the song starts from an empty project. Pass `template="auto"` (or a template name like `"4x4"`) to build on auto-discovered FL Studio templates, `inspect` with `template="list"` to list them, or pass any `.flp` path you saved (at least one named pattern with a note and one playlist clip). The template is never modified; the result is a new file. Channel names match roles automatically (`Kick`, `808 Bass`, `Lead Synth`...); `channels="kick=0,bass=3"` overrides. Open the result with `fl_desk macro=open` (desktop control on) or by hand.
 
 ### Chop and treat audio
 
 ```text
 fl_audio action=chop path=break.wav ops="slice transient"            # slice table: beat, length, peak, low/mid/high
 fl_audio action=chop path=break.wav bpm=170 ops="slice transient high; order 0 0 2 1 0 2 2x4 3r step=1/8 repeat=2; export"
-fl_audio action=chop path=vox.wav ops="slice grid=1/8; order 0 0^12 0^7 _ 0^5 0^7 0^12/2 _; pump depth=10; throw at=7 time=1/8d"
+fl_audio action=chop path=vox.wav ops="slice grid=1/8; order 0 0^12 0^7 _ 0^5 0^7 0^12/2 _ repeat=2; pump depth=10; throw at=7 time=1/8d"
 ```
 
 24 operations: `slice` (transients, grid or count), `order` (per step: reverse, roll, pitch, gate, gain, rest, swing), `shuffle`, `stutter`, `gate`, `tapestop`, `halftime`, `reverse`, `pitch`, `stretch`, `pump`, `sweep`, `swell` (reverse reverb), `throw` (delay throw), `crush`, `lofi`, `granular`, `dropout`, `fade`, `gain`, `normalize`, `repeat`, `trim` and `export`. Positions are in beats, so a recipe moves between loops and tempos. `export` writes a score `.json` with one sampler channel per step; `fl_produce action=score` turns it into a project whose hits are notes. The source file is never changed. `fl://guide/sample` has the argument table and recipes for boom bap, lo-fi, trap, drill, house, jungle, future bass and glitch.
@@ -163,13 +165,13 @@ fl-mcp desktop on         # same as `polite`; or name `stealth`, `polite` or `fo
 
 ## Playbooks, prompts and resources
 
-A playbook is a short procedure for one job: the calls to make, their order, the numbers to check and the mistakes to avoid. There are 18:
+A playbook is a short procedure for one job: the calls to make, their order, the numbers to check and the mistakes to avoid. There are 19:
 
 | Playbook | Use it when |
 | --- | --- |
 | `setup`, `plugins`, `automation` | connecting FL, driving a plugin in real units, writing automation |
 | `produce`, `compose`, `arrange` | making a track from a plan, writing a note-level score, turning a loop into a song |
-| `drums`, `bass`, `sound`, `sample` | programming a groove, writing an 808 or bassline, designing a sound, chopping audio |
+| `drums`, `bass`, `sound`, `sample`, `transcribe` | programming a groove, writing an 808 or bassline, designing a sound, chopping audio, reading notes out of audio |
 | `vocal`, `mix`, `reference`, `master`, `deliver` | seating a vocal, balancing, matching a reference track, mastering to a target, exporting files |
 | `review`, `safe`, `handoff` | judging a project without changing it, editing someone's project carefully, going on in a new chat |
 
@@ -196,7 +198,7 @@ fl_transport action=rollback              # back to the checkpoint if it sounds 
 
 A parameter name a tool does not have is refused, not ignored: `fl_param ... set="Ratio=4:1"` answers `fl_param has no parameter 'set'. Did you mean settings?` with the full list, so a model corrects itself in one step. Several clients can stage into the same queue; only one of them applies it at a time.
 
-`fl_mix action=listen` records the output device through the operating system (WASAPI loopback on Windows, a monitor source on Linux; macOS needs a virtual device named in `FL_MCP_LISTEN_DEVICE`). It hears the whole device and raises the capture to the peak FL Studio reads on its own master (`raised_db`), so loudness and peaks are what leaves FL whatever the system's volume (the same four bars read -18.0 LUFS with FL at 15 % and at 50 % of the system's volume). Anything else that plays on the device is in the capture, so render for a release number. FL Studio must play through a Windows audio device: an ASIO driver that owns its device cannot be heard this way, and the tool says so instead of returning numbers. The Studio window's Audio tab has a Listen button that does the same for a person. With `targets="1,2,5"` it hears those mixer tracks one at a time (every other insert muted for the capture, all mutes put back) and names the pairs that crowd one band, with the track to cut; with `apply=true` it makes that cut on the mixer's own EQ, hears the track again and reports how far the band moved. The Audio tab shows the same as a table.
+`fl_mix action=listen` records what FL Studio plays through the operating system. On Windows 10 (2004) and later it hears FL Studio alone; before that, on Linux (a monitor source) and on macOS (a virtual device named in `FL_MCP_LISTEN_DEVICE`) it hears the whole output device. It raises the capture to the peak FL Studio reads on its own master (`raised_db`), so loudness and peaks are what leaves FL whatever the system's volume (the same four bars read -18.0 LUFS with FL at 15 % and at 50 % of the system's volume). Where the whole device is recorded, anything else that plays is in the capture (`device` in the answer says which it was), so render for a release number. FL Studio must play through a Windows audio device: an ASIO driver that owns its device cannot be heard this way, and the tool says so instead of returning numbers. The Studio window's Audio tab has a Listen button that does the same for a person. With `targets="1,2,5"` it hears those mixer tracks one at a time (every other insert muted for the capture, all mutes put back) and names the pairs that crowd one band, with the track to cut; with `apply=true` it makes that cut on the mixer's own EQ, hears the track again and reports how far the band moved. The Audio tab shows the same as a table.
 
 `fl_mix action=sidechain targets="1->5" apply=true` makes track 5 duck when track 1 plays. It routes track 1 to track 5 at level 0, loads a Fruity Limiter on track 5 when there is none, sets the limiter's sidechain input and, with `apply`, starting values (-24 dB, 4:1, 1 ms, 150 ms). FL's scripting API has no call for the input, so the server writes a small preset file named `FL-MCP sidechain <n>` into FL's user preset folder and steps the limiter to it; the limiter's own settings are read first and written back. `targets="0->5"` removes the input. The Studio window's Mixer tab has the same as a form. `fl_mix action=meter targets="1->5"` then says how far track 5 really dips: it plays the bars twice, once with track 1 muted, and compares FL's meter at the same positions.
 
@@ -243,7 +245,11 @@ This repository builds an **unmetered** server: nothing needs a licence. A comme
 | `FL_MCP_BOX` | auto | `0` keeps every payload on MIDI; a folder path makes the bridge and the FL script exchange long payloads there instead of in the script's folder |
 | `FL_MCP_TEMPLATES` | unset | extra `.flp` template folders for `template="auto"` (path-separated) |
 | `FL_MCP_PROFILE` | `full` | tool profile (`full`, `compact`, `produce`, `mix`, `read-only`) or `--profile` |
-| `FL_MCP_LISTEN_DEVICE` | system default output | the output device `fl_mix action=listen` records (needed on macOS: a virtual device such as BlackHole) |
+| `FL_MCP_LISTEN_DEVICE` | FL Studio alone, else the system's default output | the output device `fl_mix action=listen` records instead (needed on macOS: a virtual device such as BlackHole) |
+| `FL_MCP_MIC` | off | `1` lets `fl_audio action=transcribe path="mic 8"` record the default microphone for that many seconds (60 at most), a name picks another one; without it no microphone is ever opened |
+| `FL_MCP_ALLOWED_DIRS` | unset | folders the tools may read and write (path-separated); FL-MCP's own folder and FL Studio's are always allowed |
+| `FL_MCP_RENDER_PRIORITY` | `below` | priority of a hidden render: `idle`, `below` (below normal) or `normal` |
+| `FL_MCP_RENDER_TIMEOUT` | `900` | seconds a hidden render may stand still before it is given up |
 | `FL_MCP_ALLOWED_HOSTS` | unset | more names under which the service may be reached (comma-separated), for a proxy or tunnel in front of it or a server started with `--host 0.0.0.0` |
 | `FL_MCP_READONLY` | unset | `1` blocks all mutating bridge/project/note operations safely, for the tools and for the Studio window's buttons |
 | `FL_MCP_SERVICE` | unset | licence service address (https); unset means unmetered |

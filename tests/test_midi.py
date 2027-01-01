@@ -5,6 +5,7 @@ import pytest
 
 from fl_mcp.music import GENRES, compose
 from fl_mcp.music.midi import DRUMS, GM_DRUMS, TICKS, plan_to_midi
+from fl_mcp.music.plan import Clip, Ev, Mix, Part, Pattern, Plan, Section
 
 
 def read(plan, mode="fl"):
@@ -70,3 +71,33 @@ def test_fl_mode_keeps_one_shots_on_c5_and_gm_mode_maps_drums():
 def test_unknown_drum_mode():
     with pytest.raises(ValueError, match="drums must be"):
         plan_to_midi(compose("house", seed=1), "xyz")
+
+
+def _one_track_plan(events):
+    part = Part("lead", False, events)
+    return Plan(
+        id="t", genre="house", seed=1, bpm=120, swing=50, key="C", tonic=0, scale="major",
+        progression=[], roles=["lead"], sections=[Section("A", "a", 0, 1, 1.0, ["lead"])],
+        patterns=[Pattern("p", 1, {"lead": part})], clips=[Clip(0, 0, 1, 1)],
+        mix={"lead": Mix("lead", -6.0)}, master={},
+    )  # fmt: skip
+
+
+def test_a_note_ends_when_the_next_of_its_pitch_starts():
+    plan = _one_track_plan(
+        [Ev(0.0, 1.0, 60, 100), Ev(0.5, 1.0, 60, 90), Ev(2, 1, 60, 80), Ev(2, 0.5, 60, 99)]
+    )
+    lead = next(t for t in read(plan).tracks if t.name == "lead")
+    assert notes(lead) == [(0, 240, 60, 100), (240, 720, 60, 90), (960, 1440, 60, 99)]
+
+
+def test_velocity_and_pitch_are_kept_in_midi_range():
+    plan = _one_track_plan([Ev(0.0, 1.0, 60, 0), Ev(1.0, 1.0, 128, 200), Ev(2.0, 1.0, -1, 100)])
+    lead = next(t for t in read(plan).tracks if t.name == "lead")
+    assert notes(lead) == [(0, 480, 60, 1), (480, 960, 127, 127), (960, 1440, 0, 100)]
+
+
+def test_zero_length_note_is_kept_as_one_tick():
+    plan = _one_track_plan([Ev(0.0, 0.0, 60, 100)])
+    lead = next(t for t in read(plan).tracks if t.name == "lead")
+    assert notes(lead) == [(0, 1, 60, 100)]

@@ -32,6 +32,10 @@ try:
     from time import time as _clock
 except Exception:  # without a clock the script cannot tell its own edits from the user's
     _clock = None
+try:
+    import unicodedata as _ud
+except Exception:
+    _ud = None
 
 import arrangement
 import channels
@@ -45,7 +49,7 @@ import plugins
 import transport
 import ui
 
-VERSION = 11
+VERSION = 12
 PROTO = 1
 
 _REC_PLUG_MUTE = getattr(midi, "REC_Plug_Mute", 536878848)
@@ -94,6 +98,15 @@ def OnIdle():
             _mutes_settle()
         except Exception:
             _mutes.clear()
+    if _browser_ah["restore"]:
+        try:
+            if not _try(ui.isInPopupMenu):
+                idle = _clock() - _browser_ah["at"] if _clock is not None else 0.0
+                if _browser_ah["popup"] or idle >= _BROWSER_IDLE_S:
+                    _browser_restore_autohide()
+        except Exception:
+            _browser_ah["restore"] = False
+            _browser_ah["popup"] = False
 
 
 def OnRefresh(flags):
@@ -304,6 +317,7 @@ def _run(req):
     fn = _OPS.get(req.get("o"))
     if fn is None:
         raise ValueError("unknown op")
+    _slots.clear()  # a slot count is asked once for each request
     return fn(req)
 
 
@@ -335,18 +349,18 @@ def _num(v, lo, hi, what):
     return v
 
 
+_HEX = "0123456789abcdefABCDEF"
+
+
 def _col(s):
     s = str(s).strip()
     if len(s) == 4 and s.startswith("#"):
         s = s[1] * 2 + s[2] * 2 + s[3] * 2
-    else:
-        s = s.lstrip("#")
-    if len(s) != 6:
+    elif s.startswith("#"):
+        s = s[1:]
+    if len(s) != 6 or any(ch not in _HEX for ch in s):
         raise ValueError("color must be #RRGGBB")
-    try:
-        return int(s, 16)  # FL takes 0xRRGGBB: 0xFF0000 is red on FL Studio 2025
-    except ValueError:
-        raise ValueError("color must be #RRGGBB") from None
+    return int(s, 16)  # FL takes 0xRRGGBB: 0xFF0000 is red on FL Studio 2025
 
 
 def _flip(current, want, toggle):
@@ -392,6 +406,13 @@ _FEED_AREAS = (
         | getattr(midi, "HW_Dirty_ChannelRack", 262144),
         "channels",
     ),
+)
+# FL 26 reports undo history and Graph Editor changes (API 42 and 44): the script's own writes
+# make them too, and only a flag that midi names can be told from the older ones.
+_FEED_AREAS += tuple(
+    (getattr(midi, name), area)
+    for name, area in (("HW_Dirty_Undo", "undo"), ("HW_Dirty_GraphEditor", "graph"))
+    if hasattr(midi, name)
 )
 _feed = {"e": 0, "own": 0.0, "last": 0.0, "at": {}, "tempo": None, "seen": 0, "n": 0, "mine": 0}
 _feed["lag"] = 0.0  # the longest FL took to report one of the script's own writes
@@ -488,6 +509,7 @@ def _project_loaded():
     _journal["rows"] = []
     _journal["seen"] = None
     _mutes.clear()  # a mute still waiting belongs to the project that was closed
+    _solo.update(at=None, muted=[])
     _feed["e"] += 1
     _feed["at"] = {"project": _feed["e"]}
     _feed["tempo"] = _tempo()
@@ -531,6 +553,8 @@ def _op_changes(r):
         elif kind in areas:
             out[kind] = "some"
     rest = sorted(a for a in areas if a not in idx)
+    if "undo" in rest and (len(rest) > 1 or any(k in out for k in idx)):
+        rest.remove("undo")  # every edit adds to FL's undo history: only news when it stands alone
     if rest:
         out["areas"] = rest
     if r.get("raw"):  # for the self-test: what FL sent, and how late its echo of a write came
@@ -786,6 +810,33 @@ def _mutes_settle():
             _mutes[i] = [want, now, tries + 1]
 
 
+_solo = {"at": None, "muted": []}  # the track the script soloed last, and the mutes before it
+
+
+def _solo_track(i, v):
+    """Solo a mixer track or take its solo off, and keep the mutes there were before the solo.
+
+    FL unmutes every mixer track when a solo is taken off (measured on 25.2.5). What was muted
+    before a solo that was set by hand is not known, so nothing is muted again after one."""
+    if bool(mixer.isTrackSolo(i)) == bool(v):
+        return
+    tracks = range(mixer.trackCount() - 1)
+    if v:
+        soloed = [t for t in tracks if mixer.isTrackSolo(t)]
+        if not soloed:
+            _solo["muted"] = [t for t in tracks if _muted(t)]
+        elif _solo["at"] not in soloed:
+            _solo["muted"] = []
+        _solo["at"] = i
+        _mutes.clear()  # until the solo is taken off it decides what is muted
+    mixer.soloTrack(i)
+    if not v:
+        if _solo["at"] == i:
+            for t in _solo["muted"]:
+                _mute_track(t, 1)
+        _solo.update(at=None, muted=[])
+
+
 def _put_once(items):
     """Write each recorded value once, the last one listed for it winning.
 
@@ -922,6 +973,28 @@ def _slot_max():
     return 10
 
 
+_slots = {}  # mixer track -> its slot count, for the request that is running
+
+
+def _slot_count(trk):
+    """How many effect slots a mixer track holds.
+
+    From FL 26.2 on a track has the slots it was given (mixer.getSlotCount, API 46); before
+    that every track has the same number. Each track is asked once for a request."""
+    n = _slots.get(trk)
+    if n is None:
+        fn = getattr(mixer, "getSlotCount", None)
+        got = _try(fn, trk) if fn is not None else None
+        n = got if isinstance(got, int) and not isinstance(got, bool) and got >= 0 else _slot_max()
+        _slots[trk] = n
+    return n
+
+
+def _slots_all():
+    """The most slots that every mixer track, the master included, has."""
+    return min(_slot_count(t) for t in range(max(1, mixer.trackCount() - 1)))
+
+
 def _plain(v, places=4):
     if v is None or isinstance(v, (bool, int, str)):
         return v
@@ -961,7 +1034,7 @@ def _ch_row(i):
 
 def _mx_row(i, n=None, slots=None):
     n = n or mixer.trackCount() - 1
-    slots = slots or _slot_max()
+    slots = _slot_count(i) if slots is None else slots
     fx = [
         plugins.getPluginName(i, s, False, False)
         for s in range(slots)
@@ -1049,9 +1122,8 @@ def _mk_plugins(everything):
     for c in range(channels.channelCount(True)):
         if channels.getChannelType(c, True) in (1, 2):
             where.append(("c", c, -1))
-    slots = _slot_max()
     for t in range(mixer.trackCount() - 1):
-        for s in range(slots):
+        for s in range(_slot_count(t)):
             if mixer.isTrackPluginValid(t, s):
                 where.append(("m", t, s))
 
@@ -1144,7 +1216,7 @@ _SETTERS = {
         "volume": lambda i, v: mixer.setTrackVolume(i, _num(v, 0, 1, "volume")),
         "pan": lambda i, v: mixer.setTrackPan(i, _num(v, -1, 1, "pan")),
         "mute": lambda i, v: _mute_track(i, v),
-        "solo": lambda i, v: _flip(mixer.isTrackSolo(i), v, lambda: mixer.soloTrack(i)),
+        "solo": lambda i, v: _solo_track(i, v),
         "select": lambda i, v: (
             mixer.setTrackNumber(i, midi.curfxScrollToMakeVisible) if v else None
         ),
@@ -1184,12 +1256,14 @@ _GETTERS = {
         "name": lambda i: channels.getChannelName(i, True),
         "color": lambda i: channels.getChannelColor(i, True) & 0xFFFFFF,
         "mute": lambda i: int(channels.isChannelMuted(i, True)),
+        "solo": lambda i: int(channels.isChannelSolo(i, True)),
         "fx": lambda i: channels.getTargetFxTrack(i, True),
     },
     "mixer": {
         "name": lambda i: mixer.getTrackName(i),
         "color": lambda i: mixer.getTrackColor(i) & 0xFFFFFF,
         "mute": lambda i: _muted(i),
+        "solo": lambda i: int(mixer.isTrackSolo(i)),
         "arm": lambda i: int(mixer.isTrackArmed(i)),
     },
     "pattern": {
@@ -1200,6 +1274,7 @@ _GETTERS = {
         "name": lambda i: playlist.getTrackName(i),
         "color": lambda i: playlist.getTrackColor(i) & 0xFFFFFF,
         "mute": lambda i: int(playlist.isTrackMuted(i)),
+        "solo": lambda i: int(playlist.isTrackSolo(i)),
     },
 }
 
@@ -1480,10 +1555,14 @@ def _parse_text(text):
     if s[:1] in "LlRr" and s[1:2] in " 0123456789":  # pan readouts: L 50% / R 30%
         value = -abs(value) if s[0] in "Ll" else abs(value)
     rest = rest.lower().replace(" ", "")
-    if value == 1.0 and rest.startswith(":"):
-        rhs = _scan_number(rest[1:])
-        if rhs is not None and not rhs[1]:
-            return rhs[0], "ratio"
+    if rest.startswith(":"):
+        if value == 1.0:
+            rhs = _scan_number(rest[1:])
+            if rhs is not None and not rhs[1]:
+                return rhs[0], "ratio"
+        if rest == ":1":
+            return value, "ratio"
+        return None
     for key in _UNIT_KEYS:
         if rest.startswith(key):
             unit, scale = _UNITS[key]
@@ -1492,7 +1571,11 @@ def _parse_text(text):
 
 
 def _key(text):
-    return "".join(ch for ch in str(text or "").lower() if ch.isalnum())
+    s = str(text or "").replace("\u0130", "i").replace("\u0131", "i").lower()
+    if _ud is not None:
+        s = _ud.normalize("NFKD", s)
+        s = "".join(ch for ch in s if not _ud.combining(ch))
+    return "".join(ch for ch in s if ch.isalnum())
 
 
 def _plug_ref(r):
@@ -1502,10 +1585,16 @@ def _plug_ref(r):
         slot, glob = -1, True
     elif t == "mixer":
         i = _idx(r["i"], 0, mixer.trackCount() - 2, "track")
-        slots = _slot_max()
+        slots = _slot_count(i)
         if r.get("s") is None:
+            if not slots:
+                raise ValueError("track %d has 0 effect slots" % i)
             raise ValueError("mixer needs slot 0-%d" % (slots - 1))
-        slot, glob = _idx(r["s"], 0, slots - 1, "slot"), False
+        slot, glob = int(r["s"]), False
+        if not 0 <= slot < slots:
+            raise ValueError(
+                "slot %d out of range: track %d has %d effect slots" % (slot, i, slots)
+            )
     else:
         raise ValueError("target must be channel or mixer")
     if not plugins.isValid(i, slot, glob):
@@ -1641,42 +1730,42 @@ def _solve_param(i, slot, glob, p, want, unit, one_to=False):
                 shown.append((k / 16.0, got[0], got[2]))
         if len(shown) < 3:
             raise ValueError("the value text is not numeric")
+        # a control that shows both 1:4 and 4:1 runs from expansion to compression: 1:4 is a quarter
+        both = any(inv for _, _, inv in shown) and any(v != 1.0 and not inv for _, v, inv in shown)
+
+        def real(v, inv):
+            return 1.0 / v if both and inv and v else v
+
+        samples = [(x, real(v, inv)) for x, v, inv in shown]
+        tol = max(abs(want) * 0.02, _TOL.get(unit or first[1], 0.01))
+        if both and one_to and want:
+            tol /= want * want  # the same tolerance on the inverted scale
+            want = 1.0 / want
+        best = min(samples, key=lambda sv: abs(sv[1] - want))
+        x_best, v_best = best
+        for (x1, v1), (x2, v2) in zip(samples, samples[1:]):
+            if (v1 - want) * (v2 - want) <= 0 and v1 != v2:
+                a, b, rising = x1, x2, v2 > v1
+                for _ in range(20):
+                    mid = (a + b) / 2
+                    got = put(mid)
+                    if got is None:
+                        break
+                    got = (real(got[0], got[2]), got[1])
+                    if abs(got[0] - want) < abs(v_best - want):
+                        x_best, v_best = mid, got[0]
+                    if abs(got[0] - want) <= tol / 8:  # as close as the plugin can show
+                        break
+                    if (got[0] < want) == rising:
+                        a = mid
+                    else:
+                        b = mid
+                break
+        plugins.setParamValue(x_best, p, i, slot, midi.PIM_None, glob)
+        return abs(v_best - want) <= tol * 2
     except Exception:
         plugins.setParamValue(start, p, i, slot, midi.PIM_None, glob)
         raise
-    # a control that shows both 1:4 and 4:1 runs from expansion to compression: 1:4 is a quarter
-    both = any(inv for _, _, inv in shown) and any(v != 1.0 and not inv for _, v, inv in shown)
-
-    def real(v, inv):
-        return 1.0 / v if both and inv and v else v
-
-    samples = [(x, real(v, inv)) for x, v, inv in shown]
-    tol = max(abs(want) * 0.02, _TOL.get(unit or first[1], 0.01))
-    if both and one_to and want:
-        tol /= want * want  # the same tolerance on the inverted scale
-        want = 1.0 / want
-    best = min(samples, key=lambda sv: abs(sv[1] - want))
-    x_best, v_best = best
-    for (x1, v1), (x2, v2) in zip(samples, samples[1:]):
-        if (v1 - want) * (v2 - want) <= 0 and v1 != v2:
-            a, b, rising = x1, x2, v2 > v1
-            for _ in range(20):
-                mid = (a + b) / 2
-                got = put(mid)
-                if got is None:
-                    break
-                got = (real(got[0], got[2]), got[1])
-                if abs(got[0] - want) < abs(v_best - want):
-                    x_best, v_best = mid, got[0]
-                if abs(got[0] - want) <= tol / 8:  # as close as the plugin can show
-                    break
-                if (got[0] < want) == rising:
-                    a = mid
-                else:
-                    b = mid
-            break
-    plugins.setParamValue(x_best, p, i, slot, midi.PIM_None, glob)
-    return abs(v_best - want) <= tol * 2
 
 
 def _plug_eid(i, slot, offset):
@@ -1718,22 +1807,43 @@ def _slot_mix_set(i, slot, val):
     )
 
 
+def _slot_sense(flag):
+    """A slot is muted when it is not enabled, and enabled when it is not muted.
+
+    mixer.getPluginMuteState answers 1 for an enabled slot, against its name (the manual says
+    so), and the REC event for the slot's switch holds 1 for enabled too. This is the one place
+    that turns the sense round, for what is read and for what is written."""
+    return not bool(flag)
+
+
 def _slot_mute_get(i, slot):
+    fn = getattr(mixer, "getPluginMuteState", None)
+    state = _try(fn, i, slot) if fn is not None else None
+    if isinstance(state, (bool, int)):
+        return _slot_sense(state)
     eid = _plug_eid(i, slot, _REC_PLUG_MUTE)
     if eid is None:
         return False
     v = _try(device.getLinkedValue, eid)
     if v is not None and 0.0 <= v <= 1.0:
-        return v < 0.5
+        return _slot_sense(v >= 0.5)
     raw = _try(general.processRECEvent, eid, 0, midi.REC_GetValue)
-    return False if raw is None or raw < 0 else not bool(raw)
+    return False if raw is None or raw < 0 else _slot_sense(raw)
 
 
 def _slot_mute_set(i, slot, muted):
+    muted = bool(muted)
+    fn = getattr(mixer, "setPluginMuteState", None)
+    if fn is not None and getattr(mixer, "getPluginMuteState", None) is not None:
+        # an absolute value, never the toggle: FL 26.2.3 fixed this call (note 22979), and
+        # an older 26.2 may take it and change nothing, so the state is read back
+        _try(fn, i, slot, int(_slot_sense(muted)))
+        if _slot_mute_get(i, slot) == muted:
+            return
     eid = _plug_eid(i, slot, _REC_PLUG_MUTE)
     if eid is None:
         raise ValueError("cannot address mixer slot mute")
-    general.processRECEvent(eid, 0 if muted else 1, midi.REC_SetAll)
+    general.processRECEvent(eid, int(_slot_sense(muted)), midi.REC_SetAll)
 
 
 def _parse_toggle(item, on_words, off_words, default=None):
@@ -1822,8 +1932,26 @@ def _preset_names(i, slot, glob, start, count):
     ]
 
 
-def _current_preset(i, slot, glob):
+_presets_pending = {}  # (i, slot, glob) -> (raw_before, want_name, at_time)
+_PRESET_SHOWS_S = 0.2
+
+
+def _raw_preset(i, slot, glob):
     return plugins.getName(i, slot, midi.FPN_Preset, midi.GPN_GetCurrentPreset, glob)
+
+
+def _current_preset(i, slot, glob):
+    raw = _raw_preset(i, slot, glob)
+    key = (i, slot, glob)
+    pend = _presets_pending.get(key)
+    if pend is not None:
+        was_raw, want, at_time = pend
+        expired = _clock is not None and (_clock() - at_time) >= _PRESET_SHOWS_S
+        if raw != was_raw or expired:
+            del _presets_pending[key]
+        else:
+            return want
+    return raw
 
 
 def _op_preset(i, slot, glob, r):
@@ -1831,6 +1959,7 @@ def _op_preset(i, slot, glob, r):
     if total <= 0:
         raise ValueError("this plugin has no internal presets")
     names = [plugins.getName(i, slot, midi.FPN_Preset, k, glob) for k in range(total)]
+    raw_before = _raw_preset(i, slot, glob)
     here = _current_preset(i, slot, glob)
     at = names.index(here) if here in names else None
     steps = r.get("d")
@@ -1854,10 +1983,19 @@ def _op_preset(i, slot, glob, r):
             plugins.prevPreset(i, slot, glob)
     # FL names the new preset on its next tick, so the answer takes the name from the list.
     # With no preset named, a step forward starts before the first and a step back after the last.
-    if at is None and not here:
-        at = -1 if steps > 0 else 0
-    if steps and at is not None:
-        here = names[(at + steps) % total]
+    if steps:
+        if at is None and not here:
+            at = -1 if steps > 0 else 0
+        if at is not None:
+            here = names[(at + steps) % total]
+        else:
+            now_raw = _raw_preset(i, slot, glob)
+            here = now_raw if now_raw != raw_before else ""
+        _presets_pending[(i, slot, glob)] = (
+            raw_before,
+            here,
+            _clock() if _clock is not None else 0.0,
+        )
     return {"preset": here, "count": total, "moved": steps}
 
 
@@ -1884,7 +2022,7 @@ def _note_names(i, slot, glob, limit):
 
 def _track_slots_io(trk):
     rows = []
-    for s in range(_slot_max()):
+    for s in range(_slot_count(trk)):
         if plugins.isValid(trk, s, False):
             rows.append(
                 [
@@ -2212,23 +2350,37 @@ def _op_eq(r):
         _save_undo("FL MCP: eq %d" % i)
         _keep_eq(i, b, keys)
     out = {"b": b}
+    clamped = False
     if r.get("f") is not None:
-        out["f"] = round(_eq_hz(i, b, _num(r["f"], 20, 20000, "frequency")), 1)
+        want_f = _num(r["f"], 20, 20000, "frequency")
+        got_f = round(_eq_hz(i, b, want_f), 1)
+        out["f"] = got_f
+        if abs(got_f - want_f) > max(want_f * 0.02, 1.0):
+            clamped = True
     if r.get("g") is not None:
-        out["g"] = _db(_eq_db(i, b, _num(r["g"], -24, 24, "gain")))
+        want_g = _num(r["g"], -24, 24, "gain")
+        got_g = _db(_eq_db(i, b, want_g))
+        out["g"] = got_g
+        if abs(got_g - want_g) > 0.25:
+            clamped = True
     if r.get("w") is not None:
         mixer.setEqBandwidth(i, b, _num(r["w"], 0, 1, "bandwidth"))
     out["w"] = _r(mixer.getEqBandwidth(i, b))
     if i == 0 and r.get("w") is not None:  # the master shows it in the next request
         _late[("eq", 0, "w%d" % b)] = float(r["w"])
         out["w"] = _r(float(r["w"]))
+    if clamped:
+        out["clamped"] = True
     return out
 
 
 def _op_peaks(r):
     """Each track's value on FL's meter scale (the host turns it into dBFS) and, as "m", the
     linear peak of what leaves the master. With "lr" the left and right value of each instead."""
-    ts = [_idx(t, 0, mixer.trackCount() - 2, "track") for t in r["t"][:64]]
+    tracks = r["t"]
+    if len(tracks) > 64:
+        raise ValueError("at most 64 tracks per call")
+    ts = [_idx(t, 0, mixer.trackCount() - 2, "track") for t in tracks]
     if r.get("lr"):
         out = {"lr": [[round(float(mixer.getTrackPeaks(t, s)), 4) for s in (0, 1)] for t in ts]}
     else:
@@ -2241,9 +2393,12 @@ def _op_peaks(r):
 
 
 def _op_markers(r):
-    for ticks, name in r["m"][:64]:
+    items = r["m"]
+    if len(items) > 64:
+        raise ValueError("at most 64 markers per call")
+    for ticks, name in items:
         arrangement.addAutoTimeMarker(_idx(ticks, 0, 10**9, "time"), str(name)[:40])
-    return {"n": len(r["m"][:64])}
+    return {"n": len(items)}
 
 
 def _op_note(r):
@@ -2356,6 +2511,27 @@ def _win_state(name):
     return {"visible": bool(ui.getVisible(w)), "focused": bool(ui.getFocused(w))}
 
 
+_browser_ah = {"restore": False, "popup": False, "at": 0.0}
+_BROWSER_IDLE_S = 5.0
+
+
+def _browser_keep_open(popup=False):
+    if _try(ui.isBrowserAutoHide):
+        _try(ui.setBrowserAutoHide, False)
+        _browser_ah["restore"] = True
+    if popup and _browser_ah["restore"]:
+        _browser_ah["popup"] = True
+    if _browser_ah["restore"]:
+        _browser_ah["at"] = _clock() if _clock is not None else 0.0
+
+
+def _browser_restore_autohide():
+    if _browser_ah["restore"]:
+        _browser_ah["restore"] = False
+        _browser_ah["popup"] = False
+        _try(ui.setBrowserAutoHide, True)
+
+
 _SKIP_EXPAND = (
     "currentproject",
     "recentfiles",
@@ -2405,6 +2581,8 @@ def _close_popup():
 
 
 def _op_browser(r):
+    if _browser_ah["restore"]:
+        _browser_ah["at"] = _clock() if _clock is not None else 0.0
     b = r.get("b")
     if b == "caption":
         return {"item": _browser_item()}
@@ -2425,8 +2603,7 @@ def _op_browser(r):
         # reached: no key but the first-entry confirm is ever sent to it.
         if not ui.getVisible(midi.widBrowser):
             ui.showWindow(midi.widBrowser)
-        if _try(ui.isBrowserAutoHide):
-            _try(ui.setBrowserAutoHide, False)
+        _browser_keep_open(popup=True)
         ui.selectBrowserMenuItem()
         return {"item": _browser_item(), "popup": True}
     if b == "preview":
@@ -2480,13 +2657,17 @@ def _op_ui(r):
         if v in ("show", "focus"):
             if not ui.getVisible(w):
                 ui.showWindow(w)
-            if w == midi.widBrowser and _try(ui.isBrowserAutoHide):
-                _try(ui.setBrowserAutoHide, False)
+            if w == midi.widBrowser:
+                _browser_keep_open()
+            elif not _try(ui.isInPopupMenu):
+                _browser_restore_autohide()
             if v == "focus" and w != midi.widBrowser and ui.getVisible(w) and not ui.getFocused(w):
                 ui.setFocused(w)
         elif v == "hide":
             if ui.getVisible(w):
                 ui.hideWindow(w)
+            if w == midi.widBrowser:
+                _browser_restore_autohide()
         elif v != "?":
             raise ValueError("v must be show, hide, focus or ?")
         return _win_state(name)
@@ -2527,6 +2708,9 @@ _OPTIONAL = (
     ("mixer", "getActiveEffectIndex"),
     ("mixer", "linkChannelToTrack"),
     ("mixer", "setPluginMixLevel"),
+    ("mixer", "getSlotCount"),
+    ("mixer", "getPluginMuteState"),
+    ("mixer", "setPluginMuteState"),
     ("mixer", "setCurrentTempo"),
     ("patterns", "setPatternLength"),
     ("channels", "getChannelType"),
@@ -2553,7 +2737,7 @@ def _op_probe(r):
         "n_ch": _try(channels.channelCount, True),
         "n_trk": _try(mixer.trackCount),
         "n_inserts": _insert_max(),
-        "n_slots": _slot_max(),
+        "n_slots": _slots_all(),
         "n_pat": _try(patterns.patternCount),
         "changed": _try(general.getChangedFlag),
         "port": _try(device.getPortNumber),
@@ -2627,9 +2811,11 @@ def _op_clip(r):
             raise ValueError("%s needs destination bar(s)" % act)
         if not isinstance(dests, (list, tuple)):
             dests = [dests]
+        if len(dests) > 64:
+            raise ValueError("at most 64 destinations per call")
         if act == "paste":
             _save_undo("FL MCP: clip paste")
-        for b in dests[:64]:
+        for b in dests:
             bar = _num(b, 1, 100000, "dest_bar")
             transport.setSongPos(int(round((bar - 1.0) * bar_ticks)), midi.SONGLENGTH_ABSTICKS)
             transport.globalTransport(midi.FPT_Paste, 1)

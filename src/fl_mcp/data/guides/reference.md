@@ -6,6 +6,7 @@ A reference answers "how loud, how bright, how wide, how dynamic" with a record 
 
 1. `fl_audio action=analyze path=<reference>`: loudness (`lufs_i`), true peak, crest factor, `stereo` and the seven `bands_db`. Write these down: they are the target.
 2. `fl_audio action=transcribe path=<reference>`: tempo and key, so the project can sit in the same place.
+   What it plays, one part at a time: `fl_audio action=separate path=<reference>`, then `transcribe` with `ops=drums`, `groove`, `chords` or `bass` on the stem (transcribe guide). Take the swing, the density and the length of the chords from it. The notes are somebody's work.
 3. `fl_audio action=arc path=<reference>`: its loudness along the song. This is the energy curve to aim for.
 
 ## Measure the project against it
@@ -46,6 +47,8 @@ Work through the answer in this order:
 | wider with a weaker centre | bring kick, snare, bass and lead back to the centre | `fl_mix action=fix` |
 | quieter | the master limiter's input gain, last of all | the master playbook |
 | lower crest factor than the reference | less limiting or compression | `fl_param` on the master chain |
+
+See both: `ops=picture` with `compare` adds an image of the mix above the reference, on the same scale. `ops=hear` with `compare` sends both files at equal loudness as MP3 for models that take audio.
 
 Take the first entry of `moves`, make it, render and compare again: one move, one render, one comparison. Two moves at once and nobody knows which one helped.
 

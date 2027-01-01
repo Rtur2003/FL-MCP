@@ -37,6 +37,11 @@ pytestmark = pytest.mark.anyio
         ("OTT", "comp"),
         ("Gross Beat", "mod"),
         ("Mystery FX", "other"),
+        ("Emphasis", "limiter"),
+        ("Pressure", "comp"),
+        ("Soundgoodizer", "comp"),
+        ("Transmitter", "comp"),
+        ("PitchHiker", "pitch"),
     ],
 )
 def test_plugins_are_classified_by_what_they_do(name, kind):
@@ -48,6 +53,7 @@ def test_the_host_and_the_script_read_value_text_the_same_way(fl):
         "-6.0 dB", "+3.5dB", "2.50 kHz", "440 Hz", "120 ms", "0.50 s", ".5 s", "35%", "4.0:1",
         "L 50%", "R 30%", "-inf dB", "12 st", "0.50", "Off", "", "1.5 oct", "-0.5", "x2", "120 BPM",
         "Info", "Infinite", "+Infinity", "\u221e", "Reinforced 3", "Gain -INF",
+        "3:12", "3:20", "1:02:00",
     ]  # fmt: skip
     for text in texts:
         assert units.parse_value(text) == fl.script._parse_text(text), text

@@ -6,12 +6,13 @@ the energy, so "chorus" means the full, loud parts and "verse" the parts under t
 
 import math
 import re
+from itertools import pairwise
 from pathlib import Path
 from statistics import median
 from typing import Any, NamedTuple
 
 from fl_mcp import audio
-from fl_mcp.flp import REC_TEMPO, Flp
+from fl_mcp.flp import Flp, _seconds_at
 
 FINE_S, COARSE_S = 0.05, 0.5  # steps in which a boundary is placed and looked for
 MAX_STEPS = 1200  # longer files are read in longer steps
@@ -22,16 +23,18 @@ BELOW_DB = 3.0  # a first, last or middle section this far under the verses is n
 TAIL_S = 12.0  # a last stretch up to this long that only dies away is no section
 GAP_S = 1.0  # silence this long is cut out before sections are looked for
 MONO_DB = -40.0  # side level that stands for mono
+STEP_S = 8.0  # as much of a section on either side of its border is what a step is heard by
 SAME_DB = 2.0  # a difference this alike in every section belongs to the whole song
 _TOP = ("high_mid", "high", "air")
+_HEARD_BANDS = ("bass", "low_mid", "mid", "high_mid", "high")
 _SILENT = {"lufs_i": -120.0}
 _KINDS = (
-    ("build", r"\bpre\b|pre-?chorus|build|riser|ramp|transition|ön nakarat"),
-    ("break", r"break|bridge|interlude|mid(dle)? ?8|köprü"),
-    ("chorus", r"chorus|hook|drop|refrain|nakarat|\bpeak|groove|^b$"),
-    ("verse", r"verse|\bkita|strophe|couplet|\brap\b|^v ?\d*$|^a$"),
+    ("build", r"\bpre\b|pre-?chorus|build|\brise|ramp|transition|ön nakarat"),
+    ("break", r"break|bridge|interlude|\bcalm\b|mid(dle)? ?8|köprü"),
+    ("chorus", r"chorus|hook|drop|refrain|nakarat|climax|\bpeak|groove|^b$"),
+    ("verse", r"verse|\btheme|\bkita|strophe|couplet|\brap\b|^v ?\d*$|^a$"),
     ("intro", r"intro|opening|^start$|giriş"),
-    ("outro", r"outro|ending|\bcoda\b|çikiş|bitiş"),
+    ("outro", r"outro|ending|closing|\bcoda\b|çikiş|bitiş"),
 )
 
 Marks = list[tuple[float, str]]
@@ -64,10 +67,9 @@ def kind_of(name: str) -> str:
 def project_marks(path: str | Path) -> Marks:
     """The section markers of a project, in seconds of its render."""
     flp = Flp.open(path)
-    if any(row["id"] == REC_TEMPO for row in flp.automation()):
-        raise ValueError(f"{Path(path).name} changes tempo: give the times as '0:Intro,30:Verse'")
+    tempo = flp.tempo_steps()
     marks = [
-        (m["position"] * 60.0 / (flp.ppq * flp.tempo), m["name"].strip())
+        (_seconds_at(tempo, m["position"], flp.ppq), m["name"].strip())
         for m in flp.markers()
         if m["flags"] != 8 and m["name"].strip()  # 8 is a time signature
     ]
@@ -522,4 +524,97 @@ def compare(
     if top_hz < 20000:
         said["notes"].append(f"nothing above {top_hz:g} Hz is compared: one file ends there")
     out.update({k: v for k, v in said.items() if v})
+    return out
+
+
+# what a listener can tell apart, and what it is called when it grows and when it shrinks
+_STEPS = (
+    ("loudness_lu", 1.0, "louder", "quieter", "LU"),
+    ("width_db", 2.0, "wider", "narrower", "dB"),
+    ("top_db", 1.5, "brighter", "darker", "dB"),
+    ("low_db", 2.0, "more low end", "less low end", "dB"),
+    ("busy_pct", 25.0, "busier", "calmer", "%"),
+)
+_LOUDER_ALONE = 3.0  # LU that make a chorus lift without any other change
+_LIFT = {
+    "loudness_lu": "take 2-3 dB off the section before it",
+    "width_db": "bring in wide doubles or open the pads",
+    "top_db": "open the hats or add an octave above",
+    "low_db": "keep the sub out until it starts",
+    "busy_pct": "double the hats or add a layer in sixteenths",
+}
+
+
+def arc(path: str | Path, marks: Marks | None = None) -> dict[str, Any]:
+    """Each section measured, and what changes from one to the next: the step into a chorus that
+    nobody would hear is named, and so is a section that only repeats an earlier one."""
+    from fl_mcp import chop
+
+    song = _Song(path, marks, "the song")
+    np, fs = song.np, song.fs
+    out = audio.section_arc(path, [(s.start, s.name) for s in song.sections])
+    starts = np.array(chop.find_onsets(song.x.mean(axis=1), fs)) / fs
+
+    def heard(s: Section) -> tuple[dict[str, Any] | None, float]:
+        """What `measure` says of it, and the sounds that start in it a second."""
+        hits = int(((starts >= s.start) & (starts < s.end)).sum())
+        return song.measure([s]), round(hits / max(0.5, s.end - s.start), 1)
+
+    def low(got: dict[str, Any]) -> float:
+        return 10 * math.log10(sum(10 ** (got["bands_db"][n] / 10) for n in ("sub", "bass")))
+
+    held = []
+    for row, s in zip(out["sections"], song.sections, strict=False):
+        got, busy = heard(s)
+        row["width_db"] = None if got is None else got["side_db"]
+        row["hits_per_s"] = busy
+        if got is not None:
+            held.append((s, got, busy))
+    steps, notes = [], []
+    for (a, all_a, hits_a), (b, all_b, hits_b) in pairwise(held):
+        # a build that empties out in its last bars makes the lift: what counts is the border
+        one, busy_a = heard(a._replace(start=max(a.start, a.end - STEP_S)))
+        two, busy_b = heard(b._replace(end=min(b.end, b.start + STEP_S)))
+        if one is None or two is None:
+            one, busy_a, two, busy_b = all_a, hits_a, all_b, hits_b
+        moved = {
+            "loudness_lu": round(two["lufs_i"] - one["lufs_i"], 1),
+            "width_db": round(two["side_db"] - one["side_db"], 1),
+            "top_db": round(two["top_db"] - one["top_db"], 1),
+            "low_db": round(low(two) - low(one), 1),
+            "busy_pct": round(100 * (busy_b - busy_a) / max(1.0, busy_a)),
+        }
+        told = [
+            f"{more if moved[key] > 0 else less} by {abs(moved[key]):g} {unit}"
+            for key, least, more, less, unit in _STEPS
+            if abs(moved[key]) >= least
+        ]
+        steps.append({"from": a.name, "to": b.name, "at_s": round(b.start, 1),
+                      "changes": told or ["nothing that is heard"]})  # fmt: skip
+        up = {key: moved[key] for key, least, *_ in _STEPS if moved[key] >= least}
+        lifts = len(up) >= 2 or moved["loudness_lu"] >= _LOUDER_ALONE
+        if kind_of(b.name) == "chorus" and kind_of(a.name) != "chorus" and not lifts:
+            ways = [_LIFT[key] for key, *_ in _STEPS if key not in up][:3]
+            notes.append(
+                f"{b.name} at {b.start:.0f} s does not lift off {a.name}: {'; '.join(ways)}"
+            )
+    for k, (s, got, busy) in enumerate(held):
+        for before, was, busy_was in held[:k]:
+            apart = max(abs(got["bands_db"][n] - was["bands_db"][n]) for n in _HEARD_BANDS)
+            if (
+                _base(before.name) == _base(s.name)
+                and max(apart, abs(got["lufs_i"] - was["lufs_i"])) < 0.5
+                and abs(busy - busy_was) <= 0.1 * max(busy, busy_was)
+            ):
+                notes.append(
+                    f"{s.name} at {s.start:.0f} s sounds the same as {before.name} at "
+                    f"{before.start:.0f} s: change one part of it"
+                )
+                break
+    out["steps"] = steps
+    if marks is None and len(song.sections) > 1:
+        notes.append("the sections were found in the audio and named by their energy: give the "
+                     "times, or the .flp with its markers, where that is wrong")  # fmt: skip
+    if notes:
+        out["notes"] = notes
     return out

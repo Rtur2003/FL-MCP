@@ -1,9 +1,18 @@
 """The compact `settings` syntax of fl_param: 'Threshold=-18 dB, Ratio=4:1, Gain=0.6'."""
 
 import re
+import unicodedata
 
 NUMBER = re.compile(r"[-+]?(\d+\.?\d*|\.\d+)")
 MAX_ITEMS = 40
+
+
+def plain(text: str) -> str:
+    """Text in small letters without accents and signs, for finding words in it: 'Yaylılar (2)' ->
+    'yaylilar 2'."""
+    bare = unicodedata.normalize("NFKD", text.replace("\u0131", "i"))
+    bare = "".join(c for c in bare if not unicodedata.combining(c))
+    return re.sub(r"[^a-z0-9]+", " ", bare.lower()).strip()
 
 
 def point(text: str) -> str:
@@ -74,7 +83,7 @@ _FIRST_NUMBER = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)")
 
 def parse_value(text: str) -> tuple[float, str] | None:
     """'2.5 kHz' -> (2500.0, 'hz'); '-6 dB' -> (-6.0, 'db'); 'Off' -> None."""
-    s = str(text).strip()
+    s = point(str(text).strip())
     if not s:
         return None
     low = s.lower()
@@ -87,10 +96,14 @@ def parse_value(text: str) -> tuple[float, str] | None:
     if s[:1] in "LlRr" and s[1:2] in " 0123456789" and s[1:2] != "":
         value = -abs(value) if s[0] in "Ll" else abs(value)
     rest = s[found.end() :].lower().replace(" ", "")
-    if value == 1.0 and rest.startswith(":"):
-        rhs = _FIRST_NUMBER.match(rest[1:])
-        if rhs and not rest[1 + rhs.end() :]:
-            return float(rhs.group()), "ratio"
+    if rest.startswith(":"):
+        if value == 1.0:
+            rhs = _FIRST_NUMBER.match(rest[1:])
+            if rhs and not rest[1 + rhs.end() :]:
+                return float(rhs.group()), "ratio"
+        if rest == ":1":
+            return value, "ratio"
+        return None
     for key in _UNIT_KEYS:
         if rest.startswith(key):
             unit, scale = UNITS[key]

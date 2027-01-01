@@ -4,11 +4,12 @@ import contextlib
 import json
 import os
 import re
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from fl_mcp import flp, paths
+from fl_mcp import flp, graft, paths, units
 from fl_mcp.music.genres import ROLE_ORDER
 from fl_mcp.music.midi import plan_to_midi
 from fl_mcp.music.plan import Part, Plan
@@ -24,12 +25,23 @@ GROUP_COLORS = {
     "FX": "#6fcf97",
 }
 ALIASES = {
-    "ohat": ("open hat", "openhat", "ohat", "oh", "open"),
-    "hat": ("hihat", "hi hat", "hat", "hh", "chh", "closed"),
+    "ohat": (
+        "open hat",
+        "openhat",
+        "ohat",
+        "oh",
+        "open",
+        "open hi hat",
+        "hi hat open",
+        "open hihat",
+        "hihat open",
+        "hat open",
+    ),  # fmt: skip
+    "hat": ("hihat", "hi hat", "hat", "hh", "chh", "closed", "closehat"),
     "kick": ("kick", "bassdrum", "bass drum", "bd", "kck"),
     "snare": ("snare", "snr", "sd"),
     "clap": ("clap", "handclap", "clp"),
-    "perc": ("perc", "percussion", "shaker", "rim", "tamb", "conga", "bongo", "tom"),
+    "perc": ("perc", "percussion", "shaker", "rim", "tamb", "conga", "bongo", "tom", "rimshot"),
     "bass": ("bass", "808", "sub", "reese"),
     "chords": ("chord", "keys", "piano", "rhodes", "organ", "stab", "guitar"),
     "pad": ("pad", "strings", "atmos", "ambient"),
@@ -37,7 +49,21 @@ ALIASES = {
     "arp": ("arp", "arpeggio", "sequence"),
     "fx": ("fx", "riser", "sweep", "impact", "effect", "noise", "uplifter", "downlifter"),
 }
-_ID = re.compile(r"^[a-z_]+-[0-9a-f]{1,8}$")
+# what a Turkish producer writes on a track; compared without its dots and hooks
+_TURKISH = {
+    "kick": ("bas davul", "kik"),
+    "snare": ("trampet",),
+    "clap": ("alkis",),
+    "hat": ("zil", "kapali zil"),
+    "ohat": ("acik zil",),
+    "perc": ("vurmali", "davul", "darbuka", "bendir", "kasik"),
+    "bass": ("bas", "bas gitar"),
+    "chords": ("akor", "gitar", "piyano"),
+    "pad": ("yayli", "yaylilar"),
+    "lead": ("melodi", "baglama", "keman", "klarnet", "kaval"),
+    "fx": ("efekt",),
+}
+_ID = re.compile(r"^[a-z_]+-[0-9a-f]{1,16}$")
 
 
 # ---------------------------------------------------------------- plan storage
@@ -82,7 +108,12 @@ def load_plan(plan_id: str = "") -> Plan:
         path = found[-1]
     if not path.is_file():
         raise ValueError(f"unknown plan '{plan_id}'")
-    return Plan.from_dict(json.loads(path.read_text(encoding="utf-8")))
+    try:
+        return Plan.from_dict(json.loads(path.read_text(encoding="utf-8")))
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError) as exc:
+        raise ValueError(
+            f"plan file {path.name} is damaged ({exc}): make a new plan with fl_produce action=plan"
+        ) from None
 
 
 # ---------------------------------------------------------------- roles
@@ -93,12 +124,12 @@ def detect_roles(names: list[str]) -> tuple[dict[str, int], list[str]]:
     best: dict[str, tuple[int, int]] = {}
     unmatched = []
     for i, name in enumerate(names):
-        text = " " + re.sub(r"[^a-z0-9]+", " ", name.lower()).strip() + " "
+        text = f" {units.plain(name)} "
         hits = [
             (len(a), role)
             for role, aliases in ALIASES.items()
-            for a in aliases
-            if f" {a} " in text or (len(a) >= 4 and a in text)
+            for a in (*aliases, *_TURKISH.get(role, ()))
+            if f" {a} " in text or (len(a) > 2 and f" {a}s " in text) or (len(a) >= 4 and a in text)
         ]
         if not hits:
             unmatched.append(name)
@@ -182,7 +213,7 @@ def apply_live(
         raise ValueError(
             "FL Studio allows 999 patterns; remove unused ones or pick a shorter length"
         )
-    swing = round((plan.swing / 100 - 0.5) * 0.5 * 96)
+    swing = shift_ticks(plan.swing)
     ops: list[dict[str, Any]] = [{"o": "tr", "a": "tempo", "v": plan.bpm}]
     delivered: dict[str, int] = {}
     for i, pat in enumerate(plan.patterns):
@@ -267,8 +298,18 @@ def export_midi(plan: Plan, drums: str = "fl") -> Path:
     folder = paths.data_dir() / "out"
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{plan.id}{'-gm' if drums == 'gm' else ''}.mid"
-    path.write_bytes(plan_to_midi(plan, drums))
+    part = path.with_name(f"{path.name}.part-{os.getpid()}-{threading.get_ident()}")
+    try:
+        part.write_bytes(plan_to_midi(plan, drums))
+        paths.replace_whole(part, path)
+    finally:
+        part.unlink(missing_ok=True)
     return path
+
+
+def shift_ticks(swing: float) -> int:
+    """What a swing in percent (50 straight, 66 triplet) delays an off-16th by, at 96 to a beat."""
+    return max(0, round((swing / 100 - 0.5) * 0.5 * 96))
 
 
 def step_view(on: list[int], length: int, bar_steps: int = 16, grid: str | None = None) -> str:
@@ -299,7 +340,8 @@ def _template_dirs() -> list[Path]:
 
 
 def discover_templates(limit: int = 40) -> list[dict[str, Any]]:
-    """Find valid .flp templates on disk and report which ones are ready for flp.build()."""
+    """Find valid .flp templates on disk. A ready one has clips and a named pattern with notes, so
+    it is a piece to build on; `flp.build()` takes the others too."""
     found: list[dict[str, Any]] = []
     seen: set[Path] = set()
     for root in _template_dirs():
@@ -375,12 +417,12 @@ def _template(path: str) -> Path:
 
 
 def _resolve_sound_spec(path: str, library: Any) -> str:
-    if path.startswith("%"):
+    if paths.fl_folder(path):
         return path
-    expanded = Path(path).expanduser()
-    if expanded.is_file():
-        return str(expanded)
     low = path.lower()
+    expanded = Path(path).expanduser()
+    if not low.startswith(("fst:", "sf2:")) and expanded.is_file():
+        return str(paths.allowed(expanded))
     if low.startswith("fst:"):
         preset = library.find_preset(path[4:].strip())
         if preset is None:
@@ -407,44 +449,58 @@ def _resolve_sound_spec(path: str, library: Any) -> str:
     raise ValueError(f"sample not found: {path}")
 
 
-def parse_sounds(
-    plan: Plan, template: str, override: dict[str, int] | None, text: str
-) -> dict[str, str]:
-    """role -> path from 'auto' (kit for missing drums) or 'role=path/preset/sf2; ...'."""
+def parse_sounds(plan: Plan, text: str) -> tuple[bool, dict[str, str]]:
+    """(whether 'auto' is among them, role -> path) of 'auto; role=path/preset/sf2; ...'."""
     from fl_mcp import library
 
-    if text.strip().lower() == "auto":
-        project = flp.Flp.parse(_template(template).read_bytes())
-        have = detect_roles([c.name for c in project.channels()])[0]
-        have.update(override or {})
-        missing = [r for r in plan.roles if r in library.DRUMS and r not in have]
-        kit = library.pick_kit(plan.genre, missing, seed=plan.seed) if missing else {}
-        return {r: c["p"] for r, c in kit.items()}
-    out = {}
-    for part in text.split(";"):
+    out: dict[str, str] = {}
+    parts = [p for p in text.split(";") if p.strip()]
+    auto = [p for p in parts if p.strip().lower() == "auto"]
+    for part in parts:
+        if part in auto:
+            continue
         role, eq, path = part.partition("=")
         role, path = role.strip().lower(), path.strip().strip("\"'")
         if not eq or not role or not path:
             raise ValueError(f"'{part.strip()}' should look like role=path")
-        if role not in plan.roles:
+        if role not in (*plan.roles, "vocal"):
             raise ValueError(f"the plan has no {role} part (roles: {', '.join(plan.roles)})")
         out[role] = _resolve_sound_spec(path, library)
-    return out
+    return bool(auto), out
+
+
+def voice_in(sounds: str | None) -> str | None:
+    """The recording that `sounds` wants a song around: 'vocal=<file>'."""
+    for part in (sounds or "").split(";"):
+        role, eq, path = part.partition("=")
+        if eq and role.strip().lower() == "vocal":
+            return str(paths.allowed(path.strip().strip("\"'")))
+    return None
 
 
 def export_flp(
     plan: Plan,
-    template: str,
+    template: str | None = None,
     override: dict[str, int] | None = None,
     replace: bool = False,
     sounds: str | None = None,
 ) -> dict[str, Any]:
-    """Write template + plan (patterns, notes, playlist) as a new project; the template is kept."""
+    """Write template + plan (patterns, notes, playlist) as a new project; the template is kept.
+    Without a template the project is empty at first and every part gets a sound (see `band`)."""
+    from fl_mcp import band
+
     out = paths.data_dir() / "out" / f"{plan.id}.flp"
-    tpl_path = _template(template)
-    picked = parse_sounds(plan, str(tpl_path), override, sounds) if sounds else None
-    report = flp.build(tpl_path, plan, out, override, "replace" if replace else "append", picked)
-    report["template"] = str(tpl_path)
+    blank = not template or template.strip().lower() == "empty"
+    auto, given = parse_sounds(plan, sounds) if sounds else (False, {})
+    tpl_path = None if blank else _template(str(template))
+    how = "replace" if replace else "append"
+    voice = given.pop("vocal", None)
+    if tpl_path is None or auto or voice:
+        report = band.export(plan, out, given, tpl_path, override, how, voice)
+    else:
+        report = flp.build(tpl_path, plan, out, override, how, given or None)
+    if tpl_path is not None:
+        report["template"] = str(tpl_path)
     report["verify"] = flp.Flp.parse(out.read_bytes()).verify()
     return report
 
@@ -495,20 +551,17 @@ def inspect_flp(template: str | Path) -> dict[str, Any]:
             "count": len(score["notes"]),
             "notes": score["notes"][:80],
         }
-    if cand.suffix.lower() == ".zip" and cand.is_file():
-        project = flp.Flp.open(cand)
-        summary = project.summary()
-        summary["kind"] = "zip"
-        summary["template"] = str(cand)
-        summary["roles"], summary["unmatched"] = detect_roles([c[1] for c in summary["channels"]])
-        summary["verify"] = project.verify()
-        return summary
-    path = _template(raw)
+    zipped = cand.suffix.lower() == ".zip" and cand.is_file()
+    path = cand if zipped else _template(raw)
     project = flp.Flp.open(path)
     summary = project.summary()
+    if zipped:
+        summary["kind"] = "zip"
     summary["template"] = str(path)
+    summary["seconds"] = round(project.song_seconds() or 0.0, 1)
     summary["roles"], summary["unmatched"] = detect_roles([c[1] for c in summary["channels"]])
     summary["verify"] = project.verify()
+    summary["parts"] = graft.parts(project)
     return summary
 
 
@@ -547,8 +600,7 @@ def arrange_flp(
         src = _template(str(template))
     project = flp.Flp.open(src)
     project.mend()
-    ppq = project.ppq
-    bar_ticks = 4 * ppq
+    bar_ticks = project.next_bar(1)  # as long as the first bar of the project is
     chans = project.channels()
     chan_roles, _ = detect_roles([c.name for c in chans])
     iid_to_role = {chans[idx].iid: role for role, idx in chan_roles.items()}

@@ -1,6 +1,6 @@
 {
   "schema": {
-    "version": "1.0.0",
+    "version": "1.1.0",
     "max_chars": 16250,
     "tools": {
       "fl_status": {
@@ -21,7 +21,7 @@
         }
       },
       "fl_produce": {
-        "description": "make: plan a genre track and deliver steps, tempo, markers, pan, EQ and MIDI. From template (.flp/.zip): flp builds a project, arrange grows a loop into sections and keeps its melodies, score builds a JSON score. queue: a part to the piano roll. diff/audit: compare/check .flp. edit: the open project's playlist clips and automation points; lists them without plan.",
+        "description": "make: plan a genre track and deliver steps, tempo, markers, pan, EQ, MIDI. From template (.flp/.zip): flp builds a project, arrange grows a loop into sections, score builds a JSON score. queue: a part to the piano roll. diff/audit: compare/check .flp. edit: the open project's clips and automation; lists them without plan.",
         "inputSchema": {
           "properties": {
             "action": {
@@ -57,7 +57,32 @@
                 "lofi",
                 "pop",
                 "synthwave",
-                "reggaeton"
+                "reggaeton",
+                "tech_house",
+                "melodic_techno",
+                "big_room",
+                "future_bass",
+                "uk_garage",
+                "jersey_club",
+                "hardstyle",
+                "psytrance",
+                "jungle",
+                "drill",
+                "phonk",
+                "rnb",
+                "soul",
+                "disco",
+                "eurodance",
+                "hyperpop",
+                "afrobeats",
+                "amapiano",
+                "dancehall",
+                "grime",
+                "trip_hop",
+                "rock",
+                "turkish_pop",
+                "cinematic",
+                "ambient"
               ],
               "type": "string"
             },
@@ -74,27 +99,25 @@
             "seed": {"minimum": 0, "type": "integer"},
             "roles": {"description": "only these: 'kick,bass,lead'", "type": "string"},
             "plan": {
-              "description": "plan id; score: .json path; diff: newer .flp; edit: JSON edits",
+              "description": "plan id; score: JSON, .json or a drum loop; diff: newer .flp, none lists versions, 'restore 2'; edit: JSON edits",
               "type": "string"
             },
             "channels": {"description": "'kick=0,bass=3'", "type": "string"},
             "pattern": {"description": "queue/show: name or index", "type": "string"},
             "role": {"description": "queue: part to send", "type": "string"},
             "template": {
-              "description": ".flp path or 'auto'; inspect: 'list', .mid, score .json",
+              "description": ".flp or 'auto'; flp/score: none = empty; inspect: 'list', .mid, .json",
               "type": "string"
             },
             "replace_playlist": {"default": false, "description": "flp: drop the template's clips", "type": "boolean"},
-            "sounds": {"description": "flp: 'auto' (a kit) or 'kick=path; snare=path'", "type": "string"}
+            "sounds": {
+              "description": "flp: 'auto', 'kick=path; vocal=path': a song around a voice",
+              "type": "string"
+            }
           },
           "type": "object"
         },
-        "annotations": {
-          "readOnlyHint": false,
-          "destructiveHint": false,
-          "idempotentHint": false,
-          "openWorldHint": false
-        }
+        "annotations": {"destructiveHint": false, "openWorldHint": false}
       },
       "fl_mix": {
         "description": "meter: peaks, '1->5' duck depth; listen: live LUFS/stereo/spectrum; balance: hit target peaks; doctor: ranked issues; fix: auto pan, HPF/mud EQ, clip gain; bus: route sends; sidechain: key a limiter from another track; chain: check/set compressor/limiter/reverb/delay.",
@@ -129,12 +152,7 @@
           },
           "type": "object"
         },
-        "annotations": {
-          "readOnlyHint": false,
-          "destructiveHint": false,
-          "idempotentHint": false,
-          "openWorldHint": false
-        }
+        "annotations": {"destructiveHint": false, "openWorldHint": false}
       },
       "fl_list": {
         "description": "List project items. Returns {cols,rows,next,max}.",
@@ -200,12 +218,7 @@
           "required": ["action"],
           "type": "object"
         },
-        "annotations": {
-          "readOnlyHint": false,
-          "destructiveHint": false,
-          "idempotentHint": false,
-          "openWorldHint": false
-        }
+        "annotations": {"destructiveHint": false, "openWorldHint": false}
       },
       "fl_set": {
         "description": "Change a channel, mixer track, pattern or playlist track. Channels only: fx; mixer only: send, level, stereo, arm.",
@@ -233,12 +246,7 @@
           "required": ["kind", "index"],
           "type": "object"
         },
-        "annotations": {
-          "readOnlyHint": false,
-          "destructiveHint": false,
-          "idempotentHint": true,
-          "openWorldHint": false
-        }
+        "annotations": {"destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
       },
       "fl_steps": {
         "description": "Step sequencer of one channel. Pass on/off/clear, or grid with swing. Returns active steps and a strip per bar.",
@@ -262,24 +270,22 @@
               "minimum": 1,
               "type": "integer"
             },
-            "grid": {"description": "velocities 'z.o.|x.z.' (. 0-9 a-z), '*4' tiles", "type": "string"},
+            "grid": {
+              "description": "velocities 'z.o.|x.z.' (. 0-9 a-z), '*4' tiles, or 5/16",
+              "type": "string"
+            },
             "swing": {
               "default": 0,
-              "description": "off-16th swing ticks",
-              "maximum": 48,
+              "description": "50 straight, 66 triplet",
+              "maximum": 75,
               "minimum": 0,
-              "type": "integer"
+              "type": "number"
             }
           },
           "required": ["channel"],
           "type": "object"
         },
-        "annotations": {
-          "readOnlyHint": false,
-          "destructiveHint": false,
-          "idempotentHint": true,
-          "openWorldHint": false
-        }
+        "annotations": {"destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
       },
       "fl_notes": {
         "description": "Piano roll: queue or apply notes and chords, transform groove or scale, delete, clear, read back, or preview live.",
@@ -297,7 +303,7 @@
               "type": "array"
             },
             "transform": {
-              "description": "'humanize=10,swing=60,transpose=-2,snap=A minor,legato,ratchet=3'",
+              "description": "'humanize=10,swing=60,transpose=-2,snap=A minor,legato,ratchet=3,arp=up,strum,rhythm=5/16,bass=walk,voicelead,groove=loop.wav'",
               "type": "string"
             },
             "clear": {"enum": ["roll", "queue"], "type": "string"},
@@ -310,12 +316,7 @@
           },
           "type": "object"
         },
-        "annotations": {
-          "readOnlyHint": false,
-          "destructiveHint": false,
-          "idempotentHint": true,
-          "openWorldHint": false
-        }
+        "annotations": {"destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
       },
       "fl_param": {
         "description": "Any plugin on a channel or mixer slot: list parameters, view info, presets, io or enum options, set param or settings, load preset. A real value on a new parameter first learns its scale (view=learn: in advance).",
@@ -340,7 +341,7 @@
             "value": {"description": "0-1 for 'param'", "type": "number"},
             "real": {"description": "'-6 dB', '2.5 kHz', '120 ms', '4:1'", "type": "string"},
             "settings": {
-              "description": "'Threshold=-18 dB, Ratio=4:1, Gain=0.6' (0-1 or real)",
+              "description": "'Threshold=-18 dB, Ratio=4:1, Gain=0.6' or mutate=0.1, keep=name, blend=0.5:name, back=name",
               "type": "string"
             },
             "preset": {"description": "name, or +1 / -1", "type": "string"},
@@ -350,12 +351,7 @@
           "required": ["target", "index"],
           "type": "object"
         },
-        "annotations": {
-          "readOnlyHint": false,
-          "destructiveHint": false,
-          "idempotentHint": true,
-          "openWorldHint": false
-        }
+        "annotations": {"destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
       },
       "fl_call": {
         "description": "Raw FL scripting API for what the other tools do not cover (fl_api lists functions). Positional arguments only. Runs in order, returns each result.",
@@ -369,49 +365,23 @@
           "required": ["calls"],
           "type": "object"
         },
-        "annotations": {
-          "readOnlyHint": false,
-          "destructiveHint": true,
-          "idempotentHint": false,
-          "openWorldHint": false
-        }
+        "annotations": {"destructiveHint": true, "openWorldHint": false}
       },
       "fl_library": {
-        "description": "Samples and plugins on disk. scan indexes them; find ranks by name and sound; similar by closeness to path; kit picks a genre drum kit; plugins ranks installed plugins by what they do (query='warm tape', role=effect|generator|reverb..).",
+        "description": "Samples and plugins on disk. scan indexes them; find ranks by name and sound; similar by closeness to path; kit picks a genre drum kit; plugins ranks installed plugins by what they do (query='warm tape', role=effect|generator|reverb..). role=preset plays presets: query='bell: dark short', 'kepler: design'.",
         "inputSchema": {
           "properties": {
             "action": {"enum": ["scan", "find", "similar", "kit", "plugins", "info"], "type": "string"},
-            "role": {"description": "kick,snare,hat (CSV ok) bass fx chords pad lead", "type": "string"},
-            "genre": {
-              "enum": [
-                "house",
-                "techno",
-                "trance",
-                "dnb",
-                "dubstep",
-                "trap",
-                "hicaz_trap",
-                "boom_bap",
-                "lofi",
-                "pop",
-                "synthwave",
-                "reggaeton"
-              ],
-              "type": "string"
-            },
-            "query": {"description": "words in name or folder", "type": "string"},
+            "role": {"description": "kick,snare,hat (CSV ok) bass fx pad lead preset", "type": "string"},
+            "genre": {"description": "as in fl_produce", "type": "string"},
+            "query": {"description": "words in name or folder; ': short dark' by sound", "type": "string"},
             "path": {"description": "info/similar: sample file", "type": "string"},
             "limit": {"default": 10, "maximum": 50, "minimum": 1, "type": "integer"}
           },
           "required": ["action"],
           "type": "object"
         },
-        "annotations": {
-          "readOnlyHint": false,
-          "destructiveHint": false,
-          "idempotentHint": true,
-          "openWorldHint": false
-        }
+        "annotations": {"destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
       },
       "fl_ui": {
         "description": "FL's UI without a mouse: window, key, browser, load (add the plugin named query: an effect on mixer track index, or a generator channel), form.",
@@ -453,15 +423,10 @@
           "required": ["action"],
           "type": "object"
         },
-        "annotations": {
-          "readOnlyHint": false,
-          "destructiveHint": true,
-          "idempotentHint": false,
-          "openWorldHint": false
-        }
+        "annotations": {"destructiveHint": true, "openWorldHint": false}
       },
       "fl_audio": {
-        "description": "analyze: LUFS/TP/crest/stereo/spectrum/advice; render: export the project; compare: vs reference; transcribe: BPM+key, with ops='hum' one hummed or sung voice as fl_notes rows (fmt=mid: file too); separate: song into drums/bass/other/vocals files; masking: which stem hides which, with EQ moves, or vocal path vs backing reference; arc: per-section LUFS; stems: stem balance; master: limiter; chop: slice/reorder/stutter/gate/stretch (sample guide).",
+        "description": "analyze: LUFS/TP/crest/stereo/spectrum/faults/advice; render: export the project; compare: vs reference; transcribe: BPM+key, or what ops names (fmt=mid: file too); separate: song into drums/bass/other/vocals files; masking: which stem hides which, with EQ moves, or vocal path vs backing reference; arc: per-section LUFS; stems: balance; master: limiter; chop: cut or make a sample (sample guide).",
         "inputSchema": {
           "properties": {
             "action": {
@@ -482,33 +447,17 @@
               "type": "string"
             },
             "path": {
-              "description": "audio file, or stem folder/list; default latest export",
+              "description": "audio file, 'mic 8', or stem folder/list; default latest export",
               "type": "string"
             },
-            "project": {"description": "render: .flp; default just saved", "type": "string"},
-            "reference": {"description": "compare/masking: other file; arc: secs", "type": "string"},
+            "project": {"description": "render/master: .flp; default just saved", "type": "string"},
+            "reference": {"description": "compare/masking: other file; arc: secs or none", "type": "string"},
             "fmt": {
               "default": "wav",
               "enum": ["wav", "mp3", "ogg", "flac", "mid", "zip"],
               "type": "string"
             },
-            "genre": {
-              "enum": [
-                "house",
-                "techno",
-                "trance",
-                "dnb",
-                "dubstep",
-                "trap",
-                "hicaz_trap",
-                "boom_bap",
-                "lofi",
-                "pop",
-                "synthwave",
-                "reggaeton"
-              ],
-              "type": "string"
-            },
+            "genre": {"description": "as in fl_produce", "type": "string"},
             "target": {
               "description": "LUFS; default the genre's or -14",
               "maximum": 0,
@@ -525,10 +474,10 @@
             "out_dir": {"description": "folder for new files", "type": "string"},
             "split_mixer": {"default": false, "description": "render: one stem per track", "type": "boolean"},
             "ops": {
-              "description": "chop: 'slice grid=1/8; order 0 3 2r'; transcribe: 'hum grid=1/16' or grid=off",
+              "description": "chop: 'slice grid=1/8; order 0 3 2r' or 'make 808 note=F1'; transcribe: drums|groove|chords|bass|hum; render: loop|pack; master: mix; compare: ab; any: picture|hear",
               "type": "string"
             },
-            "bpm": {"description": "chop/hum: tempo", "type": "number"},
+            "bpm": {"description": "tempo of path", "type": "number"},
             "sections": {
               "description": "compare per section: 'auto', or 'mix | reference', each side auto, '0:Verse,30:Chorus' or a .flp with markers",
               "type": "string"
@@ -536,12 +485,7 @@
           },
           "type": "object"
         },
-        "annotations": {
-          "readOnlyHint": false,
-          "destructiveHint": false,
-          "idempotentHint": false,
-          "openWorldHint": false
-        }
+        "annotations": {"destructiveHint": false, "openWorldHint": false}
       },
       "fl_api": {
         "description": "Playbooks and API reference, no FL needed. module=guide lists playbooks, query=<topic> opens one: read it before a task. Other modules: functions and constants for fl_call.",
@@ -614,17 +558,12 @@
           "required": ["action"],
           "type": "object"
         },
-        "annotations": {
-          "readOnlyHint": false,
-          "destructiveHint": true,
-          "idempotentHint": false,
-          "openWorldHint": false
-        }
+        "annotations": {"destructiveHint": true, "openWorldHint": false}
       }
     }
   },
   "protocol": {
-    "version": "1.11.0",
+    "version": "1.12.0",
     "frame": {
       "message": "control_change",
       "request_channel": 15,

@@ -451,7 +451,10 @@ async def test_plugin_enums_acoustic_recipes_dismiss_and_space_fallback(fl, monk
         "action": "play",
         "hwnd": 12345,
         "title": "Song - FL Studio 2025",
+        "note": "the space bar was pressed: a song that played has stopped",
     }
+    with pytest.raises(Exception, match="No answer"):  # the key would start a song that stands
+        await _call_tool("fl_transport", {"action": "stop"})
 
     # Desk.dismiss()
     posted: list[tuple[str, str]] = []

@@ -9,13 +9,15 @@ A review reads, measures and reports. It moves no fader and writes no note. The 
 3. `fl_produce action=audit template=<saved .flp>`: samples missing on disk, empty or unused patterns, channels that never play, everything routed to the master.
 4. `fl_mix action=chain`: each track's plugins against what its role usually needs. Leave `apply` off.
 
+5. `fl_produce action=diff template=<saved .flp>` without `plan`: the earlier versions of the project (FL's backups and autosaves, numbered saves, copies made before an edit), newest first, each with what changed since. `plan="2"` compares with one of them in detail. It answers "what did I do to it since yesterday".
+
 ## Measure
 
 - `fl_mix action=doctor`: problems ranked worst first. `fl_mix action=meter seconds=8 bar=<loudest part>`: peaks per track. `fl_mix action=listen seconds=8 bar=<loudest part>`: loudness, stereo width and spectrum of what comes out. All three play the project for a few seconds; tell the user first.
 - If a render is wanted: `fl_audio action=render` writes a new audio file and changes nothing in the project. Then `fl_audio action=analyze genre=<g>` (its `gates` say whether the file could be released as it is) and `fl_audio action=arc` for the loudness of each section.
 - Against a record: the reference playbook.
 
-Do not call `fl_mix action=balance`, `action=fix` or `action=bus`, `fl_set`, `fl_steps` with changes, `fl_notes`, or `fl_param` with a value. To be certain, the user can start the server with `FL_MCP_PROFILE=read-only`.
+Do not call `fl_mix action=balance`, `action=fix` or `action=bus`, `fl_set`, `fl_steps` with changes, `fl_notes`, or `fl_param` with a value. To be certain, the user can start the server with `FL_MCP_READONLY=1`, which refuses renders too.
 
 ## Write the report
 

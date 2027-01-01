@@ -22,6 +22,7 @@ def no_real_menu(monkeypatch):
 def no_real_window(monkeypatch):
     # an open FL Studio would give its project's name to the fake one
     monkeypatch.setattr("fl_mcp.capture.fl_windows", lambda: [])
+    monkeypatch.setattr("fl_mcp.tap.program", lambda: None)
 
 
 @pytest.fixture(autouse=True)
@@ -47,6 +48,11 @@ def no_real_midi(monkeypatch):
         monkeypatch.setattr(mido, name, refuse)
     for name in ("get_output_names", "get_input_names", "get_ioport_names"):
         monkeypatch.setattr(mido, name, lambda: [])
+    if "fl_mcp.bridge" in sys.modules:
+        sys.modules["fl_mcp.bridge"]._reset_port_probe()
+    yield
+    if "fl_mcp.bridge" in sys.modules:
+        sys.modules["fl_mcp.bridge"]._reset_port_probe()
 
 
 @pytest.fixture(autouse=True)

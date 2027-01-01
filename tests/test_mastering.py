@@ -31,16 +31,16 @@ def limited(fl):
 
 
 def test_it_finds_the_limiter_on_the_master(limited):
-    assert mastering.find_limiter(limited.call) == {"slot": 9, "plugin": "Fruity Limiter"}
+    assert mastering.find_limiters(limited.call) == [{"slot": 9, "plugin": "Fruity Limiter"}]
 
 
 def test_a_master_without_a_limiter_says_how_to_add_one(fl):
     with pytest.raises(ValueError, match="no limiter.*fl_ui action=load"):
-        mastering.find_limiter(fl.call)
+        mastering.find_limiters(fl.call)
     fl.fake.tracks[0]["slots"][0] = "Fruity Parametric EQ 2"
     fl.fake.params[("m", 0, 0)] = [["Band 1 gain", 0.5, "db"]]
     with pytest.raises(ValueError, match="no limiter"):
-        mastering.find_limiter(fl.call)
+        mastering.find_limiters(fl.call)
 
 
 def test_the_gain_moves_by_the_error_until_the_target_is_met(limited):
@@ -87,6 +87,16 @@ def test_a_silent_render_is_not_mistaken_for_quiet(limited):
         mastering.run(limited.call, Meter(limited, silent=True), target=-8.0)
 
 
+@pytest.mark.parametrize("other", ["Emphasis", "Fruity Soft Clipper"])
+@pytest.mark.parametrize("slot", [2, 11])
+def test_the_limiter_that_can_be_driven_is_taken_among_several(limited, other, slot):
+    limited.fake.tracks[0]["slots"][slot] = other
+    rows = {"Emphasis": [["Input", 0.5, "pct"]], "Fruity Soft Clipper": [["Threshold", 0.5, "db"]]}
+    limited.fake.params[("m", 0, slot)] = rows[other]
+    out = mastering.run(limited.call, Meter(limited), target=-24.0, ceiling=-1.0)
+    assert out["limiter"]["plugin"] == "Fruity Limiter" and out["reached"] is True
+
+
 def test_a_limiter_without_a_db_gain_is_explained(fl):
     fl.fake.tracks[0]["slots"][9] = "Fruity Limiter"
     fl.fake.params[("m", 0, 9)] = [["Gain", 0.5, "pct"], ["Ceiling", 0.9, "db"]]
@@ -105,3 +115,11 @@ def test_a_threshold_driven_limiter_is_turned_down_to_get_louder(fl):
     out = mastering.run(fl.call, meter, target=-8.0, ceiling=-1.0)
     assert out["limiter"]["gain_param"] == "Threshold" and out["reached"] is True
     assert out["limiter"]["final_gain_db"] < out["limiter"]["original_gain_db"]
+
+
+def test_a_limiter_left_saturating_is_put_back_where_it_was_louder(limited):
+    meter = Meter(limited, base=-18.0, slope=0.1)  # the second gain adds distortion, not loudness
+    out = mastering.run(limited.call, meter, target=-10.0)
+    assert out["limiter"]["final_gain_db"] == out["passes"][0]["gain_db"] == -30.0
+    assert meter.gain_db() == -30.0
+    assert out["final"]["lufs_i"] == out["passes"][0]["lufs"] and out["reached"] is False

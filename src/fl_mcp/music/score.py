@@ -19,15 +19,15 @@ FIELDS = {
     "title", "artist", "album", "about", "source", "key", "genre", "comment",
 }  # fmt: skip
 CHANNEL = {
-    "id", "name", "kind", "sf2", "wav", "sample", "insert", "level_db", "pan", "color", "enabled",
-    "sf2_release", "events", "mode", "pre_ms", "lo", "hi", "min_ring", "audit_mel",
-    "program", "drums", "comment",
+    "id", "name", "kind", "sf2", "wav", "sample", "preset", "insert", "level_db", "pan", "color",
+    "enabled", "sf2_release", "events", "mode", "pre_ms", "lo", "hi", "min_ring", "audit_mel",
+    "program", "drums", "comment", "chords", "grid", "note", "transform",
 }  # fmt: skip
 AUDIO = {
     "wav", "sample", "start", "length", "offset_s", "insert", "name", "pan", "gain_db", "track",
     "comment",
 }  # fmt: skip
-INSERT = {"name", "gain_db", "pan", "stereo", "sends", "eq", "comp", "comment"}
+INSERT = {"name", "gain_db", "pan", "stereo", "sends", "fx", "eq", "comp", "comment"}
 AUTOMATION = {"target", "points", "curve", "comment"}
 HALL = {
     "highcut_hz": (0, 48000), "highcut": (0, 48000), "lowcut_hz": (0, 20000), "lowcut": (0, 20000),
@@ -137,6 +137,71 @@ def channel_keys(channels: list[dict[str, Any]]) -> list[str]:
     return keys
 
 
+def written(score: Any) -> Any:
+    """The score with the notes that a channel gives in short written out as `events`: `chords`
+    by name, a step `grid` of its `note`, and a `transform` of all of them."""
+    if not isinstance(score, dict) or not isinstance(score.get("channels"), (list, tuple)):
+        return score
+    channels = []
+    for k, channel in enumerate(score["channels"]):
+        if isinstance(channel, dict) and any(
+            channel.get(f) for f in ("chords", "grid", "transform")
+        ):
+            where = f"channels[{k}]" + (f" ({channel['name']})" if channel.get("name") else "")
+            try:
+                channel = _write_out(score, channel)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"{where}: {exc}") from None
+        channels.append(channel)
+    return {**score, "channels": channels}
+
+
+def _write_out(score: dict[str, Any], channel: dict[str, Any]) -> dict[str, Any]:
+    from fl_mcp.music import moves, theory
+
+    beat = 1.0  # how long a beat is in the unit of the score
+    if time_unit(score) == "seconds":
+        lanes = score.get("automation") or []
+        if score.get("tempo_map") or any("tempo" == str(lane.get("target")) for lane in lanes):
+            raise ValueError("chords, grid and transform count beats: with a tempo that changes, "
+                             'set "time_unit": "beats"')  # fmt: skip
+        beat = 60 / number("tempo", score.get("tempo") or 120, 10, 522)
+    signatures = _rows(
+        "time_signatures", score.get("time_signatures"), "time", "numerator", "denominator"
+    )
+    bars = {
+        4 * number("numerator", num, 1, 16) / number("denominator", den, 1, 16)
+        for _, num, den, *_ in signatures
+    }
+    if all(at for at, *_ in signatures):  # until the first signature the song is in 4/4
+        bars.add(4)
+    bar = min(bars)
+    if len(bars) > 1 and (channel.get("chords") or channel.get("transform")):
+        raise ValueError("chords and transform count bars of one length, and here they change: "
+                         "write events")  # fmt: skip
+    events = _rows("events", channel.get("events"), "start", "length", "note", "velocity", least=3)
+    rows = [[n, s / beat, d / beat, *(rest or [100])] for s, d, n, *rest in events]
+    if channel.get("chords"):
+        rows += theory.chords_to_notes(str(channel["chords"]), bar)
+    if given := channel.get("grid"):
+        note = whole("note", channel.get("note", 60), *PITCH)
+        steps = "".join(
+            map(moves.grid, given if isinstance(given, (list, tuple)) else [str(given)])
+        )
+        rows += [
+            [note, k / 4, 0.25, moves.velocity(sign)]
+            for k, sign in enumerate(steps)
+            if sign not in ".0"
+        ]
+    if channel.get("transform") and rows:
+        rows = theory.transform_notes(rows, str(channel["transform"]), beats_per_bar=bar)
+    short = ("chords", "grid", "note", "transform")
+    return {
+        **{key: value for key, value in channel.items() if key not in short},
+        "events": [[s * beat, d * beat, n, v] for n, s, d, v, *_ in rows],
+    }
+
+
 def check(score: Any) -> list[str]:
     """Raise a ValueError that names the first wrong place. Returns the fields nothing reads."""
     if not isinstance(score, dict):
@@ -227,9 +292,9 @@ def check(score: Any) -> list[str]:
         if not isinstance(item, dict):
             raise ValueError(f"{where} must be an object, got {item!r}")
         _optional(where, item, gain_db=LEVEL_DB, pan=(-1, 1), stereo=(-1, 1))
-        for key, kind in (("sends", dict), ("eq", list), ("comp", dict)):
+        for key, kind in (("sends", dict), ("eq", list), ("comp", dict), ("fx", list)):
             if item.get(key) is not None and not isinstance(item[key], kind):
-                what = "an object" if kind is dict else "a list of bands"
+                what = {"eq": "a list of bands", "fx": "a list of paths"}.get(key, "an object")
                 raise ValueError(f"{where}.{key} must be {what}, got {item[key]!r}")
         for target, level in (item.get("sends") or {}).items():
             whole(f"{where}.sends: the insert", target, *INSERTS)

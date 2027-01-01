@@ -167,19 +167,24 @@ def code_spans(text):
 
 
 def recipe_arguments():
-    """Arguments the chop engine reads from a recipe: the sample guide writes them as key=value."""
-    from fl_mcp import chop
+    """What the small languages take as key=value: chop recipes, moves, patches, sounds."""
+    from fl_mcp import chop, oneshot, patches, vocal
+    from fl_mcp.music import genres, moves, theory
 
     source = Path(chop.__file__).read_text(encoding="utf-8")
     found = re.findall(r'(?:_num|_need)\(\s*op, "(\w+)"|op\.get\(\s*"(\w+)"|op\["(\w+)"\]', source)
-    return {name for group in found for name in group if name}
+    words = {name for group in found for name in group if name} | set(moves.MOVES)
+    words |= {"note", "beats"}.union(*map(oneshot.shapes, oneshot.KINDS))
+    words |= {*genres.ROLE_ORDER, vocal.ROLE}  # of `sounds`
+    words |= set(re.findall(r'cmd == "(\w+)"', Path(theory.__file__).read_text(encoding="utf-8")))
+    return words | set(re.search(r"\(([a-z|]+)\)", patches._OP.pattern)[1].split("|"))
 
 
 @pytest.mark.parametrize("key", list(guides.TOPICS))
 def test_every_tool_and_argument_a_guide_names_exists(key):
     text = guides.body(key)
     names = {*NAMES, "fl_desk"}
-    known = tool_parameters() | (recipe_arguments() if key == "sample" else set())
+    known = tool_parameters() | recipe_arguments()
     for span in code_spans(text):
         for tool in re.findall(r"\bfl_[a-z]+\b", span):
             assert tool in names, f"{key}: unknown tool {tool} in `{span}`"
@@ -238,6 +243,25 @@ def test_the_index_and_search_find_the_right_playbook():
     assert guides.find("hear what plays") == "mix" and guides.find("make it louder") == "mix"
     assert guides.find("what did i change by hand") == "safe"
     assert guides.find("compare with a reference track") == "reference"
+
+
+@pytest.mark.parametrize(
+    ("wish", "topic"),
+    [
+        ("make me a dark drill beat and master it", "produce"),
+        ("bana h\u00fcz\u00fcnl\u00fc bir \u015fark\u0131 yap ve masterla", "produce"),
+        ("\u015fark\u0131m bo\u011fuk geliyor", "mix"),
+        ("make my song louder", "mix"),
+        ("make a bassline for my track", "bass"),
+        ("delete the last 4 bars", "arrange"),
+        ("does it clip on Spotify", "master"),
+        ("turn this mp3 into midi", "transcribe"),
+        ("reverb send", "mix"),
+        ("send stems to a label", "deliver"),
+    ],
+)
+def test_an_everyday_wish_finds_its_playbook(wish, topic):
+    assert guides.find(wish) == topic
 
 
 @pytest.mark.parametrize("key", list(guides.TOPICS))

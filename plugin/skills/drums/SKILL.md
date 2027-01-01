@@ -16,11 +16,11 @@ Hits with a fixed pitch go in the step sequencer. Rolls, triplets and anything p
 
 ## The step grid
 
-`fl_steps channel=<i> grid="<string>" swing=<ticks>` replaces that channel's steps in the current pattern, or in `pattern=<n>`.
+`fl_steps channel=<i> grid="<string>" swing=<percent>` replaces that channel's steps in the current pattern, or in `pattern=<n>`.
 
 - 16 characters are one bar of 16th notes. `.` is silence; `1`-`9` then `a`-`z` rise in velocity and `z` is full. `|` and spaces are ignored, so bars can be set apart: `"z...z...|z...z..."`.
 - `*N` at the end tiles the string: `"z...z...z...z...*4"` fills four bars.
-- `swing` delays every second 16th by that many ticks, 0-48. 12-20 is a light shuffle, 24-32 a heavy one.
+- `swing` delays every second 16th: 50 is straight, 54-58 a light shuffle, 62 a strong one, 66 a triplet feel. It is the number that `fl_notes transform="swing=62"` and `transcribe` use. Steps at `s % 2 == 0` do not move, so hats in eighths stay where they are.
 - The answer holds `on`, a `view` strip per bar and a `warning` when the pattern is longer than the string. `bad` above 0 means FL did not keep a step: read it back.
 
 Single steps: `fl_steps channel=<i> on=[0,4,8,12] velocity=100`, `off=[...]`, `clear=true`. With no change asked, the call only reads.
@@ -29,12 +29,20 @@ Single steps: `fl_steps channel=<i> on=[0,4,8,12] velocity=100`, `off=[...]`, `c
 
 | Style | Kick | Snare or clap | Closed hat |
 | --- | --- | --- | --- |
-| house, techno, trance | `z...z...z...z...` | `....z.......z...` | `..q...q...q...q.` |
+| house, techno, trance, disco, eurodance | `z...z...z...z...` | `....z.......z...` | `..q...q...q...q.` |
 | pop, synthwave | `z.......z.......` | `....z.......z...` | `q.k.q.k.q.k.q.k.` |
 | trap, dubstep (half time) | `z.....z...z.....` | `........z.......` | `q.q.q.q.q.q.q.q.` |
-| boom bap, lofi | `z......z..z.....` | `....z.......z...` | `q.h.q.h.q.h.q.h.` with `swing=20` |
+| boom bap, lofi | `z......z..z.....` | `....z.......z...` | `qchcqchcqchcqchc` with `swing=60` |
 | drum and bass | `z.........z.....` | `....z.......z...` | `qhqhqhqhqhqhqhqh` |
+| jungle | `z.z.......zz....` | `....z..4.4..z..4` | `q.q.q.q.q.q.q.q.` |
+| UK garage | `z.........z.....` | `....z.......z...` | `q.hqq.hqq.hqq.hq` with `swing=62` |
+| jersey club | `z...z...z..z..z.` | `....z.......z...` | `q.q.q.q.q.q.q.q.` |
+| drill | `z.......z..z....` | `......z......z..` | `q..q..q.q..q..q.` |
+| rock | `z.......z.z.....` | `....z.......z...` | `z.q.z.q.z.q.z.q.` |
 | reggaeton | `z...z...z...z...` | `...z..z....z..z.` | `q.q.q.q.q.q.q.q.` |
+| afrobeats, dancehall | `z.....q.z.....q.` | `...z..z....z..z.` | `q.qhq.qhq.qhq.qh` |
+| amapiano | `q...q...q...q...` | `....q.......q...` | shaker `qhqhqhqhqhqhqhqh`, the log drum plays `...z..z..z.q..z.` |
+| maksum (darbuka) | `z.......z.......` | `..q...q.....q...` | |
 
 An open hat on the off-beats (`..z...z...z...z.`) lifts a chorus. A ghost snare one 16th before the backbeat at a low velocity (`...4z...`) makes a groove move.
 

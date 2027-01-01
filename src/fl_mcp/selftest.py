@@ -15,16 +15,21 @@ from typing import Any
 from fl_mcp import (
     __version__,
     audio,
+    audition,
     clients,
     desk,
     draft,
+    finish,
+    flp,
     guides,
     install,
     library,
     listen,
     mixing,
+    oneshot,
     paths,
     render,
+    transcribe,
     uiload,
     units,
 )
@@ -543,6 +548,59 @@ class Run:
         self.ctx["params"] = listing
         return f"{pick['plugin']} ({where} {pick['idx']}): {len(listing['rows'])} parameters shown"
 
+    def effect_slots(self) -> str:
+        """The slots each mixer track holds, and the switch of one effect there and back.
+
+        From FL 26.2 on FL answers 1 for an effect that is on, where the script says muted: both
+        are read, so a switch that works the other way round is seen."""
+        tracks = self.call({"o": "call", "c": [["mixer.trackCount"]]})[0] - 1
+        ask = [["mixer.getSlotCount", i] for i in range(min(tracks, 64))]
+        try:
+            held = self.call({"o": "call", "c": ask})
+        except Exception:  # before FL 26.2 every track has the same number
+            held = []
+        told = self.call({"o": "probe"})["n_slots"]
+        if held and told > min(held):
+            raise RuntimeError(f"a track holds {min(held)} slots, the script counts on {told}")
+        count = f"{min(held)} to {max(held)} slots on a track" if held else f"{told} slots"
+        cols = self.ctx["plugins"]["cols"]
+        rows = [dict(zip(cols, r, strict=False)) for r in self.ctx["plugins"]["rows"]]
+        found = sorted((r["idx"] == 0, r["idx"], r["slot"]) for r in rows if r["at"] == "m")
+        if not found:
+            return f"{count}; no effect in the project to switch"
+        if self.call({"o": "status"})["play"]:
+            return f"{count}; an effect is switched only while the song stands"
+        _, i, slot = found[0]
+        at = {"o": "param", "t": "mixer", "i": i, "s": slot}
+
+        def state() -> tuple[int, int]:
+            by_slot = {r[0]: r[2] for r in self.call({**at, "a": "io"})["fx_slots"]}
+            muted = by_slot[slot]
+            own = [["mixer.getPluginMuteState", i, slot]]
+            return muted, 1 - self.call({"o": "call", "c": own})[0] if held else muted
+
+        was, own = state()
+        if was != own:  # nothing is switched by a script that reads the switch wrongly
+            raise RuntimeError(
+                f"track {i} slot {slot}: the script reads muted={was}, FL muted={own}"
+            )
+        try:
+            self.call({**at, "p": "fl:mute", "v": 1 - was})
+            time.sleep(0.1)
+            now = state()
+        finally:
+            self.call({**at, "p": "fl:mute", "v": was})
+        time.sleep(0.1)
+        left = state()
+        if left != (was, was):
+            raise RuntimeError(f"track {i} slot {slot} was left {'muted' if left[1] else 'on'}")
+        if now != (1 - was, 1 - was):
+            raise RuntimeError(
+                f"switched the effect of track {i} slot {slot} {'on' if was else 'off'}: the "
+                f"script reads muted={now[0]}, FL muted={now[1]}; it is set back"
+            )
+        return f"{count}; the effect of track {i} slot {slot} switched and set back"
+
     def plugin_units(self) -> str:
         where, index, slot = self.ctx.get("plugin", (None, None, None))
         if where is None or "params" not in self.ctx:
@@ -623,6 +681,62 @@ class Run:
             raise Skip(f"FL's command-line render needs FL64.exe on Windows ({info['platform']})")
         return f"{info['fl_exe']}"
 
+    def own_song(self) -> str:
+        """Four bars of a kick and a hat on a mixer track each, from two sounds made here."""
+        if not audio.available():
+            raise Skip(f"not installed: {clients.install_command('audio')}")
+        import soundfile
+
+        folder = Path(self.ctx["scratch"])
+        channels = []
+        for n, (kind, first) in enumerate((("kick", 0.0), ("hat", 0.5))):
+            wav = folder / f"{kind}.wav"
+            soundfile.write(wav, oneshot.make(kind, seed=1), oneshot.FS)
+            beats = [[first + k, 0.5, 60, 100] for k in range(16)]
+            channels.append(
+                {"name": kind.title(), "kind": "wav", "wav": str(wav), "insert": n + 1,
+                 "events": beats}
+            )  # fmt: skip
+        score = {"tempo": 120, "time_unit": "beats", "channels": channels}
+        path = folder / "song.flp"
+        stage = audition.stage()
+        flp.build_from_score(stage, score, path)
+        song = flp.Flp.open(path)
+        notes = _notes(song) - _notes(flp.Flp.open(stage))
+        if notes != 32 or song.tempo != 120:
+            raise RuntimeError(f"wrote 32 notes at 120 BPM, read {notes} at {song.tempo}")
+        self.ctx["song"] = path
+        return "a project with 2 sounds and 32 notes, written and read back"
+
+    def _song(self) -> Path:
+        if "song" not in self.ctx:
+            raise Skip("no project to render")
+        if render.find_fl() is None:
+            raise Skip("needs FL Studio's FL64.exe")
+        return self.ctx["song"]
+
+    def hidden_render(self) -> str:
+        song = self._song()
+        made = render.render(song, "wav", out_dir=self.ctx["scratch"], split_mixer=True)
+        heard = transcribe.hits(transcribe._mono(made["audio"]))
+        found = [t for t, lane, _ in heard if lane == "kick"]
+        late = [min((abs(t - k / 2) for t in found), default=9.0) * 1000 for k in range(16)]
+        if max(late) > 15:
+            raise RuntimeError(f"the kicks are up to {max(late):.0f} ms from where they were put")
+        if len(made.get("stems", [])) != 2:
+            raise RuntimeError(f"2 mixer tracks play, {len(made.get('stems', []))} stems came back")
+        return (
+            f"16 kicks, each within {max(late):.0f} ms, and 2 stems, in {made['seconds']:.0f} s "
+            "on a hidden desktop"
+        )
+
+    def hidden_master(self) -> str:
+        done = finish.master(self._song(), -14.0, -1.0, out_dir=self.ctx["scratch"])
+        lufs, peak = done["final"]["lufs_i"], done["final"]["true_peak_db"]
+        if abs(lufs + 14) > 0.5 or peak > -0.9:
+            raise RuntimeError(f"asked for -14 LUFS under -1 dBTP, got {lufs} under {peak}")
+        return f"asked for -14 LUFS under -1 dBTP, measured {lufs} under {peak}"
+
     def desktop(self) -> str:
         if not desk.enabled():
             raise Skip("off: `fl-mcp desktop on` lets the model see and press FL's screen")
@@ -631,6 +745,10 @@ class Run:
         if s["fl"] is None:
             raise RuntimeError(f"{s['backend']} backend works, but no FL window was found")
         return f"{s['backend']} backend; FL window '{s['fl']['title']}'"
+
+
+def _notes(song: flp.Flp) -> int:
+    return sum(len(e.data) // flp.NOTE.size for e in song.events if e.id == flp.NOTES)
 
 
 def _against_linear(rows: list[tuple[float, float, float]]) -> list[float]:
@@ -656,9 +774,10 @@ def _against_linear(rows: list[tuple[float, float, float]]) -> list[float]:
     return found
 
 
-def run(call: Call, deep: str | None = None) -> dict[str, Any]:
+def run(call: Call, deep: str | None = None, renders: bool = False) -> dict[str, Any]:
     """All checks. deep names a plugin to load through the browser and undo again, and lets the
-    project play for some seconds (it changes the project for a moment, so it is opt-in)."""
+    project play for some seconds (it changes the project for a moment, so it is opt-in). renders
+    makes a small song of its own and has a hidden FL Studio play it; no open FL is needed."""
     t = Run(call)
     if not t.check("link", t.link):
         for name in (
@@ -673,6 +792,7 @@ def run(call: Call, deep: str | None = None) -> dict[str, Any]:
             "mixer laws",
             "meter scale",
             "plugin params",
+            "effect slots",
         ):
             t.results.append({"check": name, "status": SKIP, "detail": "no link to FL", "ms": 0})
     else:
@@ -688,6 +808,7 @@ def run(call: Call, deep: str | None = None) -> dict[str, Any]:
         t.check("mixer laws", t.mixer_laws if "mixer" in t.ctx else _skip("lists failed"))
         t.check("meter scale", lambda: t.meter_scale(bool(deep)))
         t.check("plugin params", t.plugin_params if "plugins" in t.ctx else _skip("lists failed"))
+        t.check("effect slots", t.effect_slots if "plugins" in t.ctx else _skip("lists failed"))
         t.check("plugin real units", t.plugin_units)
         t.check("plugin presets", t.presets)
         t.check("windows", t.windows)
@@ -702,6 +823,12 @@ def run(call: Call, deep: str | None = None) -> dict[str, Any]:
     t.check("audio analysis", t.audio_tools)
     t.check("live listening", t.listening)
     t.check("command-line render", t.renderer)
+    if renders:
+        with paths.scratch() as folder:
+            t.ctx["scratch"] = folder
+            t.check("project without FL", t.own_song)
+            t.check("hidden render", t.hidden_render)
+            t.check("mastering", t.hidden_master)
     t.check("desktop", t.desktop)
     count = {s: sum(1 for r in t.results if r["status"] == s) for s in (OK, FAIL, SKIP)}
     return {

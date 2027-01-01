@@ -36,6 +36,7 @@ def rows(*args, **kw):
 def base(tmp_path, monkeypatch):
     monkeypatch.setenv("FL_MCP_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("FL_MCP_FL_USER_DIR", str(tmp_path / "FL Studio"))
+    monkeypatch.setenv("FL_MCP_FL_DIR", str(tmp_path / "program"))
     monkeypatch.setattr(atlas, "plugin_folders", lambda: [tmp_path / "VST3", tmp_path / "CLAP"])
     out = tmp_path / "FL Studio" / "Presets" / "Plugin database"
     for name in ("Fruity Limiter", "Fruity Parametric EQ 2", "Fruity Reeverb", "Fruity Reeverb 2"):
@@ -122,6 +123,27 @@ def test_a_removed_plugin_is_left_out(base, tmp_path):
     assert {"Here", "Fruity Chorus"} <= every and "Gone" not in every
 
 
+@pytest.mark.parametrize("inside", ["", "Contents/Resources/FL"])
+def test_a_plugin_an_update_brought_is_found_before_fl_lists_it(base, tmp_path, inside):
+    """Measured on FL 26.2.3: the update puts a new plugin into the program folder and its preset
+    into Effects/New; Installed gets it with the next scan of the plugin manager."""
+    assert "Pressure" not in names("compressor")
+    program = tmp_path / "program" / inside
+    (program / "Data/Patches").mkdir(parents=True)
+    for plugin in ("Pressure", "Fruity Limiter", "Left Over"):
+        (program / "Plugins/Fruity/Effects" / plugin).mkdir(parents=True)
+    (base / "Effects/New").mkdir(parents=True)
+    (base / "Effects/New/Pressure.FST").write_bytes(b"x")
+    (base / "Effects/New/Not Mine.fst").write_bytes(b"x")
+    assert "Pressure" in names("compressor")
+    every = [p.name for p in atlas.installed()]
+    found = next(p for p in atlas.installed() if p.name == "Pressure")
+    assert (found.path, found.vendor) == ("Effects/New/Pressure.FST", "Image-Line")
+    assert every.count("Fruity Limiter") == 1
+    assert "Left Over" not in every, "FL offers no plugin without a preset"
+    assert "Not Mine" not in every
+
+
 def test_one_plugin_in_two_formats_is_one_row(base):
     add(base, "Effects/VST/ValhallaSupermassive", tip="VST / 64 bit")
     add(base, "Effects/New/ValhallaSupermassive", tip="VST3 / 64 bit")
@@ -135,6 +157,13 @@ def test_nothing_found_and_no_database_are_said(base, tmp_path, monkeypatch):
     monkeypatch.setenv("FL_MCP_FL_USER_DIR", str(tmp_path / "empty"))
     with pytest.raises(ValueError, match="Find installed plugins"):
         atlas.search("reverb")
+
+
+def test_the_table_knows_what_fl_26_brought():
+    stock, _ = atlas._table()
+    jobs = {"PitchHiker": "pitch", "Pressure": "comp", "Transmitter": "transient"}
+    for name, job in jobs.items():
+        assert job in stock[atlas._key(name)][1], name
 
 
 def test_the_table_is_sound():

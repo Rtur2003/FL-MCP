@@ -545,3 +545,12 @@ def test_off_in_the_switch_file_means_off(tmp_path, monkeypatch):
     for text, mode in (("off", "off"), ("False\n", "off"), ("", "polite"), ("on", "polite")):
         (tmp_path / "desktop.on").write_text(text, encoding="utf-8")
         assert desk.mode() == mode
+
+
+def test_a_second_fl_is_not_started_beside_an_open_one(monkeypatch, tmp_path):
+    monkeypatch.setattr("fl_mcp.render.launch_fl", lambda path: {"launched": True, "p": path})
+    d, fake, _ = make()
+    with pytest.raises(DeskError, match="open already.*macro=open"):
+        d.launch(tmp_path / "song.flp")
+    fake.wins = [w for w in fake.wins if not d.is_fl(w)]
+    assert d.launch() == {"launched": True, "p": None}

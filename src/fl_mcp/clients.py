@@ -353,7 +353,7 @@ def _merge_json(existing: str, key: str, name: str, entry: dict[str, Any]) -> st
     elif not isinstance(section, dict):
         raise ValueError(f"expected '{key}' object in config")
     section[name] = _renewed(section.get(name), entry)
-    return json.dumps(data, indent=2) + "\n"
+    return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
 
 
 _CODEX_SECTION = re.compile(
@@ -406,16 +406,22 @@ def _codex_block(name: str, entry: dict[str, Any]) -> str:
 def _codex_rest(existing: str) -> str:
     """A Codex config without the lines of this server."""
     kept: list[str] = []
+    held: list[str] = []  # comments behind the last setting: they are about what comes next
     skip = False
     for line in existing.splitlines(keepends=True):
         if _CODEX_SECTION.match(line):
-            skip = True
+            skip, held = True, []
             continue
         if skip and _ANY_TABLE.match(line):
-            skip = False
+            kept += held
+            skip, held = False, []
         if not skip:
             kept.append(line)
-    return "".join(kept).rstrip()
+        elif line.lstrip().startswith("#") or (held and not line.strip()):
+            held.append(line)
+        elif line.strip():
+            held = []
+    return "".join(kept + held).rstrip()
 
 
 def _merge_codex_toml(
@@ -622,7 +628,7 @@ def remove_client(client: str, dry_run: bool = False) -> str | None:
         if not isinstance(section, dict) or not _is_this_server(section.get(NAME)):
             return None
         del section[NAME]
-        updated = json.dumps(data, indent=2) + "\n"
+        updated = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
     if not dry_run:
         paths.back_up(target)
         paths.write_whole(target, updated)

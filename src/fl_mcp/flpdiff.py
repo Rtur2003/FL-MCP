@@ -9,11 +9,12 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from fl_mcp import flp, wine
+from fl_mcp import flp, graft, wine
 
 DEFAULT_CHANNEL_NAMES = {"", "Sampler", "Audio Clip", "Layer", "Hybrid", "Automation clip"}
 CHANNEL_KEYS = ("name", "kind", "mixer", "volume", "pan", "sample")
 MIXER_KEYS = ("name", "volume", "pan", "stereo")
+_EVERY_SAVE = (212, 237)  # where a plugin's window is, and the time spent: new in every save
 
 
 def diff(a: str | Path, b: str | Path) -> dict[str, Any]:
@@ -61,7 +62,10 @@ def diff(a: str | Path, b: str | Path) -> dict[str, Any]:
         out["markers"] = markers
 
     if not out:
-        return {"same": True}
+        sides = [Counter((e.id, e.data) for e in p.events if e.id not in _EVERY_SAVE)
+                 for p in (before, after)]  # fmt: skip
+        other = sum(((sides[0] - sides[1]) + (sides[1] - sides[0])).values())
+        return {"same": True, **({"other_events": other} if other else {})}
     return {"same": False, **out}
 
 
@@ -175,6 +179,7 @@ def _channels(project: flp.Flp) -> dict[int, dict[str, Any]]:
             "volume": None,
             "pan": None,
             "sample": "",
+            "settings": b"",
         }
         s, e = spans[ch.iid]
         for ev in project.events[s:e]:
@@ -188,6 +193,8 @@ def _channels(project: flp.Flp) -> dict[int, dict[str, Any]]:
                 facts["volume"] = round(volume / 12800, 3)
             elif ev.id == flp.SAMPLE_PATH:
                 facts["sample"] = flp._text(ev.data)
+            elif ev.id == flp.PLUGIN_PARAMS:
+                facts["settings"] = ev.data
         out[ch.iid] = facts
     return out
 
@@ -195,7 +202,11 @@ def _channels(project: flp.Flp) -> dict[int, dict[str, Any]]:
 def _channel_changes(before: dict[int, dict], after: dict[int, dict]) -> list[dict[str, Any]]:
     out = []
     for i in sorted(before.keys() & after.keys()):
-        what = {k: [before[i][k], after[i][k]] for k in CHANNEL_KEYS if before[i][k] != after[i][k]}
+        what: dict[str, Any] = {
+            k: [before[i][k], after[i][k]] for k in CHANNEL_KEYS if before[i][k] != after[i][k]
+        }
+        if before[i]["settings"] != after[i]["settings"]:
+            what["settings"] = "changed"
         if what:
             out.append({"i": i, "name": after[i]["name"], "what": what})
     return out
@@ -270,7 +281,7 @@ def _markers(project: flp.Flp) -> list[tuple[int, str]]:
 
 
 def _insert_default() -> dict[str, Any]:
-    return {"name": "", "volume": 1.0, "pan": 0.0, "stereo": 0.0, "sends": {}}
+    return {"name": "", "volume": 1.0, "pan": 0.0, "stereo": 0.0, "sends": {}, "effects": {}}
 
 
 def _mixer(project: flp.Flp) -> dict[int, dict[str, Any]]:
@@ -294,6 +305,12 @@ def _mixer(project: flp.Flp) -> dict[int, dict[str, Any]]:
             slot["stereo"] = round(-value / 64, 3)
         elif lo >= 0x2000:
             slot["sends"][lo - 0x2000] = round(value / 12800, 3)
+    for ins in range(len(project._insert_blocks())):
+        for slot_index, held in graft.slots(project, ins):
+            name = next(flp._text(e.data) for e in held if e.id == flp.PLUGIN_NAME)
+            state = b"".join(e.data for e in held if e.id == flp.PLUGIN_PARAMS)
+            insert = inserts.setdefault(ins, _insert_default())
+            insert["effects"][slot_index] = (name, state)
     return inserts
 
 
@@ -310,6 +327,16 @@ def _mixer_changes(before: dict[int, dict], after: dict[int, dict]) -> list[dict
         }
         if sends:
             what["sends"] = sends
+        chains = [[name for name, _ in side["effects"].values()] for side in (x, y)]
+        if chains[0] != chains[1]:
+            what["effects"] = chains
+        elif turned := [
+            name
+            for slot, (name, state) in y["effects"].items()
+            if x["effects"].get(slot) != (name, state)
+        ]:
+            what["settings"] = turned
         if what:
-            out.append({"i": ins, "what": what})
+            named = {"name": y["name"] or x["name"]} if y["name"] or x["name"] else {}
+            out.append({"i": ins, **named, "what": what})
     return out

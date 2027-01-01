@@ -24,6 +24,27 @@ one call. It writes a new WAV under `~/.fl-mcp/exports/chops` and never changes 
 5. Render and measure: `fl_audio(action="render")`, then `analyze`. A chop that sounded right
    alone can mask the kick or push the true peak.
 
+## Make a one-shot from nothing
+
+`fl_audio(action="chop", ops="make 808 note=F1 decay=1.5")` needs no `path`: it synthesizes the
+sound and writes a WAV under `~/.fl-mcp/samples/made`. Use it when no sample fits, when a drum has
+to be in tune with the song, or for a riser that is exactly as long as the build-up. Nothing in it
+comes from a sample pack, so there is no licence to check.
+
+| Kind | Settings besides `seed` |
+| :--- | :--- |
+| `kick`, `808` | `note` or `hz`, `decay` (s), `punch`, `click`, `drive` (for an 808: 0 a clean sub, 0.6 with the overtones that a phone plays) |
+| `snare`, `tom` | `note` or `hz`, `decay`, `punch`, `tone`, `drive` |
+| `clap` | `decay`, `tone`, `hands` (1 to 8), `drive` |
+| `hat`, `open`, `cymbal`, `rim`, `shaker` | `decay`, `tone` (0 dark to 1 bright), some `hz` and `drive` |
+| `riser`, `downlifter` | `seconds`, or `beats` with `bpm`; `tone` |
+| `impact` | `note` or `hz`, `decay`, `tone`, `drive` |
+
+`shape` in the answer lists every setting with the value it had: change one and call again.
+`root` is the MIDI note of the sound, so a channel that plays that note plays it as it is. Another
+`seed` is another hit of the same drum: two or three of them make a hat line that does not sound
+like a machine.
+
 ## The slice table
 
 `slices.rows` holds one row per slice: `i` (the number an order uses), `beat` (where it starts),

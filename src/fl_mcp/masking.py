@@ -371,12 +371,18 @@ def _plan(
     return moves, scene
 
 
+def index(files: list[Path]) -> float:
+    """The `masking_index` of `matrix` alone."""
+    return round(100 * _Scene(files).index(), 1)
+
+
 def matrix(stems: str | Path | list[str | Path]) -> dict[str, Any]:
     """How much of every stem each other stem hides, the worst places, and EQ cuts for them.
 
     `stems` is a folder or a list of files that start at the same moment. Files may differ in
     sample rate and length; a master among them is left out."""
-    files = [f for f in audio.stem_files(stems) if not audio.is_master(f)]
+    every = audio.stem_files(stems)
+    files = [f for f in every if not audio.is_master(f, every)]
     if len(files) < 2:
         raise ValueError("a masking matrix needs two or more stems besides the master")
     names = [f.stem for f in files]

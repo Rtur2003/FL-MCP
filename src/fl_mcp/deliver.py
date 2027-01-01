@@ -6,17 +6,20 @@ Ported from the D:\\FL `senses_deliver.py` delivery packager so any score JSON (
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import shutil
 import subprocess
-from collections.abc import Callable, Mapping, Sequence
+import zipfile
+from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 import mido
 
-from fl_mcp import paths
-from fl_mcp.flp import _score_tempo, _seconds_at, _ticks
+from fl_mcp import jobs, paths, wine
+from fl_mcp.flp import Flp, _score_tempo, _seconds_at, _ticks
 from fl_mcp.music import score as scores
 
 _MIN_CHAPTER_S = 10.0  # YouTube ignores chapters shorter than 10 s
@@ -79,6 +82,84 @@ def _save(tracks: list[mido.MidiTrack], out_mid: str | Path) -> Path:
     out.parent.mkdir(parents=True, exist_ok=True)
     mido.MidiFile(ticks_per_beat=TICKS, tracks=tracks, charset="utf-8").save(out)
     return out
+
+
+def song_midi(project: str | Path, out_mid: str | Path) -> dict[str, Any]:
+    """The arrangement of a `.flp` as one MIDI file with a track for every channel that plays,
+    with its tempo, its time signatures and its markers. FL Studio is not needed."""
+    song = Flp.open(Path(project).expanduser())
+    if not song.song_mode or not any(it.get("pattern") for it in song.playlist_items()):
+        raise ValueError(f"{Path(project).name} has no pattern in its playlist: nothing to write")
+    at, names = song.current_arrangement(), {c.iid: c.name for c in song.channels()}
+    head: list[tuple[int, int, Any]] = [
+        (tick, 0, mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(bpm)))
+        for tick, bpm in song.tempo_steps(at)
+    ]
+    head += [
+        (tick, 1, mido.MetaMessage("time_signature", numerator=beats, denominator=unit))
+        for tick, beats, unit in song.signatures(at)
+    ]
+    head += [
+        (m["position"], 2, mido.MetaMessage("marker", text=m["name"]))
+        for m in song.markers(at)
+        if m["name"] and m["flags"] != 8
+    ]
+    tracks, counts = [_track(head)], {}
+    for iid, rows in song.song_notes().items():
+        k = (len(tracks) - 1) % 15  # MIDI channels 1 to 16 without 10, which is for drums
+        kind = {"channel": k + (k > 8)}
+        msgs: list[tuple[int, int, Any]] = []
+        for tick, length, key, velocity in rows:
+            note = {**kind, "note": min(127, key)}
+            hit = mido.Message("note_on", velocity=max(1, min(127, velocity)), **note)
+            msgs += [(tick, 1, hit), (tick + length, 0, mido.Message("note_off", **note))]
+        name = names.get(iid) or f"Channel {iid}"
+        tracks.append(_track(msgs, name))
+        counts[name if name not in counts else f"{name} ({iid})"] = len(rows)
+    if not counts:
+        why = "; ".join(song.silence_causes()) or "its patterns have no notes"
+        raise ValueError(f"nothing that {Path(project).name} plays has notes: {why}")
+    out = Path(out_mid).expanduser()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    mido.MidiFile(ticks_per_beat=song.ppq, tracks=tracks, charset="utf-8").save(out)
+    return {"midi": str(out), "tracks": counts}
+
+
+def project_zip(project: str | Path, out_zip: str | Path) -> dict[str, Any]:
+    """A `.flp` with the samples and SoundFonts it uses in one `.zip`, which FL Studio opens like
+    a project on any computer. Files of FL's own library are named, not copied."""
+    source = Path(project).expanduser()
+    song = Flp.open(source)
+    song.use_files_beside(source.parent)
+    out = Path(out_zip).expanduser()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    taken: dict[str, Path] = {}  # the name in the package -> the file
+    missing: list[str] = []
+    for _, ev, file in list(song._files()):
+        here = wine.from_fl(file)
+        if file.startswith("%"):
+            continue
+        if not here.is_file():
+            missing.append(file)
+            continue
+        name, n = here.name, 1
+        while taken.get(name.lower(), here) != here:
+            n += 1
+            name = f"{here.stem}-{n}{here.suffix}"
+        taken[name.lower()] = here
+        song._set_file(ev, name)  # FL looks for a bare name in the folder of the project
+    names = {}
+    part = out.with_name(f"{out.name}.part")
+    with zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED) as package:
+        package.writestr(f"{source.stem}.flp", song.dumps())
+        for low, here in taken.items():
+            names[low] = here.name if here.name.lower() == low else low
+            package.write(here, names[low])
+    paths.replace_whole(part, out)
+    res: dict[str, Any] = {"zip": str(out), "files": len(taken), "bytes": out.stat().st_size}
+    if missing:
+        res["missing"] = list(dict.fromkeys(missing))
+    return res
 
 
 def export_channel_midis(
@@ -221,7 +302,7 @@ def encode_mp3(
     cmd = build_mp3_cmd(
         ff, src, part, cover=art, title=title, artist=artist, album=album, bitrate=bitrate
     )
-    res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    res = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", check=False)
     if res.returncode != 0 or not part.is_file():
         part.unlink(missing_ok=True)  # an MP3 made before stays
         raise ValueError(f"ffmpeg MP3 encode failed (code {res.returncode}): {res.stderr[-300:]}")
@@ -246,6 +327,7 @@ def package(
     album: str = "",
 ) -> dict[str, Any]:
     """Ship a score: per-channel MIDI, `chapters.txt`, and (with `wav`) a tagged MP3."""
+    score = scores.written(score)
     scores.check(score)
     folder = Path(out_dir).expanduser()
     folder.mkdir(parents=True, exist_ok=True)
@@ -296,3 +378,133 @@ def package(
             album=album,
         )
     return result
+
+
+PARTS = ("master", "stems", "loop", "midi", "project")
+
+
+def pack(
+    project: str | Path,
+    out_dir: str | Path,
+    parts: Collection[str] = (),
+    *,
+    target: float | None = None,
+    ceiling: float = -1.0,
+    popen: Callable[..., Any] | None = None,
+) -> dict[str, Any]:
+    """Everything a release needs from a saved project, in one new folder: the mix as WAV, FLAC
+    and MP3, what was measured on each, and a checksum of every file. `parts` adds stems, a loop,
+    the MIDI, the project with its samples, and `master` brings the mix to `target` first."""
+    source = Path(project).expanduser().resolve()
+    folder = paths.unused(Path(out_dir).expanduser() / f"{source.stem} delivery")
+    folder.mkdir(parents=True)
+    try:
+        return _fill(source, folder, parts, target=target, ceiling=ceiling, popen=popen)
+    except BaseException:  # a half-made folder would be copied by the next try under a new name
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+
+
+def _fill(
+    source: Path,
+    folder: Path,
+    parts: Collection[str],
+    *,
+    target: float | None,
+    ceiling: float,
+    popen: Callable[..., Any] | None,
+) -> dict[str, Any]:
+    from fl_mcp import audio, finish, render
+
+    if "loop" in parts and not Flp.open(source).loop_end():
+        raise ValueError("no loop: the project is in pattern mode or its playlist is empty")
+    out: dict[str, Any] = {"dir": str(folder)}
+    mix = folder / f"{source.stem}.wav"
+    stems: list[str] = []
+    if "master" in parts:
+        goal = audio.STREAMING_LUFS if target is None else target
+        done = finish.master(source, goal, ceiling, out_dir=folder / "Master", popen=popen)
+        out["master"] = {k: done[k] for k in ("reached", "passes", "notes") if k in done}
+        paths.replace_whole(Path(done["audio"]), mix)
+    if "master" not in parts or "stems" in parts:
+        jobs.part(0, 1, "mix and stems" if "stems" in parts else "")
+        made = render.render(
+            source,
+            "wav",
+            out_dir=folder / "Stems" if "stems" in parts else folder,
+            split_mixer="stems" in parts,
+            always_copy=True,
+            popen=popen,
+        )
+        out["warnings"] = made.get("warnings", [])
+        stems, whole = made.get("stems", []), Path(made["audio"])
+        if "master" in parts:
+            whole.unlink()
+        elif whole != mix:
+            paths.replace_whole(whole, mix)
+    if "loop" in parts:
+        looped = finish.loop_of(source, [mix, *stems], folder / "Loop")
+        out["loop"] = {k: v for k, v in looped.items() if k not in ("audio", "stems")}
+    jobs.part(0, 1)
+    jobs.say("measuring and encoding", 0.95)
+    out["files"] = {"wav": audio.report(mix, target, ceiling)}
+    sound, rate = audio.load(mix)
+    _, signal, sf = audio._libs()
+    flac, mp3 = mix.with_suffix(".flac"), mix.with_suffix(".mp3")
+    peak = float(abs(sound).max())
+    if peak > 1:  # a WAV of 32-bit float holds what the others would clip
+        out["warnings"] = [
+            *out.get("warnings", []),
+            f"the mix is {20 * math.log10(peak):.1f} dB over full scale: it clips in the FLAC and "
+            "the MP3, so master it first",
+        ]
+    sf.write(str(flac), sound, rate, subtype="PCM_24")
+    if shutil.which("ffmpeg"):
+        encode_mp3(mix, mp3, title=source.stem)
+    else:
+        if rate > 48000:  # more than an MP3 can hold
+            fits = 48000 if rate % 44100 else 44100
+            g = math.gcd(rate, fits)
+            sound, rate = signal.resample_poly(sound, fits // g, rate // g, axis=0), fits
+        sf.write(str(mp3), sound, rate, format="MP3", subtype="MPEG_LAYER_III")
+    for kind, file in (("flac", flac), ("mp3", mp3)):
+        whole_report = audio.report(file, target, ceiling)
+        out["files"][kind] = {k: whole_report[k] for k in ("lufs_i", "true_peak_db", "dur_s")}
+    song = Flp.open(source)
+    if "midi" in parts:
+        try:
+            out["midi"] = song_midi(source, folder / f"{source.stem}.mid")["tracks"]
+        except ValueError as exc:  # a song of audio clips has none
+            out["midi"] = str(exc)
+    if "project" in parts:
+        out["project"] = project_zip(source, folder / f"{source.stem} project.zip")
+    at = song.current_arrangement()
+    steps = song.tempo_steps(at)
+    marks = [
+        [_seconds_at(steps, m["position"], song.ppq), m["name"]]
+        for m in song.markers(at)
+        if m["name"] and m["flags"] != 8
+    ]
+    chapters = youtube_chapters(marks, len(sound) / rate)
+    if chapters["valid"]:
+        (folder / "chapters.txt").write_text(chapters["text"] + "\n", encoding="utf-8")
+    report = {k: v for k, v in out.items() if k != "dir"}
+    (folder / "measurements.json").write_text(
+        json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
+    sums = []
+    for file in sorted(f for f in folder.rglob("*") if f.is_file()):
+        with open(file, "rb") as fh:
+            digest = hashlib.sha256()
+            while block := fh.read(1 << 20):
+                digest.update(block)
+        sums.append(f"{digest.hexdigest()}  {file.relative_to(folder).as_posix()}")
+    (folder / "SHA256SUMS.txt").write_text("\n".join(sums) + "\n", encoding="utf-8")
+    first = out["files"]["wav"]
+    out["files"]["wav"] = {
+        k: first.get(k) for k in ("lufs_i", "true_peak_db", "crest_db", "dur_s", "advice", "gates")
+    }
+    out["contents"] = [line.split("  ", 1)[1] for line in sums]
+    if not out.get("warnings"):
+        out.pop("warnings", None)
+    return out

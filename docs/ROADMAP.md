@@ -34,7 +34,7 @@ Who gets the most from it:
 
 These are the rules new work is judged by.
 
-1. **A small surface with deep playbooks.** The tool list stays under 16 tools and 16.5 kB.
+1. **A small surface with deep playbooks.** The tool list stays under 16 tools and 16,250 characters.
    Knowledge goes into playbooks that any client can read through a tool call, so a model that
    never sees MCP resources or prompts still gets them.
 2. **Reads are cheap, writes are safe.** A read should cost one round trip and few tokens: FL
@@ -131,12 +131,37 @@ reachable by keyboard with a visible focus ring, no decoration that carries no i
   finished step sets a checkpoint) and notes that follow the project's name, not the chat.
 - [x] Roles that hand work to each other (producer, mixer, mastering) through the same notebook.
 
+### Next: a second look
+
+- [x] Mix, master, loop and deliver a saved project while FL is closed, measured on the result.
+- [x] Drums, chords, bass and groove read from a recording, and a drum loop turned into a project.
+- [x] Presets ranked by what a hidden FL plays, samples by words about their sound, sounds and
+  effect chains taken out of old projects, one-shots made from nothing.
+- [x] Arpeggios, strums, bass lines, voice leading and a borrowed groove as moves on notes, and a
+  short notation for scores.
+- [x] FL Studio heard alone on Windows, without the other programs on the device.
+- [x] Before and after compared at equal loudness; clicks, hum and cut ends named; a picture for
+  models that see.
+- [x] Earlier versions of a project listed, compared and restored; tools kept to named folders.
+- [x] Long calls that say how far they are and can be picked up again.
+- [x] Thirty-seven genres.
+- [x] A whole song of a genre as a project that plays at once: instruments chosen by how 1,069
+  presets were heard, levels, EQ, sends, ducking and markers; and a song written around a
+  recorded voice.
+- [x] A preset bred toward a recording, played by the instrument itself at every step.
+- [x] A melody hummed into the microphone, when the user allows it.
+- [ ] The microphone tried on a real one: so far only a pretend device was in front of it.
+- [ ] An effect loaded by name in one API call (`ui.launchAudioEditor`): needs a run on a live FL.
+- [ ] The unit of a step's shift, on which FL's own swing scale rests, measured on a live FL.
+- [ ] A run of the new parts on FL Studio 2026.
+
 ### 1.0.0: a contract
 
 - [x] The bridge protocol and the tool schema frozen under semantic versioning, with migration
   notes (in 0.7.0; the promise starts at 1.0.0).
 - [x] A documentation site (in 0.7.0).
-- The self-test extended to every promise in this file.
+- The self-test extended to every promise in this file (`--render` covers the renders and the
+  master; the notebook, separation and transcription are still open).
 
 ## What it will not do
 

@@ -5,6 +5,126 @@ All notable changes to FL-MCP are documented here. The format follows
 
 ## [Unreleased]
 
+The controller script is now version 12 (protocol 1.12.0): run `fl-mcp install` and restart FL Studio for it and the new piano roll script. The tool schema is version 1.1.0: `docs/MIGRATION.md` says which calls answer differently. Everything below that names a hidden FL Studio works while your own FL is closed, or open with another song.
+
+### Added
+
+A whole song from one sentence:
+- **`fl_produce action=flp genre=<g>` writes a project that plays at once**, without a template and without an open FL. Every part has a sound: a kit of your samples, FL Studio's own instruments for bass, chords, pad, lead and arp, a tuned 808 where the genre wants a sub, a riser as long as the build, an impact and a downlifter. Every part has a mixer insert at the level the plan asks for, its EQ, sends to one reverb and one echo, and ducking under the kick; the sections are markers. Before, `sounds=auto` found samples for the drums only and left the melodic parts out.
+- **The instruments are chosen by measurement.** A hidden FL Studio played 1,069 of its own presets, and the table of what was heard (level, attack, how long a note holds, brightness, pitch, whether a triad is one) is in the package. The words a genre has for a part, "warm Rhodes or soft piano", choose among them. A wish for a bright sound goes as far as nine in ten presets of that kind do, so the most extreme one does not win, and a preset with more than a quarter of its energy over 12 kHz is no instrument. `sounds="auto; lead=fst:<preset>"` sets some yourself, another `seed` chooses others.
+- **A song around a voice**: `sounds="vocal=<file>"` reads a recorded take, gives the song its tempo and key, picks the chord progression of the genre that carries what is sung, and puts the take on the beat in every hook, with the chords cut where words are understood.
+
+Finish a song without opening it:
+- **Mix a saved project**: `fl_audio action=master project=<song.flp> ops=mix`. Every mixer track is rendered alone, brought to the level its role has in the genre, and cut where it hides another one; then the whole song is rendered again, so the answer holds what the new file measures. The level follows loudness and not the peak alone: a plucked piano gets more, a held 808 less; in a song without a voice the lead and the chords come 3 dB forward. The cuts stay only when the mix wins by them. After the first turn only the tracks whose sound changed are rendered again, and one more to prove that the others moved as far as their faders. A tune with more than a quarter of its energy over 12 kHz is named: it is heard as hiss, and it keeps the master from getting loud. The project itself is never changed.
+- **Master a saved project**: the same action without `ops`, to a loudness and true-peak target, with the tone of a `reference=` when there is one. The limiter of the project is used when the master has one, and when the target asks for much limiting its saturation rounds the peaks off as well. `ops="mix master"` does both.
+- **A loop without a seam**: `fl_audio action=render ops=loop` cuts at the bar, to the sample, and folds the tail into the start. Stems are looped the same way.
+- **A delivery in one call**: `ops="pack master stems loop midi project"` writes the mix as WAV, FLAC and MP3, the parts that are named, chapters, a sheet of measurements and SHA-256 sums into one folder.
+- **MIDI and a package of a project without FL**: `fl_audio action=render project=<song.flp> fmt=mid` has the notes that its playlist plays, clips cut where the playlist cuts them; `fmt=zip` puts the project and its samples together.
+
+Read a recording:
+- **Drums, chords, bass and groove**: `fl_audio action=transcribe ops=drums|chords|bass|groove` answers with step grids, chord names and note rows in the form the other tools take, and with `fmt="mid"` writes a MIDI file. The drums are read by a small network of our own (89 kB, numpy only).
+- **Hum into the microphone**: `path="mic 8" ops="hum"` records eight seconds and writes down the notes. No microphone is opened before the user sets `FL_MCP_MIC=1`.
+- **A drum loop as a project**: `fl_produce action=score plan=<loop.wav>` cuts one clean hit of each drum out of the loop and writes a project in which every hit is a note.
+- **The feel of a record on your own notes**: `transform="groove=<audio>"` takes timing and accents.
+- **Before and after**: `fl_audio action=compare ops=ab` puts two renders on top of each other to the sample, makes them equally loud and says what is left of the difference and where.
+- **A picture**: `ops=picture` adds one image with the wave, the spectrum over time and the loudness, for models that can see.
+- **A sound**: `ops=hear` adds the loudest ten seconds as an MP3, `ops=hear@1:15` those from there, for models that can hear. `compare` sends both files, as loud as each other. It is sent only when asked for, since it goes to the AI service.
+- **Faults in a finished file**: clicks with their times, mains hum, a noise floor, an end that is cut off, and the top that an MP3 has taken away.
+- **What changes between the sections**: `action=arc` measures the eight seconds on either side of a border and names a chorus that does not lift, with what to try, and a section that sounds like an earlier one.
+
+Find and make sounds:
+- **Presets chosen by ear**: `fl_library action=find role=preset query="bell: dark, short"` plays the presets in a hidden FL Studio and ranks what it heard, the likely ones of FL's own first. `action=similar role=preset path=<audio>` looks for the one nearest to a recording.
+- **A new preset toward a recording**: `action=similar role=preset path=<audio> query="kepler: design"` crosses the presets of an instrument, plays the children in a hidden FL Studio and goes on with the nearest. The answer is an ordinary `.fst` file, with the score of the best preset that was there before beside it.
+- **Samples by words about their sound**: `role=kick query=": short dark punchy"`.
+- **Sounds and effect chains out of other projects**: `"preset": "old.flp#Lead"` and `"fx": ["old.flp#Vocals"]` in a score, with the whole plugin state.
+- **One-shots from nothing**: `fl_audio action=chop ops="make 808 note=F1 decay=1.5"` for thirteen kinds of drums, 808s, risers and impacts, in tune and without a licence to check. An 808 has the overtones that a small speaker plays, as many as `drive` asks for.
+- **A new sound from the one a plugin has**: `fl_param settings="mutate=0.1"`, `keep=`, `back=` and `blend=`.
+
+Write music:
+- **Moves on notes**: `arp`, `strum`, `rhythm`, `bass`, `voicelead`, `invert`, `open`, `echo`, `mirror`, `reverse` and `time` in `transform`, and grids that spread hits evenly (`5/16>2`).
+- **Short notation in a score**: `chords`, `grid` and `transform` in a channel, and a score as JSON text in `plan`. Chords over another bass (`C/E`) and wider ones (`13`, `7b9`, `6/9`, `maj9`).
+- **Thirty-seven genres instead of twelve**, from tech house and drill to amapiano, dancehall and Turkish pop, each with tempo, drums, harmony, form and mix targets.
+- **Automation of effect knobs in a file**, in their own units: EQ bands, compressor, limiter, reverb, the mix of a slot, and any plugin parameter by number.
+
+Work with care:
+- **Earlier versions of a project**: `fl_produce action=diff template=<song.flp>` lists FL's backups and autosaves, the copies made before edits and the numbered saves, each with what changed after it. `plan="restore 2"` brings one back as a new file.
+- **`FL_MCP_ALLOWED_DIRS`** keeps the tools to the folders you name.
+- **`fl-mcp selftest --render`** writes a small song, renders it in a hidden FL Studio and masters it, and compares what comes out with what was asked for.
+- **`fl-mcp selftest` checks the effect slots** (`effect slots`): how many each mixer track holds, and one effect switched and set back, read both by the script and by FL. Nothing is switched while the song plays.
+- A `transcribe` playbook, so there are 19.
+
+### Changed
+- **`fl_mix action=listen` hears FL Studio alone** on Windows 10 (2004) and later: no browser, no call, no system sounds. `FL_MCP_LISTEN_DEVICE` names a device to record instead.
+- **Long calls no longer run out of time.** A render, a master or a mix tells the client how far it is; when the client stops waiting, the answer has `running` and the same call picks the work up again. Work whose call was cancelled, and that nobody asks for again within two minutes, is ended together with its hidden FL.
+- **A render is done when FL is done**, not when its file stands still for a while: a busy computer cut songs short. The time limit counts only the time without progress. A song that comes out shorter than its project is rendered once more, and said so. `FL_MCP_RENDER_PRIORITY` and `FL_MCP_RENDER_TIMEOUT` set the priority and the limit; one render runs at a time.
+- **Swing is the same number everywhere**: 50 is straight and 66 a triplet, in `fl_steps swing=` as in `transform`. Values of 0 to 48 in `fl_steps` are FL's own ticks as before.
+- **`genre` takes any spelling** ("Drum & bass", "uk garage", "r&b").
+- **`diff` compares effects and plugin settings too**, and says how much it did not compare.
+- **WavPack samples** of FL's packs are read when ffmpeg is there.
+- **A seed gives another song than in 0.7.1**, and the same one every time from now on. Neighbouring seeds always differ in the progression, the drums or the bass; a held note of the lead does not rub against its chord, its line leaps less, and a fill leads into every new section.
+- **A drop lifts off its build**: kick and bass are out for the last two bars before it. A second build or drop has an instrument that the first one had not. A chorus brings in at least two parts that its verse had not, such as the open hat and a pad.
+- **A hook is one idea that comes back**: two bars, their answer on the next chords, both again, and the last note at rest on the root. Before, every two bars were a new line, which nobody could sing along to.
+- **Lead melodies breathe and answer by genre.** Each 2-bar phrase ends with a style-specific breath while notes inside a phrase join smoothly in vocal, makam and spatial styles (with shorter articulation in sequenced/club styles): psytrance keeps a crisp sequenced pulse, club and pop hooks leave turnaround breaths, soul/R&B/lo-fi leave vocal breathing room, and cinematic/ambient lines hold sustained phrases with wide space. On matching chord pairs in a first hook/drop, the third phrase repeats the opening phrase verbatim while the second and fourth phrases answer with contour and cadence variations; later occurrences still vary. Counterpoint against the bass allows natural parallel thirds, sixths and short similar motion while avoiding parallel fifths/octaves and long same-direction runs. Because the lead generator changed, the same `seed` produces a different melody while staying deterministic.
+- **Ducking and space belong to the genre.** House, techno and trance pump. In lofi, trap or rock the bass only gives way for a quarter of a beat, and in soul, R&B, ambient and cinematic nothing moves under the kick. Ambient, cinematic, trance and synthwave have more reverb.
+- **The first mix of a new song is nearer to its genre**: what EQ, pan, sends and overlapping notes add to a part, and how spiky a drum is, comes from rendered songs. A sound that is too quiet for its fader gets the rest of its channel's volume first, so it does not pull the others down.
+- **A kit is chosen from more of your samples.** One sound of every pack is measured before the next take of the same drum, and a rim shot, a side stick or the lower head of a snare is not taken for the snare unless you ask for it.
+- **Turkish track names** (`Bas Davul`, `Trampet`, `Yaylılar`, `Bağlama`) are read as parts, as English ones are.
+- **A playbook is found by a whole sentence**, in English or Turkish: "make me a dark drill beat and master it" opens the one for a song, "şarkım boğuk geliyor" the one for the mix.
+- **The 808 of trap, hicaz trap, drill, reggaeton and phonk** is planned at -8 dBFS, level with the kick, not 2 dB over it: in the mixes the low end left no room for the rest.
+
+### Fixed
+- **Every song with drums had "24 cut notes"**, so the delivery gate `integrity` failed for good mixes: a drum falls as fast as a note that is cut. A cut is now a sound that was held and stops, and one a minute is allowed.
+- **FL Keys was silent in the first 5 to 47 seconds of a hidden render**: it loads its samples while the song plays, and a render is faster than that. Renders to WAV and FLAC give such a song a lead-in and cut it off again; MP3 and OGG say what may be missing.
+- **New channels were silent when the template's first Sampler was switched off**, and took over its arpeggio and root note. `inspect` and `audit` name channels that have notes and are switched off, and a stem that stays silent although its insert has notes.
+- **Bars and seconds of a project ignored its time signature and its tempo changes** in `inspect`, in new clips, in `build` and in the length of a render.
+- **A time signature FL cannot hold** was cut to the nearest one without a word. It is refused.
+- **A failure inside a tool reached the client as "Error executing tool"** without the reason. The text is there now.
+- **Odd numbers in transforms, chords and scores** (`nan`, a thousand octaves, a null character in a path) ended in raw Python errors or took all of the memory. Each is refused with the name of the setting. A test calls every tool with random input.
+- **Samples and SoundFonts that moved together with their project** are found by a hidden render, and files that are missing are named before FL starts. Banks of switched-off channels are not loaded.
+- **The SoundFont Player preset was looked for in the whole folder FL is installed in**, which took minutes when that was a home folder.
+- **`fl_desk macro=open` could start a second FL Studio** beside the open one.
+- **The sustain pedal of a MIDI file** makes notes longer, as it does on a piano.
+- **The dashboard offered a genre that does not exist** (`oriental_trap`).
+- **The dashboard wrote files in read-only mode** for some actions (scripts, client settings, plans, clean-up), and did not look at `FL_MCP_ALLOWED_DIRS`.
+- **`fl_audio` could not check files with a sample rate under 21 kHz.**
+- **One WAV that ends too early stopped a search or a kit**, and a sample deleted since the last scan could be chosen.
+- **Files of yours with the name of a result**: a WAV exported beside the project was taken for the render of a copy of it, and `song master.wav` or `song mixed.wav` in the folder of the answer was replaced. The answer takes the next free number, and a render into a folder that holds a file of its name is refused.
+- **A mix with a track at exactly 0 dBFS left that track alone**, two inserts could get one stem name, and a stem that FL did not write stopped the mix. It is named now and the mix goes on.
+- **`diff` with `plan="restore 1"` needed the present project to be readable**, which it is not when a version is wanted most.
+- **A clip that moves the tempo and something else** counted as a tempo between 0 and 1, and the tempo clips of FL 20 did not count.
+- **Chords in a score whose first time signature stands after its start** were laid on bars of the wrong length. It is refused.
+- **`compare` of two versions shorter than about six seconds** failed or named a wrong delay.
+- **A delivery at 88.2 or 96 kHz without ffmpeg** was lost with everything in it. Its MP3 has 44.1 or 48 kHz.
+- **Notes that waited for one piano roll were lost when notes for another were queued.** The second call is refused until the script has run or `clear=queue` drops them. The script no longer writes applied notes into another channel's empty roll, and muted and grouped notes stay so through a `transform`.
+- **Learning a knob's scale put back what another client had just set** on the same plugin. One call at a time turns knobs now.
+- **`back=before` could bring the state of another copy of the plugin.** Each has its own.
+- **`stop` without an answer from FL pressed the space bar**, which starts a song that stands.
+- **`fl-mcp serve --host 0.0.0.0` answered any `Host` and `Origin`**, so a web page could have reached it through DNS rebinding. It has the same check as `fl-mcp service` now.
+- **Setting up Codex deleted a comment that belonged to the server after ours** in its `config.toml`.
+- **`chop` with `stretch` or `pitch` before `export`** cut the exported slices in the wrong places, and `shuffle` ignored `keep` as a JSON list.
+- **Behind a proxy the background service looked as if it had not started**, and start at login could take the port of a window instead of the service's.
+- **`fl-mcp setup --client all`** ended in an error, and `fl-mcp doctor` named a package that is not ours.
+- **A loop of 75 BPM was rebuilt at 150** without a word that both fit.
+- **An error of FL Studio itself was remembered as one of the presets** it was to play, and a 25th kept state of a plugin pushed out the first. It is refused now.
+- **Channels called "Open Hi-Hat" were read as the closed one.**
+- **A live master that stopped at the limiter's saturation left the limiter there.** It goes back to the setting before.
+- **A delivery that failed left a half-made folder**, and the next try made another one beside it.
+- **`fl-mcp` commands ended in a Python traceback** on an unforeseen error. They say what failed and what to try; `FL_MCP_DEBUG=1` still shows the rest.
+- **Taking off a solo left every mixer track unmuted**, also those that were muted before it, because FL does that. The mutes from before a solo that the server set are put back, in a rollback too.
+- **Controller script v12 fixes nine edge cases in `device_FLMCP.py`:** channel, mixer and playlist `solo` is recorded in the undo journal so rollback and redo restore it; `_key()` folds Turkish `I`/`İ`/`ı` and combining accents consistently; `_parse_text()` (and host `units.parse_value()`) no longer truncates non-ratio colon strings such as `"3:12"` to `3`; `_col()` rejects signed, underscored and double-hashed values such as `#+FFFFF`; built-in mixer EQ reports `"clamped": true` when gain or frequency hits FL's band limits; `peaks`, `markers` and clip `paste`/`duplicate` refuse lists over 64 items instead of silently truncating; browser auto-hide is restored after browser use when the script disabled it; `_solve_param()` restores the starting value if bisection raises; and stepping presets no longer reports a stale pre-step name across unknown names or same-tick/batch follow-up calls.
+- **FL Studio 26.2 gives every mixer track its own number of effect slots.** The script took 25 for all of them. It asks FL now, and a slot that a track does not have is refused with the number it has. Switching an effect on and off uses FL's own call where there is one. Not tried in FL Studio 26 yet: `docs/FL_STUDIO_NOTES.md` lists what is documented and what still has to be tried.
+- **Mastering took the first limiter it met on the master**, even a clipper without a gain in dB, and did not know Emphasis as one. It takes the last limiter that it can drive, and a clipper only when there is nothing else.
+- **Names and sample paths of projects of FL Studio 11 and older.** They hold text in single bytes, and FL-MCP wrote UTF-16 into them; a sound taken from such a project kept its single bytes in a new one, where FL Studio does not find its plugin. Text is now spelled as the version of the project that is written does it.
+- **`make` and `flp` take every project as a template.** One without a named pattern that has a note was refused, and so were the Empty template of FL Studio and 116 of the 168 projects that FL Studio 26 ships.
+- **A project that opens with another arrangement than its first got its new clips, markers and audio in the first one**, where nobody sees or hears them, and `inspect` and `audit` measured the first one. Without a number, every file function takes the arrangement that FL Studio opens.
+- **A song that cannot become MIDI says why**: muted clips, as in a performance-mode project, muted tracks, or patterns without notes.
+- **A channel copied from the end of a project of FL Studio 12 or older took the playlist and the mixer with it**, as an audio clip or a sampler channel does when it is built from that channel. The copy ends where the channel ends. An effect for a project of FL Studio 11 or older is refused with the reason, not with "no free effect slot".
+- **Projects of FL Studio 11 and older with an empty playlist were refused** with "project has no playlist data". They open, and clips can be added to them.
+- **Plugins that an FL Studio update brought were not found** until the plugin manager had scanned again: PitchHiker, Pressure and Transmitter on FL Studio 26. They are found at once, and the plugin guide says what they do.
+- **Projects saved by FL Studio 26.2 with a single effect slot on a track** took one effect and refused the next. The track gets the ten slots that the others have, and new tracks say how many they hold, as FL writes it.
+- **FL Studio 2024 was taken for newer than FL Studio 26** when both were installed.
+- **A Mac that cannot start its MIDI system ended the whole server**, because the MIDI library stops the process there. Ports are looked for in a small process of its own on macOS now.
+
 ## [0.7.1] - 2026-12-23
 
 The controller script is still version 11. Run `fl-mcp install` once for the new piano roll script. `docs/MIGRATION.md` says which calls behave differently.

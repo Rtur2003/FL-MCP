@@ -132,6 +132,20 @@ def test_another_song_of_the_same_name_is_not_taken_for_the_first(tiny):
         separate._JOBS.clear()  # as after a restart
 
 
+def test_a_folder_of_the_users_own_is_not_written_over(tiny):
+    own = tiny / "out" / "song"
+    own.mkdir(parents=True)
+    (own / "bass.wav").write_bytes(b"mine")
+    assert separate._folder(tiny / "out", song(tiny)) == (tiny / "out" / "song-2").resolve()
+    assert (own / "bass.wav").read_bytes() == b"mine"
+
+
+def test_a_catalog_without_a_stems_model_is_named(tiny, monkeypatch):
+    monkeypatch.setattr(vault, "load_catalog", lambda: {"models": []})
+    with pytest.raises(ValueError, match="no separation model"):
+        separate.run(song(tiny), tiny / "out")
+
+
 def test_without_the_model_nothing_is_made_up(tiny):
     (tiny / "models" / "tiny.onnx").unlink()
     out = separate.run(song(tiny), tiny / "out")

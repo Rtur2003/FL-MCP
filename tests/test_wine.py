@@ -409,6 +409,7 @@ def started(linux, pfx, monkeypatch):
     killed = []
     monkeypatch.setattr(render.os, "killpg", lambda pid, sig: killed.append(sig), raising=False)
     monkeypatch.setattr(signal, "SIGKILL", 9, raising=False)
+    monkeypatch.setattr(render.locks, "take", lambda file, wait: True)  # fcntl is not on Windows
     project = linux.home / "Night drive.flp"
     project.write_bytes(template())
     return SimpleNamespace(log=log, fake=fake, killed=killed, project=project, out=linux.home / "o")
@@ -438,7 +439,7 @@ def test_a_render_goes_through_wine_on_a_screen_of_its_own(linux, started):
     linux.bin["xvfb-run"] = "/usr/bin/xvfb-run"
 
     def act(looks):
-        (started.out / "Night drive.wav").write_bytes(b"RIFF" + bytes(400))
+        (started.out / "Night drive.wav").write_bytes(b"RIFF\x88\x01\0\0" + bytes(392))
         return 0 if looks > 2 else None
 
     started.fake.act = act
@@ -458,7 +459,7 @@ def test_a_crash_under_wine_starts_fl_again(started):
     def act(looks):
         if len(started.log) == 1:
             return 0xCE  # 0x0EEDFADE is FL's own crash
-        (started.out / "Night drive.wav").write_bytes(b"RIFF" + bytes(400))
+        (started.out / "Night drive.wav").write_bytes(b"RIFF\x88\x01\0\0" + bytes(392))
         return 0
 
     started.fake.act = act

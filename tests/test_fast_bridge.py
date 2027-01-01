@@ -562,3 +562,74 @@ def test_a_quiet_request_is_not_logged_as_a_file_either(boxed, monkeypatch):
     with pytest.raises(FLError):
         boxed.call({"o": "no such thing"}, quiet=True)
     assert len(logged) == 2
+
+
+def muted(fl):
+    return [i for i, t in enumerate(fl.fake.tracks) if t["mute"]]
+
+
+def solo(fl, track, on):
+    fl.call({"o": "set", "k": "mixer", "i": track, "p": {"solo": on}})
+
+
+def test_the_mutes_from_before_a_solo_are_there_after_it(fl):
+    fl.fake.enable_history()
+    for track in (1, 4):
+        fl.fake.tracks[track]["mute"] = 1
+    fl.call({"o": "undo", "a": "mark"})
+    solo(fl, 1, True)  # one of the muted tracks itself
+    assert 1 not in muted(fl) and 2 in muted(fl)
+    fl.call({"o": "undo", "a": "to"})
+    assert muted(fl) == [1, 4]  # a rollback
+    solo(fl, 2, True)
+    solo(fl, 3, True)  # the solo goes on to another track
+    solo(fl, 3, False)
+    assert muted(fl) == [1, 4]  # and a solo taken off
+
+
+def test_a_mute_the_script_still_watches_does_not_break_into_a_solo(fl, monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(fl.script, "_clock", lambda: now[0])
+    fl.call({"o": "set", "k": "mixer", "i": 2, "p": {"mute": False}})
+    fl.call({"o": "set", "k": "mixer", "i": 4, "p": {"mute": True}})
+    solo(fl, 4, True)
+    now[0] += 0.2
+    fl.script.OnIdle()  # the time at which a mute that FL lost is written again
+    assert 2 in muted(fl) and 4 not in muted(fl)
+    solo(fl, 4, False)
+    now[0] += 0.2
+    fl.script.OnIdle()
+    assert muted(fl) == [4]
+
+
+def test_a_solo_set_by_hand_brings_back_no_mutes_of_an_earlier_one(fl):
+    fl.fake.tracks[4]["mute"] = 1
+    solo(fl, 1, True)
+    fl.fake.mixer_soloTrack(1, 0, 0)  # by hand: FL unmutes them all, and the user solos track 2
+    fl.fake.mixer_soloTrack(2, 1, 0)
+    solo(fl, 2, False)
+    assert muted(fl) == []
+    fl.fake.mixer_soloTrack(2, 1, 0)
+    solo(fl, 3, True)
+    solo(fl, 3, False)
+    assert muted(fl) == []
+
+
+def test_rollback_and_redo_restore_solo_on_channel_mixer_and_playlist(fl):
+    fl.fake.enable_history()
+    fl.call({"o": "undo", "a": "mark"})
+    fl.call({"o": "set", "k": "channel", "i": 0, "p": {"solo": True}})
+    fl.call({"o": "set", "k": "mixer", "i": 1, "p": {"solo": True}})
+    fl.call({"o": "set", "k": "playlist", "i": 2, "p": {"solo": True}})
+    assert fl.fake.channels_isChannelSolo(0, True)
+    assert fl.fake.mixer_isTrackSolo(1)
+    assert fl.fake.playlist_isTrackSolo(2)
+    back = fl.call({"o": "undo", "a": "to"})
+    assert back["restored"] == 3
+    assert not fl.fake.channels_isChannelSolo(0, True)
+    assert not fl.fake.mixer_isTrackSolo(1)
+    assert not fl.fake.playlist_isTrackSolo(2)
+    fl.call({"o": "undo", "a": "forward", "n": 3})
+    assert fl.fake.channels_isChannelSolo(0, True)
+    assert fl.fake.mixer_isTrackSolo(1)
+    assert fl.fake.playlist_isTrackSolo(2)

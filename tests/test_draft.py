@@ -140,6 +140,17 @@ async def test_a_claim_left_by_a_crash_ends_on_discard_or_with_time(wired, monke
     assert draft.claim()[1] == []
 
 
+async def test_a_claim_made_before_the_clock_went_back_still_holds(wired, monkeypatch):
+    draft.set_on(True)
+    await run("fl_transport", {"action": "tempo", "value": 150})
+    draft.claim()
+    real = draft.time.time
+    monkeypatch.setattr(draft.time, "time", lambda: real() - 3600)
+    with pytest.raises(draft.Busy):
+        draft.claim()
+    monkeypatch.setattr(draft.time, "time", real)
+
+
 async def test_a_discard_during_an_apply_stops_it_and_its_end_frees_nobody_else(wired, monkeypatch):
     draft.set_on(True)
     for bpm in (150, 160):
@@ -278,6 +289,16 @@ async def test_a_damaged_queue_lets_no_edit_through_until_a_new_one_is_begun(wir
     await run("fl_transport", {"action": "discard"})
     assert draft.brief() == {"draft": False, "pending": []}
     assert draft._path().with_suffix(".bad").read_bytes() == damage
+
+
+def test_a_second_damaged_queue_does_not_replace_the_first_kept_copy(wired):
+    draft.set_on(True)
+    draft._path().write_bytes(b"[]")
+    draft.set_on(True)  # the damaged copy is moved aside
+    draft._path().write_bytes(b'{"on": tr')
+    draft.set_on(True)
+    assert draft._path().with_suffix(".bad").read_bytes() == b"[]"
+    assert draft._path().with_name("draft-2.bad").read_bytes() == b'{"on": tr'
 
 
 def test_an_apply_ends_even_when_the_file_is_held_for_a_while(wired, monkeypatch):
@@ -441,7 +462,7 @@ async def test_playbooks_are_listed_and_opened_with_one_tool():
     assert (await run("fl_api", {"module": "guide", "query": "808 slides"})).startswith("# 808s")
     error = await run("fl_api", {"module": "guide", "query": "xyzzy"}, expect_error=True)
     assert "no playbook matches" in error and "drums" in error
-    assert "guide(18 playbooks)" in await run("fl_api")
+    assert "guide(19 playbooks)" in await run("fl_api")
 
 
 async def test_the_instructions_point_at_the_playbooks():
@@ -478,7 +499,7 @@ async def test_diff_and_audit_read_project_files(tmp_path):
 
 
 async def test_diff_and_audit_explain_what_they_need(tmp_path):
-    error = await run("fl_produce", {"action": "diff", "template": "a.flp"}, expect_error=True)
+    error = await run("fl_produce", {"action": "diff"}, expect_error=True)
     assert "diff needs template" in error
     assert "audit needs template" in await run("fl_produce", {"action": "audit"}, expect_error=True)
     junk = tmp_path / "junk.flp"

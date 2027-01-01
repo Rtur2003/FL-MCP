@@ -5,7 +5,8 @@ import json
 import pytest
 from mcp import Client
 
-from fl_mcp import mixing, server
+from fl_mcp import mixing, produce, server
+from fl_mcp.music import GENRES
 from tests.test_produce import NAMES, TRACKS
 
 pytestmark = pytest.mark.anyio
@@ -34,7 +35,15 @@ async def run(tool, args=None, expect_error=False):
 
 async def test_genres_are_listed():
     genres = await run("fl_produce", {"action": "genres"})
-    assert "house" in genres and genres["trap"][0] == "Trap" and len(genres) == 12
+    assert "house" in genres and genres["trap"][0] == "Trap" and len(genres) == len(GENRES)
+
+
+async def test_a_genre_may_be_written_as_people_write_it(studio):
+    for said, key in (("Turkish pop", "turkish_pop"), ("r&b", "rnb"), ("Drum & Bass", "dnb")):
+        out = await run("fl_produce", {"action": "plan", "genre": said, "length": "sketch"})
+        assert out["plan"]["genre"] == key
+    said = await run("fl_produce", {"action": "plan", "genre": "polka"}, expect_error=True)
+    assert "Input should be 'house'" in said
 
 
 async def test_make_delivers_live_and_exports_midi(studio):
@@ -247,13 +256,18 @@ async def test_flp_template_flow(studio, tmp_path):
     ("args", "message"),
     [
         ({"action": "inspect"}, "inspect needs template"),
-        ({"action": "flp", "genre": "house"}, "flp needs template"),
         ({"action": "inspect", "template": "/nope.flp"}, "existing .flp"),
         ({"action": "inspect", "template": "/etc/passwd"}, "existing .flp"),
     ],
 )
 async def test_flp_errors(studio, args, message):
     assert message in await run("fl_produce", args, expect_error=True)
+
+
+async def test_a_song_needs_an_empty_project_to_start_from(studio, monkeypatch):
+    monkeypatch.setattr(produce, "_template_dirs", lambda: [])
+    said = await run("fl_produce", {"action": "flp", "genre": "house"}, expect_error=True)
+    assert "template" in said
 
 
 async def test_a_template_that_is_not_an_flp_is_refused(studio, tmp_path):
@@ -286,6 +300,12 @@ def test_arrange_keeps_what_it_does_not_lay_out(monkeypatch, tmp_path):
     assert not [c for c in items if c["track"] == own[0]["track"] and c is not own[0]]
     placed = {c["pattern"] for c in items} - {auto}
     assert placed | set(kept["not_placed"]) == set(range(1, 16)) and kept["not_placed"]
+
+    three = Flp.open(src)
+    three.set_time_signature(3, 4)
+    (tmp_path / "waltz.flp").write_bytes(three.dumps())
+    waltz = Flp.open(produce.arrange_flp(tmp_path / "waltz.flp", "short", True)["file"])
+    assert all(c["position"] % (3 * p.ppq) == 0 for c in waltz.playlist_items())
 
     gone = produce.arrange_flp(src, "short", True)
     assert "kept_clips" not in gone and gone["file"] != kept["file"]

@@ -185,13 +185,10 @@ def _other_loopmidi_ports(port: str) -> list[str]:
 
 
 def _mido_port_present(port: str = DEFAULT_PORT) -> tuple[bool, list[str], list[str]]:
-    from fl_mcp.bridge import find_port
+    from fl_mcp.bridge import find_port, list_ports
 
     try:
-        import mido
-
-        ins = list(mido.get_input_names())
-        outs = list(mido.get_output_names())
+        ins, outs = list_ports()
         return bool(find_port(ins, port) and find_port(outs, port)), ins, outs
     except Exception:
         return False, [], []
@@ -664,7 +661,7 @@ def bake_piano_roll_script(
                 count=1,
                 flags=re.MULTILINE,
             )
-        script_dst.write_text(updated, encoding="utf-8")
+        paths.write_whole(script_dst, updated)
         return script_dst
     except (OSError, wine.WineError):
         return None

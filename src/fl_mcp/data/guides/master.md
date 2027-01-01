@@ -26,8 +26,12 @@ The genre defaults used by the tools: {{lufs}}.
 
 Measure, change one thing, measure again.
 
-- **In one call**: `fl_audio action=master genre=<g>` (or `target=<LUFS>`, `ceiling=-1`). It sets the ceiling, exports the open project, moves the limiter's input gain by the loudness error and measures again, up to three times. It needs `fl_desk` in polite or foreground mode.
+- **On a saved project, FL closed or open**: `fl_audio action=master project=<file.flp> genre=<g>` (or `target=<LUFS>`). It works on a copy in a hidden FL Studio: render, measure, set the Fruity Limiter on the master, render again, up to the target and the ceiling. `reference=<track>` puts an EQ of wide, gentle bands before the limiter that brings the tone near that track, at most 4 dB. The answer has the mastered `project` and its `audio`; your file stays as it is.
+  When the target needs more than 5 dB off the peaks, the limiter's saturation (SAT) rounds them off too, and `notes` says so. That is the sound of loud genres; a user who wants it cleaner takes a lower `target`.
+- **In the open project**: `fl_audio action=master genre=<g>` (or `target=<LUFS>`, `ceiling=-1`). It sets the ceiling, exports the open project, moves the limiter's input gain by the loudness error and measures again, up to three times. It needs `fl_desk` in polite or foreground mode.
 - **By hand**: `fl_param target=mixer index=0 slot=<limiter slot> find="gain"` to find the control, raise or lower it by the difference in LU (`real="+3 dB"` style values work), `fl_param ... param="Ceiling" real="-1 dB"`, then `fl_transport action=save` and `fl_audio action=render genre=<g>`.
+
+Did the last move help? `fl_audio action=compare path=<after> reference=<before> ops=ab` puts two renders on top of each other, makes them equally loud and says what is left of the difference: `changed` in words, `most_changed` with the places. With `out_dir=<folder>` it writes both at the same loudness for the user to listen to. The louder one always seems better, so do not judge a master any other way.
 
 Tone before loudness: fix a band the `advice` complains about with a gentle EQ in front of the limiter, in moves of 1-2 dB.
 
@@ -42,8 +46,8 @@ Tone before loudness: fix a band the `advice` complains about with a gentle EQ i
 | `crest` | `crest_db` 6 or more, and 16 or less unless the target is -15 LUFS or quieter | under 6: ease the limiter or lengthen compressor attacks to 20-35 ms; over 16: 1.5-2.5 dB of bus compression at 2:1 |
 | `mono`, `mono_loss` | `stereo.corr` 0.2 or more, `stereo.mono_loss_db` no lower than -3 | find the wide synth or stereo effect that cancels |
 | `low_end` | `stereo.low_side_db` at or under -14 | keep kick, bass and sub in the centre |
-| `integrity` | `integrity.ok` is true | a dropout or a cut tail: render again, check the end marker |
-| `clipping`, `dc` | no samples flat at full scale, DC offset 0.002 or less | lower what clips before the limiter; a high-pass at 20 Hz on the master |
+| `integrity` | `integrity.ok` is true: no dropout, and at most one held note a minute that stops dead | a dropout or a cut tail: render again, check the end marker; cut notes: give the sound a release |
+| `clipping`, `dc` | no samples flat at full scale, DC offset 0.002 or less | lower what clips before the limiter; a high-pass at 20 Hz before it (DC that hard limiting makes only goes with less loudness) |
 
 ## Checks before you say it is done
 

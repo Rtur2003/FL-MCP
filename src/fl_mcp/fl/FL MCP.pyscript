@@ -48,7 +48,7 @@ def _amount(extra, *names):
     for name in names:
         if extra.get(name) is not None:
             val = float(extra[name])
-            return int(val) if val == int(val) and name in ("pitchofs", "repeats") else val
+            return int(val) if val == int(val) and name in ("pitchofs", "repeats", "group") else val
     return None
 
 
@@ -76,6 +76,8 @@ def _note_spec(item, ppq):
         "fres": _amount(extra, "fres"),
         "pitchofs": _amount(extra, "pitchofs"),
         "repeats": _amount(extra, "repeats"),
+        "group": _amount(extra, "group"),
+        "muted": bool(extra.get("muted", False)) if extra else False,
     }
 
 
@@ -90,7 +92,9 @@ def _apply_attrs(note, spec):
         note.slide = True
     if spec["porta"]:
         note.porta = True
-    for attr in ("pan", "release", "fcut", "fres", "pitchofs", "repeats"):
+    if spec["muted"]:
+        note.muted = True
+    for attr in ("pan", "release", "fcut", "fres", "pitchofs", "repeats", "group"):
         val = spec[attr]
         if val is not None:
             setattr(note, attr, val)
@@ -108,6 +112,10 @@ def _extra_out(n):
         out["pitchofs"] = int(n.pitchofs)
     if getattr(n, "repeats", 0):
         out["repeats"] = int(n.repeats)
+    if getattr(n, "group", 0):
+        out["group"] = int(n.group)
+    if getattr(n, "muted", False):
+        out["muted"] = True
     for attr in ("pan", "release", "fcut", "fres"):
         val = getattr(n, attr, 0.5)
         if abs(val - 0.5) > 0.001:
@@ -121,12 +129,8 @@ def _run():
     queue = _queue()
     prev = _prev_state()
     sig = _queue_sig(queue) if queue is not None else None
-    already_applied = (
-        bool(queue)
-        and sig is not None
-        and prev.get("sig") == sig
-        and not (queue.get("notes") and score.noteCount == 0)
-    )
+    # also in an empty roll: it can be another channel's, and the script is not told which it is
+    already_applied = bool(queue) and sig is not None and prev.get("sig") == sig
     if queue and not already_applied:
         # read every note first: one that cannot be read must not leave the roll emptied
         specs = [_note_spec(item, ppq) for item in queue.get("notes") or []]

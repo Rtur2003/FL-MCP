@@ -443,6 +443,88 @@ def test_a_value_is_written_as_the_knob_position_fl_reads(target, given, knob):
     assert [q[1] for q in clips.read_points(data)] == [pytest.approx(knob, abs=1e-6)] * 2
 
 
+def test_the_song_is_as_long_as_the_tempo_clips_make_it():
+    p = Flp.parse(project())
+    p.set_playlist([(0, 1, 16 * p.ppq, 1)])
+    plain = p.song_seconds()
+    slow = {"op": "automate", "target": "tempo", "at": 4, "points": [[0, 60], [4, 60, 0, "hold"]]}
+    clips.edit(p, [slow])
+    p = Flp.parse(p.dumps())
+    assert p.tempo_steps() == [(0, p.tempo), (4 * p.ppq, 60.0)]
+    beats = plain * p.tempo / 60
+    assert p.song_seconds() == pytest.approx(4 * 60 / p.tempo + beats - 4)
+    ramp = {"op": "automate", "target": "tempo", "at": 4, "points": [[0, 60], [4, 120]]}
+    p = Flp.parse(project())
+    clips.edit(p, [ramp])
+    steps = [s for s in p.tempo_steps() if s[0] >= 4 * p.ppq]
+    assert steps[-1] == (8 * p.ppq, 120.0) and len(steps) == 33
+    assert steps[16][1] == pytest.approx(90, abs=1.1)
+
+
+def test_a_clip_that_moves_the_tempo_and_a_volume_is_read_as_tempo():
+    raw, _ = run(project(), {"op": "automate", "target": "tempo", "at": 4, "points": [[0, 60]]})
+    tempo = [e for e in raw.events if e.id == clips.LINK and
+             clips._LINK.unpack(e.data)[3] == flp.REC_TEMPO]  # fmt: skip
+    link = tempo[0]
+    alone = raw.tempo_steps()
+    fields = list(clips._LINK.unpack(link.data))
+    fields[3] = VOL_1
+    raw.events.insert(raw.events.index(link), Event(clips.LINK, clips._LINK.pack(*fields)))
+    assert raw.tempo_steps() == alone and (4 * raw.ppq, 60.0) in alone
+
+
+def test_the_tempo_clips_of_fl_20_count():
+    p, _ = run(project(), {"op": "automate", "target": "tempo", "at": 4, "points": [[0, 60]]})
+    steps = p.tempo_steps()
+    for ev in p.events:
+        if ev.id == flp.PLAYLIST:
+            ev.data = b"".join(ev.data[k : k + 32] for k in range(0, len(ev.data), 80))
+            ev.raw = None
+        elif ev.id == flp.VERSION:
+            ev.data, ev.raw = b"20.8.4.2576\0", None
+    old = Flp.parse(p.dumps())
+    assert old._record_size(old._playlist_event(0).data) == 32
+    assert old.tempo_steps() == steps and len(steps) > 1
+
+
+def test_a_new_clip_is_as_long_as_the_bars_of_the_project_not_of_a_marker():
+    p = Flp.parse(project())
+    whole = clips._Edit(p).pattern_length(1)
+    p.set_time_signature(7, 8)
+    assert clips._Edit(p).pattern_length(1) == whole and whole % (4 * p.ppq) == 0
+
+
+def test_a_project_without_a_playlist_has_its_own_tempo():
+    p = Flp.parse(project())
+    p.events = [e for e in p.events if e.id != flp.PLAYLIST]
+    assert p.tempo_steps() == [(0, p.tempo)]
+
+
+def test_a_knob_of_fls_own_effect_is_named_and_written_in_its_own_unit():
+    p = Flp.parse(project())
+    slot = p.set_insert_eq(2, [{"hz": 1000, "db": 0}, {"hz": 9000, "type": "low_pass"}])
+    p.set_insert_compressor(2, threshold_db=-20, ratio=4)
+    raw = p.dumps()
+    p, report = run(
+        raw,
+        {"op": "automate", "target": "insert:2:eq:2:hz", "points": [[0, 200], [8, 20000]]},
+        {"op": "automate", "target": "insert:2:comp:threshold_db", "points": [[0, 0], [8, -30]]},
+    )
+    sweep, squeeze = clips.automation_clips(p)[-2:]
+    assert sweep["targets"] == ["insert:2:eq:2:hz"] and sweep["unit"] == "hz, 20 to 20000"
+    assert [q[:2] for q in sweep["points"]] == [[0, 200], [8, 20000]]
+    assert [q[:2] for q in squeeze["points"]] == [[0, 0], [8, -30]]
+    data = [e.data for e in p.events if e.id == clips.POINTS][-2:]
+    assert [q[1] for q in clips.read_points(data[0])] == pytest.approx([1 / 3, 1], abs=1e-4)
+    assert [q[1] for q in clips.read_points(data[1])] == pytest.approx([1, 0.5])
+    assert clips.links(p)[sweep["channel"]] == [(0x7000 + 2 * 0x40 + slot) << 16 | 0x8008]
+    assert "moves insert:2:eq:2:hz" in str(report)
+    with pytest.raises(FlpError, match="hz, 20 to 20000"):
+        run(raw, {"op": "automate", "target": "insert:2:eq:2:hz", "points": [[0, 5], [8, 9]]})
+    with pytest.raises(FlpError, match="insert 1 has no Fruity Compressor"):
+        run(raw, {"op": "automate", "target": "insert:1:comp:ratio", "points": [[0, 2], [8, 9]]})
+
+
 def test_two_automations_of_one_thing_are_pointed_out():
     _, report = run(
         project(), {"op": "automate", "target": "insert:1:vol", "points": [[0, 0], [4, -12]]}

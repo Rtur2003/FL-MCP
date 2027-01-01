@@ -74,7 +74,7 @@ def _tidy(text: Any) -> str:
 def read(text: Any) -> Value | None:
     """'2.5 kHz' and '2.5k' -> 2500, '4:1' -> 4, '1:4' -> 0.25, 'L 30' -> -30. None for words
     and for what only looks like a number, as the note length 1/8."""
-    s = _tidy(text)
+    s = re.sub(r"^%\s*([-+]?\.?\d[\d.]*)$", r"\1%", _tidy(text))  # '%50' is '50%'
     if m := _INF.fullmatch(s):
         sign, rest = m.groups()
         unit = "ratio" if rest.startswith(":") else _ALIAS.get(rest, ("db", 0))[0]
@@ -97,6 +97,8 @@ def read(text: Any) -> Value | None:
     if rest.startswith("/") or re.search(r"\d", rest):
         return None
     word = re.split(r"[^a-z%\u00b0]", rest.replace("%", "% "), maxsplit=1)[0]
+    if side := re.fullmatch(r"%\s*(l|r|left|right)", rest):  # '30% L' is a pan with a unit
+        return Value(-at if side[1][0] == "l" else at, "%", step)
     if head in ("l", "r") or word in ("l", "r", "left", "right"):
         left = "l" in (head, word[:1])
         return Value(-abs(at) if left else abs(at), "%" if word == "%" else "", step)
@@ -560,9 +562,25 @@ class _Plugin:
         return made
 
 
+@contextlib.contextmanager
+def alone() -> Iterator[None]:
+    """One call at a time turns the knobs of a plugin, whichever client it is from: a sweep puts
+    back what the knobs were when it began."""
+    file = data_dir() / "knobs.lock"
+    file.parent.mkdir(parents=True, exist_ok=True)
+    with open(file, "a+b") as held:
+        if locks.take(held, LEARN_S) is False:
+            raise ValueError("another call is still reading a plugin's knobs: try again later")
+        try:
+            yield
+        finally:
+            locks.give(held)
+
+
 # ---- writing
 
 
+@alone()
 def write(call: Call, ref: dict[str, Any], items: list[dict[str, Any]]) -> dict[str, Any]:
     """Settings as units.parse_settings gives them, in order; the answer of the bridge's `many`.
 
@@ -707,6 +725,7 @@ _LEAVE = re.compile(
 )
 
 
+@alone()
 def learn(
     call: Call,
     ref: dict[str, Any],

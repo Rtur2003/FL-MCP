@@ -8,7 +8,7 @@ import re
 from dataclasses import dataclass
 from importlib import resources
 
-from fl_mcp import plugins_kb
+from fl_mcp import plugins_kb, units
 from fl_mcp.music import GENRES
 
 ROLE_ORDER = ("kick", "snare", "hat", "clap", "perc", "bass", "chords", "pad", "lead", "arp", "fx")
@@ -62,6 +62,16 @@ TOPICS = {
             "the user wants a sample flipped or chopped, a drum break re-patterned, vocal chops, "
             "a stutter, glitch, tape stop, half-time, reverse or sidechain pump effect, a riser "
             "or transition into a drop, or a loop fitted to another tempo or key.",
+        ),
+        Topic(
+            "transcribe",
+            "Read notes out of audio",
+            "Turn a recording into notes for FL Studio: the drum grid, the chords, the bass line "
+            "or a hummed melody of a loop, its swing and accents, and a whole project cut out of "
+            "a drum loop.",
+            "the user wants to know what a loop or a song plays, asks for a drum pattern, chords, "
+            "a bassline or a melody from audio, hums or sings an idea, wants the groove or swing "
+            "of a record, audio turned into MIDI, or a loop rebuilt so that it can be changed.",
         ),
         Topic(
             "mix",
@@ -238,12 +248,59 @@ _FILLER = frozenset(
     "a an and are as at be but by can do does for from get have how i in is it its make me my "
     "need of on or should so some sounds that the them then this to use want was what when where "
     "which "
-    "while will with would you your".split()
+    "while will with would you your write".split()
 )
+# words a model or a producer says for a playbook; a prefix of 5 or more letters also counts
+# (vokalime -> vocal), a shorter one only as a whole word
+_ALIASES = {
+    "produce": ("beat", "beatmaking", "altyapi", "instrumental", "akor", "chord", "tempo"),
+    "vocal": ("vokal", "rap", "sozcuk"),
+    "drums": ("davul", "drum", "hat", "hihat", "velocity", "velocities", "humanize", "humanise"),
+    "bass": ("bas", "808", "sub", "bassline"),
+    "mix": (
+        "miks",
+        "mikser",
+        "mixing",
+        "muddy",
+        "camurlu",
+        "boguk",
+        "quiet",
+        "clipping",
+        "sidechain",
+        "pompalama",
+        "louder",
+        "wider",
+        "reverb",
+        "send",
+    ),
+    "master": ("mastering", "mastered", "limit", "spotify", "lufs"),
+    "sample": ("ornek", "sample", "kirp", "chop", "riser"),
+    "sound": ("ses", "synth", "preset", "pluck"),
+    "plugins": ("eklenti", "plugin", "efekt", "effect"),
+    "deliver": ("bounce", "export", "stems", "stem", "label", "ihrac", "disari"),
+    "handoff": ("kaydet", "saved", "devam", "continue", "resume"),
+    "safe": ("geri", "undo", "bozuldu", "rollback"),
+    "setup": ("kurulum", "install", "baglan"),
+    "transcribe": ("midi", "transkript"),
+    "reference": ("referans", "reference", "benzer"),
+    "compose": ("nota", "partisyon", "sheet", "melody", "melodi"),
+    "arrange": ("bars", "drop", "arrangement", "playlist", "bolum", "duzenleme"),
+}
+_PHRASES = {  # two words that point somewhere on their own
+    "sound like": "reference",
+    "half time": "drums",
+    "sidechain": "mix",
+}
+_WHOLE_SONG = re.compile(  # "make me a dark beat and master it" starts with the beat
+    r"\b(make|create|write|produce|build)( me)? an? "
+    r"((?!for|in|to|on|my|the|this)\w+ ){0,4}(beat|song|track|instrumental)\b"
+    r"|\b(beat|sarki|altyapi|parca)\b.*\b(yap|uret|olustur)"
+)
+_ALIAS = {word: key for key, words in _ALIASES.items() for word in words}
 
 
 def _words(text: str) -> list[str]:
-    return re.findall(r"[a-z0-9]+", text.lower())
+    return units.plain(text).split()
 
 
 _ENDINGS = ("ment", "ness", "ing", "ion", "ed", "er", "es", "s", "e")
@@ -262,31 +319,48 @@ def _stem(word: str) -> str:
             return word
 
 
-def find(query: str) -> str | None:
-    """The topic a few words point at: its key, a word of its title, or of when to use it.
+def _alias_key(word: str) -> str | None:
+    if word in _ALIAS:
+        return _ALIAS[word]
+    if len(word) >= 5:
+        return next(
+            (key for alias, key in _ALIAS.items() if len(alias) >= 4 and word.startswith(alias)),
+            None,
+        )
+    return None
 
-    Whole words only, so "a" or "how" inside a longer word points nowhere."""
+
+def find(query: str) -> str | None:
+    """The topic a few words point at: its key, an alias, a word of its title, or of when to use
+    it. Every field that matches counts. Whole words only, so "a" or "how" inside a longer word
+    points nowhere."""
     asked = _words(query)
     if not asked:
         return None
-    if asked[0] in TOPICS:
+    if len(asked) == 1 and asked[0] in TOPICS:
         return asked[0]
     words = {_stem(w) for w in asked if w not in _FILLER}
-    best, score = None, 0
+    scores = {key: 0 for key in TOPICS}
+    for phrase, key in _PHRASES.items():
+        if phrase in " ".join(asked):
+            scores[key] += 12
+    if _WHOLE_SONG.search(" ".join(asked)):
+        scores["produce"] += 12
+    for w in asked:
+        if (key := _alias_key(w)) is not None:
+            scores[key] += 6
     for t in TOPICS.values():
         title = {_stem(w) for w in _words(t.title)}
         when = {_stem(w) for w in _words(t.when)}
         about = {_stem(w) for w in _words(t.description)}
-        got = 0
         for w in words:
             if w == _stem(t.key) or w.startswith(t.key):
-                got += 6
-            elif w in title:
-                got += 3
-            elif w in when:
-                got += 2
-            elif w in about:
-                got += 1
-        if got > score:
-            best, score = t.key, got
-    return best
+                scores[t.key] += 6
+            if w in title:
+                scores[t.key] += 3
+            if w in when:
+                scores[t.key] += 2
+            if w in about:
+                scores[t.key] += 1
+    best = max(scores, key=lambda key: scores[key])  # first of equals, in TOPICS order
+    return best if scores[best] else None

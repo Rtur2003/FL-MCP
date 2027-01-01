@@ -12,16 +12,17 @@ import os
 import random
 import re
 import time
+import unicodedata
 import wave
 from array import array
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
 from fl_mcp import paths, samplefile
 
-SAMPLE_EXT = {".wav", ".flac", ".ogg", ".mp3", ".aif", ".aiff"}
+SAMPLE_EXT = {".wav", ".flac", ".ogg", ".mp3", ".aif", ".aiff", ".wv"}
 MAX_FILES = 80_000
 VERSION = 2  # of the roles and packs in the index
 
@@ -114,7 +115,7 @@ GENRE_WORDS = {  # and the drum machines a genre is known for
     "house": ["house", "club", "disco", "funky", "909", "707"],
     "techno": ["techno", "industrial", "warehouse", "909"],
     "trance": ["trance", "uplifting", "psy", "909"],
-    "dnb": ["dnb", "jungle", "drum and bass", "breakbeat", "amen"],
+    "dnb": ["dnb", "jungle", "drum and bass", "breakbeat", "amen", "funk"],
     "dubstep": ["dubstep", "riddim", "wobble", "bass music"],
     "trap": ["trap", "808", "dark", "drill", "hard"],
     "hicaz_trap": ["trap", "808", "oriental", "arabic", "dark"],
@@ -123,6 +124,31 @@ GENRE_WORDS = {  # and the drum machines a genre is known for
     "pop": ["pop", "clean", "bright", "modern"],
     "synthwave": ["synthwave", "retro", "80s", "analog", "gated", "linn", "707"],
     "reggaeton": ["reggaeton", "latin", "dembow", "perreo"],
+    "tech_house": ["tech house", "techhouse", "house", "club", "909"],
+    "melodic_techno": ["melodic", "techno", "progressive", "909"],
+    "big_room": ["big room", "bigroom", "edm", "electro", "festival"],
+    "future_bass": ["future bass", "future", "edm", "kawaii"],
+    "uk_garage": ["garage", "ukg", "2step", "2 step", "speed garage"],
+    "jersey_club": ["jersey", "club", "bmore", "baltimore"],
+    "hardstyle": ["hardstyle", "hard dance", "rawstyle", "gabber", "hardcore"],
+    "psytrance": ["psytrance", "psy", "goa", "trance"],
+    "jungle": ["jungle", "amen", "breakbeat", "break", "ragga", "dnb"],
+    "drill": ["drill", "808", "trap", "dark"],
+    "phonk": ["phonk", "memphis", "drift", "808", "cowbell"],
+    "rnb": ["rnb", "soul", "smooth", "808"],
+    "soul": ["soul", "funk", "motown", "acoustic", "vintage"],
+    "disco": ["disco", "nu disco", "funk", "70s", "house"],
+    "eurodance": ["eurodance", "dance", "90s", "909", "trance"],
+    "hyperpop": ["hyperpop", "glitch", "distorted", "808", "pop"],
+    "afrobeats": ["afrobeats", "afro", "african", "highlife"],
+    "amapiano": ["amapiano", "log drum", "logdrum", "afro", "shaker"],
+    "dancehall": ["dancehall", "reggae", "bashment", "riddim"],
+    "grime": ["grime", "eski", "808"],
+    "trip_hop": ["trip hop", "triphop", "downtempo", "vinyl", "dusty", "break"],
+    "rock": ["rock", "acoustic", "live", "indie", "room"],
+    "turkish_pop": ["turkish", "darbuka", "oriental", "arabic", "ethnic", "world"],
+    "cinematic": ["cinematic", "taiko", "epic", "orchestral", "trailer", "film"],
+    "ambient": ["ambient", "texture", "field", "soft", "organic", "atmos"],
 }
 # what a role sounds like: (min s, max s, low-end share, brightness Hz low, high), 0 = unbounded
 SHAPE = {
@@ -135,9 +161,16 @@ SHAPE = {
     "cymbal": (0.3, 8.0, 0.0, 2500, 0),
     "bass": (0.25, 5.0, 0.55, 0, 1500),
 }
+# how long a sound of a role rings: its decay to 40 dB under the peak, in ms (min, max); 0 = none.
+# A stick on the rim is a snare by its name and its file length, but it dies in half of the time.
+RING = {"kick": (60, 0), "snare": (115, 0), "clap": (120, 0), "hat": (0, 150), "ohat": (150, 0)}
+# a snare drum hit another way or heard from below: found by its name, never the first choice
+ASIDE = {"rim", "rims", "side", "sidestick", "stick", "cross", "brush", "ghost", "bottom"}
 
 
 def tokens(text: str) -> list[str]:
+    text = unicodedata.normalize("NFKD", text.replace("\u0131", "i"))  # Bağlama -> Baglama
+    text = "".join(ch for ch in text if not unicodedata.combining(ch))
     out, cur = [], ""
     for ch in text:
         if ch.isalnum():
@@ -250,7 +283,7 @@ def _pcm(path: Path, seconds: float = 2.0) -> tuple[list[float], int, float] | N
                 w.getnframes(),
             )
             raw = w.readframes(min(total, int(sr * seconds)))
-    except (wave.Error, EOFError, OSError):
+    except (wave.Error, EOFError, OSError, RuntimeError):  # the last: a chunk past the end
         return None
     if width == 2:
         data = array("h")
@@ -287,11 +320,12 @@ def analyze(path: str | Path) -> dict[str, Any] | None:
         data, sr = samplefile.load(path, 2.0)
         frames, rate = samplefile.length(path)
         dur, measured = frames / rate, _measure(data.mean(axis=1, dtype="float64"), sr)
+        more = _colour(data, sr)
     except Exception:
         got = _pcm(Path(path))
         if got is None or not got[0]:
             return None
-        dur, measured = got[2], _measure_slowly(got[0], got[1])
+        dur, measured, more = got[2], _measure_slowly(got[0], got[1]), {}
     peak, rms, decay, crossings_hz, low = measured
     return {
         "dur": round(dur, 3),
@@ -300,6 +334,41 @@ def analyze(path: str | Path) -> dict[str, Any] | None:
         "decay_ms": round(decay * 5.0),
         "zcr_hz": round(crossings_hz),
         "low": round(low, 2),
+        **more,
+    }
+
+
+def _colour(x: Any, sr: int) -> dict[str, Any]:
+    """What a description in words needs besides: how fast the sound comes up, how much louder its
+    first 30 ms are than what follows, its noise, its width and the note it plays (None without
+    a clear one)."""
+    import numpy as np
+
+    from fl_mcp import audition
+
+    mono = x.mean(axis=1, dtype="float64")
+    step = max(1, sr // 1000)
+    env = np.abs(mono[: len(mono) // step * step]).reshape(-1, step).max(axis=1)
+    if not len(env) or not env.max() > 0:
+        return {}
+    top = int(np.argmax(env >= 0.7 * env.max()))
+    rise = np.flatnonzero(env[: top + 1] < 0.1 * env.max())
+    begin = (int(rise[-1]) if len(rise) else 0) * step
+    hit, body = (
+        float((mono[begin + a * sr // 1000 : begin + b * sr // 1000] ** 2).sum()) / (b - a)
+        for a, b in ((0, 30), (30, 200))
+    )
+    size = 2048
+    loud = np.pad(mono[top * step : top * step + sr // 2], (0, size))
+    frames = loud[: len(loud) // size * size].reshape(-1, size) * np.hanning(size)
+    power = (np.abs(np.fft.rfft(frames, axis=1)) ** 2).mean(axis=0)[4:] + 1e-14
+    side = float(((x[:, 0] - x[:, 1]) ** 2).mean()) / 4 if x.shape[1] == 2 else 0.0
+    return {
+        "attack_ms": top - begin // step,
+        "punch": round(float(np.clip(10 * np.log10((hit + 1e-12) / (body + 1e-12)), -40, 40)), 1),
+        "noise": round(float(10 * np.log10(np.exp(np.log(power).mean()) / power.mean())), 1),
+        "width": round(float(10 * np.log10(side / float((mono**2).mean()) + 1e-6)), 1),
+        "note": audition._pitch(x, sr),
     }
 
 
@@ -373,14 +442,28 @@ def fit(role: str, f: dict[str, Any] | None) -> float:
         score -= 0.3  # a high sound with a heavy low end is something else
     if bright_hi and f["zcr_hz"] > bright_hi:
         score -= 0.25
+    if role in RING:
+        least, most = RING[role]
+        ring = f["decay_ms"]
+        bound = least if least and ring < least else most if most and ring > most else 0
+        if bound:
+            score -= 0.45 if ring < bound * 0.6 or ring > bound * 3 else 0.25
     if f["peak_db"] > -0.2:
         score -= 0.05  # clipped at the source
-    if f["peak_db"] < -24:
-        score -= 0.1  # very quiet
+    if f["peak_db"] < -18:
+        score -= 0.15  # more than a fader and a channel can make up for
     return max(0.0, score)
 
 
 # ---------------------------------------------------------------- the index
+
+
+_PRESETS = ("Plugin presets", "Channel presets", "Mixer presets")
+_PATCHES = (
+    "Data/Patches",
+    "Contents/Resources/FL/Data/Patches",
+    "Contents/Resources/Data/Patches",
+)
 
 
 def sample_roots() -> list[Path]:
@@ -388,12 +471,8 @@ def sample_roots() -> list[Path]:
         Path(p).expanduser() for p in os.environ.get("FL_MCP_SAMPLES", "").split(os.pathsep) if p
     ]
     for install in paths.fl_install_dirs():
-        for rel in (
-            "Data/Patches/Packs",
-            "Contents/Resources/FL/Data/Patches/Packs",
-            "Contents/Resources/Data/Patches/Packs",
-        ):
-            roots.append(install / rel)
+        for rel in _PATCHES:
+            roots.append(install / rel / "Packs")
     roots.append(paths.fl_user_dir() / "Presets" / "Samples")
     roots.append(paths.assets_dir() / "samples")
     roots.append(paths.assets_dir() / "irs")
@@ -424,6 +503,21 @@ def _classify_plugin_path(f: Path, base: Path, default_kind: str = "other") -> d
     return {"name": f.stem, "kind": kind, "format": fmt, "installed": int("installed" in rel)}
 
 
+def _preset(f: Path, base: Path) -> dict[str, Any]:
+    """A preset below one of FL's preset folders. Its plugin is the folder under Generators or
+    Effects, or the first one of the channel presets; a mixer preset holds several."""
+    parts = f.relative_to(base).parts[:-1]
+    if base.name == "Mixer presets":
+        kind, plugin = "effect", "mixer track"
+    elif base.name == "Channel presets":
+        kind, plugin = "generator", parts[0] if parts else ""
+    else:
+        kind = _classify_plugin_path(f, base, "preset")["kind"]
+        plugin = parts[1] if len(parts) > 1 and kind != "preset" else ""
+    return {"name": f.stem, "kind": kind, "format": "", "installed": 0, "plugin": plugin,
+            "path": str(f)}  # fmt: skip
+
+
 def _scan_plugins_and_presets() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     out: list[dict[str, Any]] = []
     presets: list[dict[str, Any]] = []
@@ -440,20 +534,17 @@ def _scan_plugins_and_presets() -> tuple[list[dict[str, Any]], list[dict[str, An
                 key = fp.lower()
                 if key not in seen_presets:
                     seen_presets.add(key)
-                    presets.append({**entry, "path": fp})
-    for extra_presets in (
-        paths.fl_user_dir() / "Presets" / "Plugin presets",
+                    presets.append({**entry, "plugin": f.stem, "path": fp})
+    patches = [d / rel for d in paths.fl_install_dirs() for rel in _PATCHES]
+    folders = [
+        *(base / kind for base in (paths.fl_user_dir() / "Presets", *patches) for kind in _PRESETS),
         paths.assets_dir() / "presets",
-    ):
-        if extra_presets.is_dir():
-            for f in extra_presets.rglob("*.fst"):
-                fp = str(f)
-                key = fp.lower()
-                if key not in seen_presets:
-                    seen_presets.add(key)
-                    presets.append(
-                        {**_classify_plugin_path(f, extra_presets, "preset"), "path": fp}
-                    )
+    ]
+    for folder in folders:
+        for f in folder.rglob("*.fst") if folder.is_dir() else ():
+            if str(f).lower() not in seen_presets:
+                seen_presets.add(str(f).lower())
+                presets.append(_preset(f, folder))
     seen, uniq = set(), []
     for p in out:
         key = (p["name"].lower(), p["kind"])
@@ -533,6 +624,7 @@ def scan(budget: float = 60.0) -> dict[str, Any]:
         "soundfonts": sorted(sf2_map.values(), key=lambda s: s["name"].lower()),
         "plugins": plugins,
         "presets": presets,
+        "parts": _project_parts(),
         "truncated": truncated,
     }
     path = index_path()
@@ -572,6 +664,7 @@ def summary(index: dict[str, Any]) -> dict[str, Any]:
         "by_role": dict(sorted(roles.items(), key=lambda kv: -kv[1])),
         "plugins": kinds,
         "presets": len(index.get("presets", [])),
+        "sounds_in_projects": len(index.get("parts", [])),
         "truncated": index.get("truncated", False),
         "hint": "" if index["roots"] else "no sample folder found: set FL_MCP_SAMPLES to yours",
     }
@@ -588,7 +681,7 @@ def _features_cache() -> dict[str, Any]:
     return {p: hit for p, hit in raw.items() if isinstance(hit, dict) and hit.get("f")}
 
 
-def features(path: str, cache: dict[str, Any]) -> dict[str, Any] | None:
+def features(path: str, cache: dict[str, Any], *, colour: bool = False) -> dict[str, Any] | None:
     p = Path(path)
     try:
         st = p.stat()
@@ -596,7 +689,7 @@ def features(path: str, cache: dict[str, Any]) -> dict[str, Any] | None:
         return None
     key = f"{st.st_size}:{int(st.st_mtime)}"
     hit = cache.get(path)
-    if hit and hit["k"] == key:
+    if hit and hit["k"] == key and ("punch" in hit["f"] or not colour):
         return hit["f"]
     f = analyze(p)
     cache[path] = {"k": key, "f": f}
@@ -622,7 +715,7 @@ def _hits(words: list[str], names: list[str]) -> int:
     return sum(
         word in whole
         and (
-            any(word in name for name in names)
+            any(name.startswith(word) for name in names)
             or any("".join(names[k : k + 4]).startswith(word) for k in range(len(names)))
         )
         for word in words
@@ -642,6 +735,31 @@ def find(
 
     ``role`` may be a comma-separated list (e.g. ``'kick,snare,hat'``) for multi-role queries.
     """
+    scored = _spread(_named(role, genre, query))
+    asked = _squeezed((query or "").split())
+    cache = _features_cache()
+    out: list[dict[str, Any]] = []
+    for named, themed, s in scored:
+        if len(out) >= max(measure, limit):
+            break
+        if not os.path.exists(s["p"]):  # moved or removed since the scan
+            continue
+        f = features(s["p"], cache)
+        name = named / len(asked) if asked else min(themed, 3) / 3
+        score = 0.4 * name + 0.6 * fit(s["r"], f)
+        if s["r"] == "snare" and not asked and _words(Path(s["p"]).stem) & ASIDE:
+            score -= 0.2
+        score = round(score, 3)
+        out.append({**s, "named": named, "score": score, "f": f})
+    _save_cache(cache)
+    out.sort(key=lambda r: (-r["named"], -r["score"]))
+    return out[:limit]
+
+
+def _named(
+    role: str | None, genre: str | None, query: str | None
+) -> list[tuple[int, int, dict[str, Any]]]:
+    """(words of the query in its name, words of the genre, sample), the best names first."""
     index = load()
     roles = {r.strip().lower() for r in (role or "").split(",") if r.strip()}
     asked = _squeezed((query or "").split())
@@ -658,17 +776,78 @@ def find(
         if asked and not named or not asked and not roles and s["r"] in ("loop", "other"):
             continue
         scored.append((named, _hits(theme, names), s))
-    scored.sort(key=lambda t: (-t[0], -t[1]))
-    cache = _features_cache()
+    return sorted(scored, key=lambda t: (-t[0], -t[1]))
+
+
+def _spread(
+    scored: list[tuple[int, int, dict[str, Any]]],
+) -> list[tuple[int, int, dict[str, Any]]]:
+    """Equally good names in turns: a sound of each pack, then the next one. Only the first are
+    measured, and thirty takes of one drum ("Snare 1 v2 rr1") would leave no room for others."""
+    takes: dict[Any, int] = {}
+    packs: dict[Any, int] = {}
+    turns = []
+    for named, themed, s in scored:
+        sound = (named, themed, s["r"], s["k"], re.sub(r"\d+", "", Path(s["p"]).stem))
+        takes[sound] = takes.get(sound, 0) + 1
+        turns.append((takes[sound], named, themed, s))
     out = []
-    for named, themed, s in scored[: max(measure, limit)]:
-        f = features(s["p"], cache)
-        name = named / len(asked) if asked else min(themed, 3) / 3
-        score = round(0.4 * name + 0.6 * fit(s["r"], f), 3)
-        out.append({**s, "named": named, "score": score, "f": f})
+    for take, named, themed, s in sorted(turns, key=lambda t: t[0]):
+        pack = (named, themed, s["r"], s["k"])
+        packs[pack] = packs.get(pack, 0) + 1
+        out.append((packs[pack], take, named, themed, s))
+    out.sort(key=lambda t: (-t[2], -t[3], t[0], t[1]))
+    return [(named, themed, s) for _, _, named, themed, s in out]
+
+
+# The measures behind the words of `audition.WORDS`, as `analyze` names them.
+_HEARD: dict[str, Callable[[dict[str, Any]], float]] = {
+    "bright": lambda f: f["zcr_hz"],
+    "held": lambda f: f["decay_ms"],
+    "tail": lambda f: f["decay_ms"],
+    "attack": lambda f: f["attack_ms"] - f["punch"],
+    "width": lambda f: f["width"],
+    "noise": lambda f: f["noise"],
+    "low": lambda f: f["low"],
+}
+
+
+def find_by_words(
+    role: str | None,
+    genre: str | None,
+    names: str,
+    sound: str,
+    limit: int = 10,
+    seconds: float = 20.0,
+) -> dict[str, Any]:
+    """The samples that sound most like the words of `sound` ('short dark'), of those that have
+    all of `names` in their name or folder. Each word is read against the others that were found.
+    Files nobody has measured yet are measured for up to `seconds`, the likeliest names first."""
+    from fl_mcp import audition
+
+    wanted = audition.wishes(sound)
+    asked = len(_squeezed(names.split()))
+    pool = [s for named, _, s in _named(role, genre, names) if named >= asked]
+    if not role and not asked:
+        pool = [s for s in pool if s["r"] not in ("loop", "other")]
+    cache = _features_cache()
+    stop, unmeasured, good = time.monotonic() + seconds, 0, []
+    for s in pool:
+        if "punch" not in (cache.get(s["p"]) or {}).get("f", {}) and time.monotonic() > stop:
+            unmeasured += 1
+            continue
+        f = features(s["p"], cache, colour=True)
+        if f and "punch" in f:
+            good.append({**s, "f": f, "score": 0.0})
     _save_cache(cache)
-    out.sort(key=lambda r: (-r["named"], -r["score"]))
-    return out[:limit]
+    if pool and not good and not unmeasured:
+        raise ValueError("none of these samples can be measured: that needs the audio extra")
+    for _, what, more in wanted:
+        shares = audition._shares([float(_HEARD[what](g["f"])) for g in good])
+        for g, share in zip(good, shares, strict=True):
+            g["score"] += (share if more > 0 else 1 - share) / len(wanted)
+    good.sort(key=lambda g: -g["score"])
+    return {"rows": good[:limit], "compared": len(good), "unmeasured": unmeasured}
 
 
 def measure(path: str | Path) -> dict[str, Any]:
@@ -752,7 +931,10 @@ def pick_kit(
     genre: str | None, roles: list[str], seed: int | None = None
 ) -> dict[str, dict[str, Any]]:
     """One sample per role, preferring a single pack so the kit sounds like it belongs together."""
-    best = {r: find(r, genre, None, limit=25, measure=25) for r in roles}
+    best = {
+        r: [c for c in find(r, genre, None, limit=25, measure=25) if Path(c["p"]).is_file()]
+        for r in roles
+    }
     packs: dict[str, float] = {}
     for found in best.values():  # a pack scores by its best file for each role it covers
         top_of = {}
@@ -776,17 +958,62 @@ def pick_kit(
     return kit
 
 
+def _project_parts(budget: float = 20.0) -> list[dict[str, Any]]:
+    """The sounds and effect chains inside the user's own projects and FL's templates, each with
+    the `project.flp#name` that a score takes it by."""
+    from fl_mcp import flp, graft, render
+
+    folders = [d for d in render.project_dirs() if d.name != "Backup"]
+    folders += [d / "Data" / "Templates" for d in paths.fl_install_dirs()]
+    stop, seen, out = time.monotonic() + budget, set(), []
+    for folder in folders:
+        for f in sorted(folder.rglob("*.flp")) if folder.is_dir() else ():
+            if f in seen or time.monotonic() > stop:
+                continue
+            seen.add(f)
+            try:
+                held = graft.parts(flp.Flp.open(f))
+            except Exception:  # a file of another program, or one this parser cannot read
+                continue
+            for kind, rows in (("generator", held["channels"]), ("effect", held["inserts"])):
+                names = [str(row[1]).lower() for row in rows]
+                for number, name, what, *_ in rows:
+                    alone = name and names.count(str(name).lower()) == 1
+                    plugin = what if isinstance(what, str) else " + ".join(what)  # type: ignore[arg-type]
+                    out.append(
+                        {
+                            "name": str(name) or f"{f.stem} {number}",
+                            "kind": kind,
+                            "format": "FLP",
+                            "installed": 0,
+                            "plugin": plugin,
+                            "path": f"{f}#{name if alone else number}",
+                        }
+                    )
+    return out
+
+
 def list_presets(query: str | None = None, kind: str | None = None, limit: int = 40) -> list[dict]:
-    """List indexed `.fst` presets (scanning plugin folders on demand if index lacks them)."""
+    """Indexed `.fst` presets and sounds in projects (`project.flp#name`) that have every word of
+    `query` in their name, plugin or folder, those with it in the name first."""
     try:
-        rows = load().get("presets")
+        index = load()
     except ValueError:
-        rows = None
-    if rows is None:
+        index = {}
+    rows = index.get("presets")
+    if rows is None or "parts" not in index:  # an index written before it had them
         rows = _scan_plugins_and_presets()[1]
-    q = (query or "").lower()
-    out = [p for p in rows if (not q or q in p["name"].lower()) and (not kind or p["kind"] == kind)]
-    return out[:limit]
+    rows = [p for p in [*rows, *index.get("parts", [])] if not kind or p["kind"] == kind]
+    words = _squeezed((query or "").split())
+    if not words:
+        return rows[:limit]
+    ranked = []
+    for at, p in enumerate(rows):
+        name = tokens(p["name"])
+        where = [*tokens(p.get("plugin", "")), *tokens(Path(p["path"].split("#")[0]).parent.name)]
+        if _hits(words, [*name, *where]) == len(words):
+            ranked.append((-_hits(words, name), at, p))
+    return [p for _, _, p in sorted(ranked, key=lambda r: r[:2])[:limit]]
 
 
 def find_preset(query: str, kind: str | None = None) -> Path | None:
@@ -796,9 +1023,7 @@ def find_preset(query: str, kind: str | None = None) -> Path | None:
         q = q[:-4]
     if not q:
         return None
-    candidates = [
-        p for p in list_presets(query=None, kind=kind, limit=5000) if Path(p["path"]).is_file()
-    ]
+    candidates = [p for p in list_presets(kind=kind, limit=1_000_000) if Path(p["path"]).is_file()]
     exact = [p for p in candidates if p["name"].lower() == q]
     pool = exact or [p for p in candidates if q in p["name"].lower()]
     if not pool:

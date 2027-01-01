@@ -1,13 +1,13 @@
 """Hear what FL Studio plays: a few seconds of an output device, measured like a render.
 
-The audio comes from the operating system's loopback of an output device (WASAPI on Windows, a
-monitor source on Linux) through the optional `soundcard` package. It is the whole device mix:
-anything else that plays in those seconds is in it, and its level follows the volume the system
-gives FL Studio. While it records, FL's own linear peak on the master is read as well; where
-one of those readings and the capture show the same moment, the capture is brought to FL's
-level, and what comes back is what leaves FL's master, whatever the system's volume. macOS has
-no loopback without a virtual device, and an ASIO driver that owns its device cannot be heard
-this way.
+On Windows the audio is what FL Studio itself plays (`tap`). Where that is not possible it is the
+operating system's loopback of an output device (WASAPI on Windows, a monitor source on Linux)
+through the optional `soundcard` package: the whole device mix, with anything else that plays in
+those seconds in it. The level follows the volume the system gives FL Studio. While it records,
+FL's own linear peak on the master is read as well; where one of those readings and the capture
+show the same moment, the capture is brought to FL's level, and what comes back is what leaves
+FL's master, whatever the system's volume. macOS has no loopback without a virtual device, and
+an ASIO driver that owns its device cannot be heard this way.
 """
 
 from __future__ import annotations
@@ -23,13 +23,15 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
-from fl_mcp import audio
-from fl_mcp.paths import data_dir
+from fl_mcp import audio, tap
+from fl_mcp.paths import data_dir, unused
 from fl_mcp.produce import rows, send
 
 RATE = 48000
 SILENT_DB = -70.0
 DEVICE_ENV = "FL_MCP_LISTEN_DEVICE"
+MIC_ENV = "FL_MCP_MIC"  # 1, or the name of a microphone; without it no microphone is opened
+ALONE = "FL Studio alone"  # the name of the output when it is not a device
 
 MAX_RAISE_DB = 60.0  # a capture further under FL's own peak than this is noise, not FL
 # FL shows one peak of its master for 80 to 90 ms, and the device plays that sound 50 to 165 ms
@@ -60,6 +62,8 @@ def missing() -> str | None:
             "listening needs numpy, scipy and soundfile: install fl-mcp with the listen extra "
             f"({clients.install_command('audio,listen')})"
         )
+    if _alone():
+        return None
     if importlib.util.find_spec("soundcard") is None:
         return (
             "listening needs the soundcard package: install fl-mcp with the listen extra "
@@ -95,9 +99,29 @@ def _soundcard() -> Any:
     return soundcard
 
 
+def _alone() -> int | None:
+    """The process of FL Studio when it can be heard without the rest of the device."""
+    return None if os.environ.get(DEVICE_ENV) else tap.program()
+
+
 @contextlib.contextmanager
-def output(device: str | None = None) -> Iterator[tuple[Any, str]]:
-    """A recorder that runs on the output device (or the named one), and the device's name."""
+def output(device: str | None = None, mic: bool = False) -> Iterator[tuple[Any, str]]:
+    """A recorder of FL Studio, or of the output device (or the named one), and its name. With
+    `mic` it is a microphone."""
+    if pid := None if device or mic else _alone():
+        alone = tap.Tap(pid)
+        try:
+            alone.__enter__()
+        except (tap.TapError, OSError):
+            pass  # an FL that runs as administrator, or a Windows without this: the device then
+        else:
+            try:
+                yield alone, ALONE
+            except tap.TapError as exc:
+                raise ListenError(f"could not record FL Studio: {exc}") from None
+            finally:
+                alone.__exit__()
+            return
     soundcard = _soundcard()
     # a gap before the first block is expected, and a busy computer makes more
     warnings.filterwarnings("ignore", message="data discontinuity")
@@ -107,23 +131,26 @@ def output(device: str | None = None) -> Iterator[tuple[Any, str]]:
 
         held = ctypes.windll.ole32.CoInitializeEx(None, 0) in (0, 1)
     try:
-        name = device or os.environ.get(DEVICE_ENV)
+        name = device or (None if mic else os.environ.get(DEVICE_ENV))
         try:
             if name:
-                mic = soundcard.get_microphone(name, include_loopback=True)
+                source = soundcard.get_microphone(name, include_loopback=not mic)
+            elif mic:
+                source = soundcard.default_microphone()
             else:
-                mic = soundcard.get_microphone(
+                source = soundcard.get_microphone(
                     str(soundcard.default_speaker().id), include_loopback=True
                 )
         except (IndexError, RuntimeError) as exc:
+            what, where = ("microphone", MIC_ENV) if mic else ("output device", DEVICE_ENV)
             raise ListenError(
-                f"no output device to listen to ({exc or 'none found'}); name one in {DEVICE_ENV}"
+                f"no {what} to listen to ({exc or 'none found'}); name one in {where}"
             ) from None
         try:
-            with mic.recorder(samplerate=RATE, channels=2) as rec:
-                yield rec, str(mic.name)
+            with source.recorder(samplerate=RATE, channels=2) as rec:
+                yield rec, str(source.name)
         except RuntimeError as exc:
-            raise ListenError(f"could not record '{mic.name}': {exc}") from None
+            raise ListenError(f"could not record '{source.name}': {exc}") from None
     finally:
         if held:
             ctypes.windll.ole32.CoUninitialize()
@@ -134,6 +161,8 @@ def default_output() -> str | None:
     the environment names one or the system has none."""
     if os.environ.get(DEVICE_ENV):
         return None
+    if pid := _alone():
+        return f"process {pid}"
     try:
         return str(_soundcard().default_speaker().id)
     except (ListenError, IndexError, RuntimeError):
@@ -144,6 +173,31 @@ def capture(seconds: float, device: str | None = None) -> tuple[Any, int, str]:
     """Record the output device (or the named one) for `seconds`: samples, rate, device name."""
     with output(device) as (rec, name):
         return rec.record(numframes=int(seconds * RATE)), RATE, name
+
+
+def microphone(seconds: float) -> dict[str, Any]:
+    """Record the user, who has to have switched this on, into a file of the data folder."""
+    wanted = os.environ.get(MIC_ENV, "").strip()
+    if wanted.lower() in ("", "0", "off", "no", "false"):
+        raise ListenError(
+            f"the microphone is switched off: the user turns it on with {MIC_ENV}=1 (or the name "
+            "of a microphone) in the server's environment. A recording made elsewhere is read "
+            "with path=<file>"
+        )
+    np, _, sf = audio._libs()
+    named = None if wanted.lower() in ("1", "on", "yes", "true") else wanted
+    with output(named, mic=True) as (rec, name):
+        x = rec.record(numframes=int(seconds * RATE))
+    if not len(x) or float(np.abs(x).max()) < 10 ** (SILENT_DB / 20):
+        raise ListenError(
+            f"'{name}' gave silence: it is muted, or the system's privacy settings keep programs "
+            f"from the microphone; {MIC_ENV} can name another one"
+        )
+    folder = data_dir() / "recordings"
+    folder.mkdir(parents=True, exist_ok=True)
+    file = unused(folder / f"mic {time.strftime('%Y-%m-%d %H%M%S')}.wav")
+    sf.write(file, x, RATE, subtype="PCM_24")
+    return {"file": str(file), "from": name, "seconds": round(len(x) / RATE, 1)}
 
 
 Reading = tuple[float, float, float]  # asked at, answered at (time.monotonic()), linear peak
@@ -311,19 +365,29 @@ def hear(
     out["file"] = str(_keep(x, fs))
     if raised is None:
         out["note"] = (
-            "the whole device mix at the volume the system gives FL Studio (no moment of it "
-            "could be matched to FL's own master peak; a longer capture usually can): trust "
-            "the balance, width and dynamics; for release loudness and true peak, render"
+            f"{device if device == ALONE else 'the whole device mix'} at the volume the system "
+            "gives FL Studio (no moment of it "
+            "could be matched to FL's own master peak; a longer capture usually can)" + _trust(out)
         )
     else:
         out["raised_db"] = raised
         out["note"] = (
             "levels are what leaves FL Studio's master: the capture was raised by raised_db, "
             "the difference between a peak FL read there and the same moment in the capture, "
-            "so they do not follow the system's volume. Anything else that played on the "
-            "device is in it; for a release number, render"
+            "so they do not follow the system's volume. "
+            + ("" if device == ALONE else "Anything else that played on the device is in it. ")
+            + "For a release number, render"
         )
     return out
+
+
+def _trust(out: dict[str, Any]) -> str:
+    """What a capture can be judged on: width needs two channels, loudness a few seconds."""
+    if out.get("lufs_i") is None:
+        return ": too short to judge the mix, so hear it for longer"
+    said = ["balance"] + (["width"] if out.get("stereo") else []) + ["dynamics"]
+    words = ", ".join(said[:-1]) + " and " + said[-1] if len(said) > 1 else said[0]
+    return f": trust the {words}; for release loudness and true peak, render"
 
 
 MAX_TRACKS = 8

@@ -27,9 +27,81 @@ def test_targets_resolve_to_rec_ids_and_raw_units():
     for bad in ("insert:1:width", "channel:Nope:vol", "send:1", "insert:x:vol", ""):
         with pytest.raises(FlpError, match="unknown automation target"):
             flp.automation_target(bad, {"lead": 3})
-    for target in ("master:vol", "insert:7:stereo", "channel:5:res", "tempo"):
+    for target in (
+        "master:vol",
+        "insert:7:stereo",
+        "channel:5:res",
+        "tempo",
+        "insert:2:slot:9:mix",
+        "insert:2:slot:3:param:12",
+        "channel:4:param:7",
+    ):
         assert flp.describe_automation_id(flp.automation_target(target)[0]) == target
-    assert flp.describe_automation_id(0x70411F01) == "raw:0x70411f01"
+    assert flp.describe_automation_id(0x70411F02) == "raw:0x70411f02"
+
+
+def test_effect_settings_take_their_own_units():
+    asked = []
+
+    def slot_of(insert, effect):
+        asked.append((insert, effect))
+        return 2
+
+    def raws(target, *values):
+        rid, raw = flp.automation_target(target, None, slot_of)
+        return rid & 0xFFFF, *(raw(v) for v in values)
+
+    # raw values that FL Studio 2025 renders as the setting named (hidden renders, Dec 2026)
+    assert raws("insert:3:eq:1:db", -18, 0, 12) == (0x8000, -1800, 0, 1200)
+    assert raws("insert:3:eq:2:hz", 20, 632.4555, 20000) == (0x8008, 0, 32768, 65536)
+    assert raws("insert:3:eq:7:octaves", 0.1, 5) == (0x8014, 0, 65536)
+    assert raws("insert:3:comp:threshold_db", -30) == (0x8000, -300)
+    assert raws("insert:3:comp:ratio", 4) == (0x8001, 40)
+    assert raws("insert:3:reverb:wet", 100) == (0x800C, 128)
+    assert raws("insert:3:reverb:decay_s", 2.5) == (0x8005, 25)
+    assert raws("master:limiter:gain_db", 0, 9.31, 18) == (0x8000, 1000, 1500, 1996)
+    assert raws("master:limiter:ceiling_db", 0, -8.73) == (0x8002, 1000, 500)
+    assert asked[0] == (3, "Fruity Parametric EQ 2") and asked[-1] == (0, "Fruity Limiter")
+    rid, _ = flp.automation_target("insert:3:eq:1:db", None, slot_of)
+    assert rid >> 16 == 0x7000 + 3 * 0x40 + 2
+    with pytest.raises(FlpError, match="eq hz must be a number from 20 to 20000"):
+        raws("insert:3:eq:1:hz", 5)
+    for bad in ("insert:3:eq:8:hz", "insert:3:eq:hz", "insert:3:comp:knee", "insert:3:flanger:mix"):
+        with pytest.raises(FlpError, match="unknown automation target"):
+            flp.automation_target(bad, None, slot_of)
+
+
+def test_a_frequency_sweep_is_even_in_octaves():
+    spec = [{"target": "insert:1:eq:1:hz", "points": [[0, 200], [4, 3200]]}]
+    ((_, lane),) = flp.automation_lanes(spec, lambda b: b * 96, 96, None, lambda *_: 0).items()
+    values = dict(lane)
+    assert values[192] == flp.automation_target("insert:1:eq:1:hz", None, lambda *_: 0)[1](800)
+    steps = {round(b[1] - a[1], -1) for a, b in zip(lane, lane[1:], strict=False)}
+    assert len(steps) == 1
+
+
+def test_a_score_automates_the_eq_it_puts_on_an_insert(tmp_path):
+    score = {
+        "tempo": 120,
+        "channels": [
+            {
+                "name": "Lead",
+                "kind": "sf2",
+                "sf2": "C:/a.sf2",
+                "insert": 1,
+                "events": [[0, 4, 60, 90]],
+            }
+        ],
+        "inserts": {"1": {"eq": [{"hz": 9000, "type": "low_pass", "slope": 24}]}},
+        "automation": [{"target": "insert:1:eq:1:hz", "points": [[0, 300], [4, 9000]]}],
+    }
+    base, built = _make_sf_template(tmp_path / "t.flp"), tmp_path / "o.flp"
+    flp.build_from_score(base, score, built)
+    (row,) = Flp.open(built).automation()
+    assert row["target"] == "insert:1:slot:0:param:7" and row["points"] > 20
+    score["automation"][0]["target"] = "insert:1:comp:ratio"
+    with pytest.raises(FlpError, match="insert 1 has no Fruity Compressor to automate"):
+        flp.build_from_score(base, score, built)
 
 
 def test_linear_lanes_are_written_as_steps_and_hold_keeps_the_points():

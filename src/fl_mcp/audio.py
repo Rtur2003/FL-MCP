@@ -4,6 +4,8 @@ Needs numpy, scipy and soundfile: install the `audio` extra. Everything here is 
 of an audio file, so it is the same measurement whatever the DAW or the model."""
 
 import math
+import os
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +22,7 @@ BANDS = (
 )
 FLOOR_DB = -120.0
 STREAMING_LUFS = -14.0  # what the big streaming services turn a track to
+BLOCK = 1 << 18  # frames at a time in the passes over a whole file
 
 
 def _libs() -> tuple[Any, Any, Any]:
@@ -176,6 +179,15 @@ def loudness(x: Any, fs: int) -> dict[str, float | None]:
     return out
 
 
+def crest(x: Any, fs: int) -> float | None:
+    """The peak over the loudness of the loudest 0.4 s, dB; None for silence and shorter sounds.
+    One channel counts as FL plays it, on both sides."""
+    if x.shape[1] == 1:
+        x = x.repeat(2, axis=1)
+    loud, peak = loudness(x, fs)["lufs_m_max"], peaks(x)["peak_db"]
+    return None if loud is None or loud < -70 or peak is None else peak - loud
+
+
 def true_peak(x: Any) -> float:
     """Highest level between the samples (4x oversampled), in dBTP."""
     np, signal, _ = _libs()
@@ -189,21 +201,36 @@ def true_peak(x: Any) -> float:
 
 
 def stereo(x: Any, fs: int) -> dict[str, float] | None:
+    """Correlation, width and mono loss of the first two channels. Read a block at a time, so a
+    long file is not copied to float64 whole; the sums are those of the whole file."""
     np, signal, _ = _libs()
     if x.shape[1] < 2:
         return None
-    left, right = x[:, 0].astype("float64"), x[:, 1].astype("float64")
-    mid, side = (left + right) / 2, (left - right) / 2
-    e_mid, e_side = float((mid**2).sum()), float((side**2).sum())
-    std = left.std() * right.std()
-    corr = float(np.corrcoef(left, right)[0, 1]) if std > 1e-12 else 1.0
     sos = signal.butter(4, 120, "lowpass", fs=fs, output="sos")
-    low_mid, low_side = signal.sosfilt(sos, mid), signal.sosfilt(sos, side)
-    lm, ls = float((low_mid**2).sum()), float((low_side**2).sum())
-    mono = (left + right) / 2
+    sums = dict.fromkeys(("l", "r", "ll", "rr", "lr", "mid", "side", "lm", "ls"), 0.0)
+    zi_mid = zi_side = np.zeros((len(sos), 2))
+    for at in range(0, len(x), BLOCK):
+        part = x[at : at + BLOCK, :2].astype("float64")
+        left, right = part[:, 0], part[:, 1]
+        mid, side = (left + right) / 2, (left - right) / 2
+        low_mid, zi_mid = signal.sosfilt(sos, mid, zi=zi_mid)
+        low_side, zi_side = signal.sosfilt(sos, side, zi=zi_side)
+        for key, value in (
+            ("l", left), ("r", right), ("ll", left * left), ("rr", right * right),
+            ("lr", left * right), ("mid", mid * mid), ("side", side * side),
+            ("lm", low_mid * low_mid), ("ls", low_side * low_side),
+        ):  # fmt: skip
+            sums[key] += float(value.sum())
+    n = len(x)
+    e_mid, e_side = sums["mid"], sums["side"]
+    lm, ls = sums["lm"], sums["ls"]
+    mean_l, mean_r = sums["l"] / n, sums["r"] / n
+    var_l, var_r = sums["ll"] / n - mean_l**2, sums["rr"] / n - mean_r**2
+    std = math.sqrt(max(var_l, 0.0)) * math.sqrt(max(var_r, 0.0))
+    cov = sums["lr"] / n - mean_l * mean_r
+    corr = cov / std if std > 1e-12 else 1.0
     mono_loss = 10 * math.log10(
-        max(float((mono**2).mean()), 1e-12)
-        / max(float(((left**2).mean() + (right**2).mean()) / 2), 1e-12)
+        max(e_mid / n, 1e-12) / max((sums["ll"] / n + sums["rr"] / n) / 2, 1e-12)
     )
     return {
         "corr": round(corr, 2),
@@ -213,11 +240,39 @@ def stereo(x: Any, fs: int) -> dict[str, float] | None:
     }
 
 
+def hisses(x: Any, fs: int) -> bool:
+    """Whether more than a quarter of a sound is over 12 kHz, where nobody hears a tune. It takes
+    the place of louder things, and its true peaks go 2 dB over what a limiter holds."""
+    return spectrum(x, fs)["air"] > -6
+
+
+def _psd(x: Any, fs: int, nperseg: int) -> tuple[Any, Any]:
+    """The Welch power spectrum of the mono mix of `x`, the same numbers as scipy.signal.welch
+    with its defaults (Hann window, half-overlapping segments, constant detrend, one-sided
+    density). The segments are summed a block at a time, so a long file is not copied whole."""
+    np, signal, _ = _libs()
+    size = min(nperseg, len(x))
+    step = size - size // 2
+    window = signal.get_window("hann", size)
+    frames = np.lib.stride_tricks.sliding_window_view(x, size, axis=0)[::step]  # no copy
+    total = np.zeros(size // 2 + 1)
+    for first in range(0, len(frames), 512):
+        seg = frames[first : first + 512].mean(axis=1, dtype="float64")
+        seg -= seg.mean(axis=1, keepdims=True)
+        spec = np.fft.rfft(seg * window, axis=1)
+        total += (spec.real**2 + spec.imag**2).sum(axis=0)
+    scale = 1.0 / (fs * float((window**2).sum()))
+    power = total * (scale / len(frames))
+    if size % 2:
+        power[1:] *= 2
+    else:
+        power[1:-1] *= 2
+    return np.fft.rfftfreq(size, 1 / fs), power
+
+
 def spectrum(x: Any, fs: int, top: float = 20000.0) -> dict[str, float]:
     """Share of the energy in each band, in dB relative to the total from 20 Hz to `top`."""
-    np, signal, _ = _libs()
-    mono = x.mean(axis=1).astype("float64")
-    freqs, power = signal.welch(mono, fs, window="hann", nperseg=min(8192, len(mono)))
+    freqs, power = _psd(x, fs, 8192)
     total = float(power[(freqs >= 20) & (freqs <= top)].sum()) or 1e-20
     out = {}
     for name, lo, hi in BANDS:
@@ -226,17 +281,28 @@ def spectrum(x: Any, fs: int, top: float = 20000.0) -> dict[str, float]:
     return out
 
 
+def _mean_square(np: Any, x: Any) -> float:
+    """The mean of the squares, summed in float64 a block at a time: a long file is not copied."""
+    block = 1 << 18
+    total = sum(
+        float(np.square(x[at : at + block], dtype="float64").sum())
+        for at in range(0, len(x), block)
+    )
+    return total / max(1, x.size)
+
+
 def peaks(x: Any) -> dict[str, Any]:
     np, _, _ = _libs()
-    peak = float(np.max(np.abs(x)))
-    rms = float(np.sqrt(np.mean(x.astype("float64") ** 2)))
-    hot = np.abs(x) >= 0.999
+    magnitude = np.abs(x)
+    peak = float(magnitude.max())
+    rms = float(np.sqrt(_mean_square(np, x)))
+    hot = magnitude >= 0.999
     flat = int((hot[:-2] & hot[1:-1] & hot[2:]).any(axis=1).sum())
-    quiet = np.abs(x).max(axis=1) < 1e-4
+    quiet = magnitude.max(axis=1) < 1e-4
     lead = int(np.argmin(quiet)) if not quiet.all() else len(x)
     trail = int(np.argmin(quiet[::-1])) if not quiet.all() else len(x)
     body = x[lead : len(x) - trail] if lead + trail < len(x) else x
-    active_rms = float(np.sqrt(np.mean(body.astype("float64") ** 2))) if len(body) else 0.0
+    active_rms = float(np.sqrt(_mean_square(np, body))) if len(body) else 0.0
     return {
         "peak_db": _db(peak),
         "rms_db": _db(rms),
@@ -251,9 +317,15 @@ def peaks(x: Any) -> dict[str, Any]:
 
 
 def report(
-    path: str | Path, target_lufs: float | None = None, ceiling_db: float = -1.0
+    path: str | Path,
+    target_lufs: float | None = None,
+    ceiling_db: float = -1.0,
+    *,
+    loops: bool = False,
 ) -> dict[str, Any]:
     """Everything measured about a file, plus plain advice."""
+    from fl_mcp import qc
+
     x, fs = load(path)
     p = peaks(x)
     loud = loudness(x, fs)
@@ -279,13 +351,16 @@ def report(
             "dropouts": len(integrity["dropouts"]),
         },
     }
-    out["advice"] = advise(out, p, target_lufs, ceiling_db, fs)
+    faults, tips = qc.check(x, fs, loops=loops)
+    if faults:
+        out["faults"] = faults
+    out["advice"] = [*advise(out, p, target_lufs, ceiling_db, fs), *tips]
     out["gates"] = gates(out, p, target_lufs, ceiling_db)
     if integrity["abrupt_cuts"]:
         first_c = integrity["abrupt_cuts"][0]
         out["advice"].append(
             f"{len(integrity['abrupt_cuts'])} abrupt note-off cut(s) detected (first at "
-            f"{first_c['time_s']} s, -{first_c['drop_db']} dB in 40 ms): check SF2/synth release"
+            f"{first_c['time_s']} s, -{first_c['drop_db']} dB in 20 ms): check SF2/synth release"
         )
     if integrity["dropouts"]:
         first_d = integrity["dropouts"][0]
@@ -335,7 +410,10 @@ def advise(
     if p["clipped"]:
         tips.append(f"{p['clipped']} samples are digitally clipped (flat at full scale)")
     if p["dc"] > 0.002:
-        tips.append(f"DC offset {p['dc']}: add a high-pass at 20 Hz on the master")
+        tips.append(
+            f"DC offset {p['dc']}: a high-pass at 20 Hz on the master, before its limiter, takes "
+            "away what a channel brings; hard limiting makes some too, less at a lower loudness"
+        )
     wide = m.get("stereo")
     if wide:
         if wide["corr"] < 0.2:
@@ -421,7 +499,7 @@ def gates(
         "integrity",
         bool(whole["ok"]),
         f"{whole['abrupt_cuts']} cut notes, {whole['dropouts']} dropouts",
-        "no cut notes and no dropouts",
+        "at most one cut note a minute, and no dropouts",
     )
     out: dict[str, Any] = {"ready": not failed, "failed": failed, "passed": passed}
     if skipped:
@@ -794,17 +872,24 @@ def _vad_active_mask(np: Any, signal: Any, mono: Any, fs: int) -> tuple[Any | No
     return (voiced if len(voiced) >= 1024 else None), ratio
 
 
+_HELD, _STEADY_DB = 10, 2.0  # frames of 10 ms that a sound stood still before it was cut
+
+
 def _qa_integrity_samples(
     x: Any,
     fs: int,
     *,
-    cut_drop_db: float = 16.0,
-    cut_window_ms: float = 40.0,
+    cut_drop_db: float = 20.0,
+    cut_window_ms: float = 20.0,
     cut_floor_db: float = -45.0,
     dropout_db: float = -70.0,
     dropout_ms: float = 350.0,
 ) -> dict[str, Any]:
-    """Core sample-level QA integrity scan (abrupt cuts, dropouts, PDC leading silence)."""
+    """Core sample-level QA integrity scan (abrupt cuts, dropouts, PDC leading silence).
+
+    A cut is a sound that was held and then stops. A drum falls just as fast, but it was
+    falling before; so the level has to stand still for a tenth of a second first, and be one of
+    the loud ones of the file. A note that a player ends takes longer than 20 ms to go."""
     np, _, _ = _libs()
     mono = x.mean(axis=1).astype("float64") if getattr(x, "ndim", 1) > 1 else x.astype("float64")
     if len(mono) == 0 or fs <= 0:
@@ -826,12 +911,14 @@ def _qa_integrity_samples(
     first_a, last_a = int(active_idx[0]), int(active_idx[-1])
     step_k = max(1, int(round(cut_window_ms / 10.0)))
     cuts: list[dict[str, float]] = []
-    i = first_a
+    floor = max(cut_floor_db, float(np.percentile(db[active_idx], 95)) - 20.0)
+    i = first_a + _HELD
     while i + step_k <= last_a:
         before = float(db[i])
         after = float(db[i + step_k])
         drop = before - after
-        if before > cut_floor_db and drop >= cut_drop_db:
+        held = db[i - _HELD : i + 1]
+        if before > floor and drop >= cut_drop_db and held.max() - held.min() <= _STEADY_DB:
             cuts.append(
                 {
                     "time_s": round(i * 0.01, 2),
@@ -866,20 +953,21 @@ def _qa_integrity_samples(
         "start_offset_s": start_offset_s,
         "abrupt_cuts": cuts[:24],
         "dropouts": dropouts[:24],
-        "ok": not cuts and not dropouts,
+        "ok": len(cuts) <= len(mono) / fs / 60 and not dropouts,  # a song may stop once
     }
 
 
 def qa_integrity(
     path: str | Path,
     *,
-    cut_drop_db: float = 16.0,
-    cut_window_ms: float = 40.0,
+    cut_drop_db: float = 20.0,
+    cut_window_ms: float = 20.0,
     cut_floor_db: float = -45.0,
     dropout_db: float = -70.0,
     dropout_ms: float = 350.0,
 ) -> dict[str, Any]:
-    """Detect abrupt note-off cuts (>16 dB drop in 40 ms), mid-piece dropouts, and PDC lead lag."""
+    """Detect abrupt note-off cuts (a held sound that drops 20 dB in 20 ms), mid-piece dropouts,
+    and PDC lead lag."""
     x, fs = load(path)
     return _qa_integrity_samples(
         x,
@@ -1131,8 +1219,16 @@ def stem_files(stems: str | Path | list[str | Path]) -> list[Path]:
     return [Path(p).expanduser() for p in stems]
 
 
-def is_master(file: Path) -> bool:
-    return file.stem.lower().endswith("_master") or file.stem.lower() == "master"
+def is_master(file: Path, folder: Sequence[Path] = ()) -> bool:
+    """Whether a stem is the master of its set: the one named Master after the title the set
+    shares (`Song_Master` among `Song_Drums`, `Song_Sub_Master`), or a file named just master.
+    `Sub_Master` and `Drum Master` are tracks of their own."""
+    names = [f.stem for f in folder]
+    shared = os.path.commonprefix(names)
+    title = shared[: shared.rfind("_")] if "_" in shared else ""
+    if not title:
+        return file.stem.lower() == "master"
+    return file.stem.lower() == f"{title.lower()}_master"
 
 
 def stem_balance(stems: str | Path | list[str | Path]) -> dict[str, Any]:
@@ -1155,7 +1251,7 @@ def stem_balance(stems: str | Path | list[str | Path]) -> dict[str, Any]:
         mid_sum = lin.get("low_mid", 0.0) + lin.get("mid", 0.0) + lin.get("high_mid", 0.0)
         mid_pct = round(100.0 * mid_sum / tot, 1)
         high_pct = round(100.0 * (lin.get("high", 0.0) + lin.get("air", 0.0)) / tot, 1)
-        master = is_master(f)
+        master = is_master(f, files)
         if master and ld["lufs_i"] is not None:
             master_lufs = float(ld["lufs_i"])
         rows.append(

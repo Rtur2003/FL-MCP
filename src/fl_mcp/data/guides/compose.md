@@ -1,8 +1,9 @@
 # Write a detailed score
 
-`fl_produce(action="score", template=<.flp>, plan=<score.json>)` builds a project from a score
-you write: every note, its velocity and timing, the form, the mixer balance, tempo changes and
-automation. Use it when `make` is too coarse, when the user gives sheet music, a MIDI file or a
+`fl_produce(action="score", plan=<score>)` builds a project from a score you write: every note, its
+velocity and timing, the form, the mixer balance, tempo changes and automation. `plan` is the path
+of a `.json` file or the JSON itself. `template` is a `.flp` whose mixer and plugins the song starts
+from; without it the song starts from FL's empty project. Use it when `make` is too coarse, when the user gives sheet music, a MIDI file or a
 reference piece, or when an existing idea has to become a finished arrangement.
 
 ## Work from a reference, then measure your own score
@@ -58,12 +59,43 @@ Times are in `time_unit`: `"seconds"` (default) or `"beats"`.
 | `resolve_harmony` | `true`, only with seconds: a solver moves clashing notes, joins repeats closer than 0.38 s and lengthens short ones |
 | `hall` | Fruity Reeverb 2 on a send: `insert`, `size`, `decay_s`, `predelay_ms`, `damping_hz`, `wet`, `lowcut_hz`, `highcut_hz` |
 
-A channel: `id`, `name`, `kind` (`sf2`, `wav` or `sampler`), the sound (`sf2` or `wav`: a path
-from `fl_library`), `insert`, `level_db` (relative to the channel default), `pan`, and
+A channel: `id`, `name`, `kind` (`sf2`, `wav`, `preset` or `sampler`), the sound (`sf2`, `wav` or
+`preset`: a path from `fl_library`), `insert`, `level_db` (relative to the channel default), `pan`, and
 `events`: `[[start, length, midi_note, velocity], ...]`. With `time_unit` in seconds a channel
 can also take `mode` (instrument physics such as `pedal_keys` or `mono_wind`), `pre_ms`, `lo`,
 `hi` and `audit_mel`. `"enabled": false` switches a channel off in the Channel Rack, `color` is `"#rrggbb"`.
 A field that nothing reads is listed under `ignored` in the answer.
+
+`preset` is a `.fst` file (`fl_library action=find role=preset`), or an instrument out of another
+project: `"C:/songs/old.flp#Lead"` brings the channel called Lead with its whole plugin state.
+
+Instead of `events` a channel can be written short (with `time_unit` in beats):
+
+| Field | Holds |
+| --- | --- |
+| `chords` | `"Am7@0:4, F/A@2\|1:1/2, C6/9"`: name, start (beat, or bar and beat), length |
+| `grid` with `note` | `"z...z...z...z...*8"` one sixteenth per character, or `"5/16>2"`: five hits spread over sixteen steps, turned by two |
+| `transform` | what is done to those notes, in order, as in `fl_notes`: see below |
+
+`{"name": "Bass", "kind": "wav", "wav": "...", "chords": "Am7@0:4, Fmaj7@4:4", "transform":
+"bass=walk:1/4, swing=58"}` is a whole bass part. `inspect` on the score reports the notes it became.
+
+## Moves on notes
+
+`transform` works in `fl_notes` and in a score's channel; several are separated by commas.
+
+| Move | Does |
+| --- | --- |
+| `arp=up:1/16:2` | chords played as `up`, `down`, `updown` or `random` notes, over one to four octaves |
+| `strum=0.03` | beats between the notes of a chord, from the low one; negative from the high one |
+| `rhythm=x..x..x.` | the chord on those sixteenths, `-` holds; also `rhythm=5/16` |
+| `bass=root` | a bass line under the chords: `root`, `octave`, `fifth` or `walk` |
+| `voicelead` | the inversion of each chord that moves least from the one before |
+| `invert=1`, `open` | an inversion; drop-2 voicing |
+| `echo=3/16:3:0.6` | repeats as notes, each softer |
+| `mirror`, `reverse`, `time=2` | melody upside down, backwards, at half speed |
+| `groove=<audio>@0.7` | the timing and the accents of a recording, 70 % of them |
+| `humanize`, `swing`, `quantize`, `legato`, `ramp`, `ratchet`, `snap`, `transpose` | as in the drums and produce guides |
 
 The notes stay as they are written unless a channel has a `mode` or the score has
 `resolve_harmony`. The answer then lists under `harmony_audit.changed` what the solver did to each
@@ -88,6 +120,9 @@ insert that holds the reverb; send to it, and its dry signal is off.
 "hall": {"insert": 9, "decay_s": 2.2, "predelay_ms": 25, "lowcut_hz": 180, "highcut_hz": 8000}
 ```
 
+`fx` puts effects on an insert: a list of `.fst` effect presets, or the whole chain of a mixer track
+of another project: `"fx": ["C:/songs/old.flp#Vocals"]`.
+
 An EQ has up to seven bands. `type` is `peak` (default), `low_shelf`, `high_shelf`, `low_pass` or
 `high_pass`; `octaves` is the width of a peak at half its gain (0.1 to 5, default 1); `slope` is 12,
 24, 36 or 48 dB per octave for a pass filter. The compressor needs `threshold_db` and `ratio`; `knee` is
@@ -107,11 +142,20 @@ points. The lanes go to a pattern named "Automation" with its own playlist clip.
 | `channel:<id>:pan` | -1 to 1 |
 | `channel:<id>:cutoff`, `channel:<id>:res` | 0 to 1, the channel's own filter |
 | `tempo` | BPM |
+| `insert:<n>:eq:<band 1-7>:hz`, `:db`, `:octaves` | the band of that insert's `eq`: 20 to 20000, -18 to 18, 0.1 to 5. A `hz` line is even in octaves |
+| `insert:<n>:comp:threshold_db`, `:ratio`, `:gain_db`, `:attack_ms`, `:release_ms` | the insert's `comp` |
+| `insert:<n>:reverb:wet`, `:dry`, `:size`, `:decay_s` | a Fruity Reeverb 2 there (the `hall`): % and seconds |
+| `insert:<n>:limiter:gain_db`, `:ceiling_db`, `:soft_db` (where its saturation begins) | a Fruity Limiter there |
+| `insert:<n>:slot:<0-24>:mix` | 0 to 1, how much of the effect is heard |
+| `insert:<n>:slot:<s>:param:<i>`, `channel:<id>:param:<i>` | any other plugin knob, in the raw integers that plugin stores |
 | `raw:<id>` | a REC event id and raw integer values, for anything not named here |
 
-Mixer level, pan, channel volume, pan and cutoff, and tempo were measured on FL Studio renders:
-a 0 to -40 dB fade over four bars measures -10 dB per bar. Plugin parameters and automation
-clip channels are not written; set plugin parameters live with `fl_param`.
+Mixer level, pan, channel volume, pan and cutoff, tempo and the settings of the four effects were
+measured on FL Studio renders: a 0 to -40 dB fade over four bars measures -10 dB per bar, and a
+low-pass moved to 500 Hz is 3 dB down at 500 Hz. A filter that opens over a build-up is a
+`low_pass` band in the insert's `eq` and one line: `{"target": "insert:4:eq:1:hz", "points":
+[[16, 300], [32, 16000]]}`. For curves you can edit in FL, write automation clips with
+`fl_produce action=edit` instead.
 
 ## What a detailed score specifies
 

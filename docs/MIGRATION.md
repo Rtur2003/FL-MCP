@@ -95,7 +95,32 @@ The last column comes from the tool lists of the tagged releases, compared by th
 - **`fl_produce(action="arrange")` keeps audio and automation clips.** `replace_playlist=true` drops them, as before.
 - **`fl_audio(action="render", split_mixer=true)` writes the stems.** It wrote one mix. FL renders the project once more for each mixer track that plays, so a song with six tracks takes about seven times as long as its mix.
 
-## 0.7.1 to 1.0.0
+## 0.7.1 to the next release
+
+**Do:** run `fl-mcp install` and restart FL Studio for the new controller script (v11 to v12, protocol 1.12.0) and the new piano roll script; the piano roll script keeps muted and grouped notes. A client that keeps tool schemas has to read them again (schema version 1.1.0: nothing was removed).
+
+**Behaves differently**
+
+- **A long call can answer before it is done.** `fl_audio` with `action="render"` or `action="master"`, and a `fl_library` search that plays presets, answer with `running` and how far they are when the client would stop waiting. Make the same call again: it goes on where the work is. An answer without `running` is the result, as before.
+- **`fl_audio(action="render", fmt="mid")` and `fmt="zip"`** are written from the project file. They asked FL's command line before, which answers with a WAV.
+- **`fl_steps(swing=...)`** takes percent from 50 to 75, as everything else does: 50 is straight, 66 a triplet. 0 to 48 are still FL's own ticks.
+- **`fl_mix(action="listen")` hears FL Studio alone** on Windows 10 (2004) and later. Set `FL_MCP_LISTEN_DEVICE` to an output device to record that one as before.
+- **`fl_audio(action="arc")` without times** finds the sections in the audio, where it was refused.
+- **`genre` of `fl_library` and `fl_audio` is free text**, and an unknown one is refused by the tool with the list. `fl_produce` keeps its list of values, now 37.
+- **A time signature that FL cannot hold is refused.** It was changed to the nearest one.
+- **An error says what went wrong.** Failures that nobody had foreseen came as "Error executing tool" alone.
+- **The bass of trap, hicaz trap, drill, reggaeton and phonk** has its target at -8 dBFS in plans and in `fl_mix(action="balance")`, where it was -6.
+- **The same `seed` gives another song and lead melody than in 0.7.1** (and earlier builds of this release), because lead phrasing now adds genre-aware phrase-end breaths with joined vocal/makam/spatial notes, verbatim third-phrase returns on matching hook/drop chords, question/answer contour variations, and counterpoint checks against parallel fifths/octaves and long parallel runs. Within one release the same `seed` stays deterministic, and a plan that was already saved keeps its notes.
+- **`fl_notes` refuses notes for another roll while notes wait** that the script in FL has not taken yet. They were lost before. `clear="queue"` drops them.
+- **A render into an `out_dir` that holds a file of its name is refused**, and the kept states of a plugin end at 24. Both replaced something without a word.
+- **`fl_transport(action="stop")` and `action="pause"` are errors when FL does not answer.** They pressed the space bar, which can start a song.
+- **A render waits for its turn.** Two calls that render start one FL after the other, not two at once.
+- **Controller script v12 refuses oversized lists and malformed colours instead of truncating or guessing.** `peaks`, `markers` and playlist clip `paste`/`duplicate` destinations refuse more than 64 items instead of silently dropping the rest; colours accept `#RGB` shorthand (expanded before validation) or six hexadecimal digits with at most one leading `#` (no sign, underscore, `0x` or extra `#`); and non-ratio colon strings such as `"3:12"` return no numeric value instead of `3`.
+- **Built-in mixer EQ reports clamping.** When a requested gain or frequency exceeds FL Studio's band range (±18 dB, 10–16000 Hz), the answer includes `"clamped": true`.
+
+**New settings:** `FL_MCP_ALLOWED_DIRS`, `FL_MCP_MIC`, `FL_MCP_RENDER_PRIORITY`, `FL_MCP_RENDER_TIMEOUT`.
+
+## The next release to 1.0.0
 
 Not released, so this section says what is decided and no more.
 

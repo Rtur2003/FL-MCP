@@ -363,7 +363,7 @@ async def test_library_produce_and_server_extensions(tmp_path, monkeypatch):
     from fl_mcp.music.compose import compose
 
     plan = compose("house", key="A minor", bpm=124, length="sketch", seed=1)
-    picked = produce.parse_sounds(plan, str(tpl), None, "lead=fst:MyPluck; bass=WarmSub.sf2")
+    picked = produce.parse_sounds(plan, "lead=fst:MyPluck; bass=WarmSub.sf2")[1]
     assert picked["lead"].endswith("MyPluck.fst")
     assert picked["bass"] == str(sf2_file)
     report = produce.export_flp(plan, str(tpl), sounds="lead=fst:MyPluck; bass=WarmSub.sf2")

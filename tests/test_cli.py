@@ -337,6 +337,50 @@ def test_setup_installs_checks_and_shows_what_is_left(monkeypatch, fl_home, tmp_
     assert (tmp_path / "data" / "desktop.on").is_file()
 
 
+def test_setup_takes_all_clients(monkeypatch, fl_home, tmp_path, capsys):
+    from fl_mcp import clients
+    from tests.test_bridge import FakeMido
+
+    monkeypatch.setitem(sys.modules, "mido", FakeMido([], []))
+    monkeypatch.setenv("FL_MCP_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(
+        Bridge, "call", lambda self, req: (_ for _ in ()).throw(FLError("No answer"))
+    )
+    rows = [
+        {"client": "cursor", "label": "Cursor", "ok": True, "skipped": False, "path": "c.json"},
+        {"client": "zed", "label": "Zed", "ok": False, "skipped": False, "error": "not plain"},
+        {"client": "codex", "label": "Codex CLI", "ok": True, "skipped": True, "path": None},
+    ]
+    monkeypatch.setattr(clients, "install_all", lambda *a, **kw: rows)
+
+    def setup(*more):
+        with pytest.raises(SystemExit):
+            cli.main(["setup", "--fl-dir", str(fl_home), "--client", "all", *more])
+        said = capsys.readouterr()
+        assert "could not finish" not in said.err and "No answer" in said.out
+        return said.out
+
+    out = setup()
+    assert all(f"Register with {label} " in out for label, _ in clients.CLIENTS.values())
+    out = setup("--write")
+    assert (
+        "[ok] client     registered Cursor (c.json)" in out and "[!!] client     not plain" in out
+    )
+    assert out.count("Register with") == 1 and "Register with Zed " in out
+    rows.clear()
+    assert "[!!] client     no AI client was found" in setup("--write")
+
+
+def test_doctor_names_the_command_that_adds_the_audio_extra(monkeypatch, tmp_path, capsys):
+    from fl_mcp import audio
+
+    monkeypatch.setenv("FL_MCP_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(audio, "available", lambda: False)
+    cli._extras()
+    line = next(x for x in capsys.readouterr().out.splitlines() if x.startswith("audio "))
+    assert "uv tool install --python" in line and ARCHIVE in line
+
+
 def test_setup_without_fl_data_says_so(monkeypatch, tmp_path, capsys):
     from tests.test_bridge import FakeMido
 
@@ -539,3 +583,30 @@ def test_every_command_and_flag_a_text_names_exists(monkeypatch):
         for name in re.findall(r"`fl-mcp ([a-z][\w-]*)[^`]*`", path.read_text("utf-8")):
             wrong += [] if name in commands else [f"{path.name}: {name}"]
     assert wrong == []
+
+
+def test_an_unforeseen_error_is_one_plain_sentence_with_the_next_step(monkeypatch, capsys):
+    from fl_mcp import cli
+
+    def broken(argv=None):
+        return {}["gone"]
+
+    monkeypatch.setattr(cli, "_run", broken)
+    monkeypatch.delenv("FL_MCP_DEBUG", raising=False)
+    with pytest.raises(SystemExit) as stop:
+        cli.main(["doctor"])
+    err = capsys.readouterr().err
+    assert stop.value.code == 1 and "Traceback" not in err
+    assert "fl-mcp doctor" in err and "FL_MCP_DEBUG=1" in err and "KeyError" in err
+
+
+def test_ctrl_c_ends_quietly_with_130(monkeypatch, capsys):
+    from fl_mcp import cli
+
+    def interrupted(argv=None):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "_run", interrupted)
+    with pytest.raises(SystemExit) as stop:
+        cli.main(["serve"])
+    assert stop.value.code == 130 and capsys.readouterr().err == ""

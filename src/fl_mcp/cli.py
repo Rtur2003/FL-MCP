@@ -5,6 +5,7 @@ import logging
 import os
 import platform
 import sys
+import traceback
 from pathlib import Path
 
 from fl_mcp import __version__
@@ -28,15 +29,13 @@ SUPPORT = (
 
 def _doctor() -> int:
     from fl_mcp import wine
-    from fl_mcp.bridge import SCRIPT_VERSION, Bridge, FLError, find_port
+    from fl_mcp.bridge import SCRIPT_VERSION, Bridge, FLError, find_port, list_ports
     from fl_mcp.install import diagnose_fl_midi, find_loopmidi, targets
 
     print(f"fl-mcp {__version__} | python {platform.python_version()} | {platform.platform()}")
     bridge = Bridge()
     try:
-        import mido
-
-        outs, ins = mido.get_output_names(), mido.get_input_names()
+        ins, outs = list_ports()
     except Exception as exc:
         print(f"MIDI backend: FAILED ({exc})")
         return 1
@@ -91,7 +90,17 @@ def _doctor() -> int:
 
 
 def _extras() -> None:
-    from fl_mcp import audio, desk, draft, listen, paths, render, service_daemon, telemetry
+    from fl_mcp import (
+        audio,
+        clients,
+        desk,
+        draft,
+        listen,
+        paths,
+        render,
+        service_daemon,
+        telemetry,
+    )
 
     render_status = render.status()
     mode = desk.mode()
@@ -104,7 +113,8 @@ def _extras() -> None:
         else "stopped, `fl-mcp service start` for background HTTP+UI"
     )
     print(f"user data   : {paths.fl_user_dir()}")
-    print(f"audio       : {'ok' if audio.available() else 'missing, install fl-mcp[audio]'}")
+    no_audio = f"missing: {clients.install_command('audio')}"
+    print(f"audio       : {'ok' if audio.available() else no_audio}")
     deaf = listen.missing()
     print(f"listen      : {'ok, fl_mix action=listen hears what plays' if not deaf else deaf}")
     if draft.on():
@@ -223,7 +233,7 @@ def _selftest(args: argparse.Namespace) -> int:
     from fl_mcp import selftest
     from fl_mcp.bridge import Bridge
 
-    report = selftest.run(Bridge().call, args.deep)
+    report = selftest.run(Bridge().call, args.deep, args.render)
     if args.json:
         print(json.dumps(report, indent=2))
     else:
@@ -394,7 +404,7 @@ def _onboard(args: argparse.Namespace) -> int:
 
 def _setup(args: argparse.Namespace) -> int:
     from fl_mcp import clients, desk, install, paths, service_daemon, wine
-    from fl_mcp.bridge import Bridge, FLError, find_port
+    from fl_mcp.bridge import Bridge, FLError, find_port, list_ports
 
     if getattr(args, "auto", False):
         return _onboard(args)
@@ -411,9 +421,7 @@ def _setup(args: argparse.Namespace) -> int:
     bridge = Bridge()
     pick = "FL MCP"
     try:
-        import mido
-
-        outs, ins = mido.get_output_names(), mido.get_input_names()
+        ins, outs = list_ports()
         found = find_port(outs, bridge.port) if find_port(ins, bridge.port) else None
         if found:
             text = f"port '{found}' found"
@@ -441,8 +449,25 @@ def _setup(args: argparse.Namespace) -> int:
             )
         except Exception as exc:
             steps.append(("service", False, str(exc)))
-    wrote_client = False
-    if getattr(args, "write", False):
+    left = list(clients.CLIENTS) if args.client == "all" else [args.client]
+    if getattr(args, "write", False) and args.client == "all":
+        rows = clients.install_all(
+            args.source,
+            not getattr(args, "no_audio", False),
+            transport=transport,
+            url=url,
+            only_installed=True,
+        )
+        rows = [r for r in rows if not r["skipped"]]
+        for row in rows:
+            where_txt = row.get("path") or " ".join(row.get("command", ()))
+            text = f"registered {row['label']} ({where_txt})"
+            steps.append(("client", row["ok"], text if row["ok"] else row["error"]))
+        if rows:
+            left = [r["client"] for r in rows if not r["ok"]]
+        else:
+            steps.append(("client", False, "no AI client was found on this computer"))
+    elif getattr(args, "write", False):
         try:
             res = clients.install_client(
                 args.client,
@@ -455,7 +480,7 @@ def _setup(args: argparse.Namespace) -> int:
             steps.append(
                 ("client", True, f"registered {clients.CLIENTS[args.client][0]} ({where_txt})")
             )
-            wrote_client = True
+            left = []
         except (OSError, ValueError, RuntimeError) as exc:
             steps.append(("client", False, str(exc)))
     for name, ok, text in steps:
@@ -465,15 +490,15 @@ def _setup(args: argparse.Namespace) -> int:
         "controller type to 'FL MCP' and enable it; under Output select the same port and give it "
         "the same port number. Then:\n"
     )
-    where, text = clients.snippet(
-        args.client,
-        args.source,
-        not getattr(args, "no_audio", False),
-        transport=transport,
-        url=url,
-    )
-    if not wrote_client:
-        print(f"Register with {clients.CLIENTS[args.client][0]} ({where}):\n{text}\n")
+    for name in left:
+        where, text = clients.snippet(
+            name,
+            args.source,
+            not getattr(args, "no_audio", False),
+            transport=transport,
+            url=url,
+        )
+        print(f"Register with {clients.CLIENTS[name][0]} ({where}):\n{text}\n")
     try:
         Bridge().call({"o": "ping"})
         # an answer came through the port, whatever its name is
@@ -600,6 +625,18 @@ def _licence(args: argparse.Namespace) -> int:
     return 0
 
 
+def _web_app(transport: str, host: str):
+    """The MCP server over HTTP, under the rule for Host and Origin that the service has."""
+    from mcp.server.transport_security import TransportSecuritySettings
+
+    from fl_mcp import localonly
+    from fl_mcp.server import mcp
+
+    checked = TransportSecuritySettings(enable_dns_rebinding_protection=False)
+    make = mcp.sse_app if transport == "sse" else mcp.streamable_http_app
+    return localonly.LocalOnly(make(host=host, transport_security=checked), bound=host)
+
+
 def clients_names() -> list[str]:
     from fl_mcp import clients
 
@@ -613,6 +650,32 @@ def clients_sources() -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> None:
+    try:
+        _run(argv)
+    except SystemExit:
+        raise
+    except KeyboardInterrupt:
+        raise SystemExit(130) from None
+    except Exception as exc:  # no traceback for a person who only wanted a result
+        from fl_mcp import paths
+
+        if os.environ.get("FL_MCP_DEBUG"):
+            traceback.print_exc()
+        ours = [f for f in traceback.extract_tb(exc.__traceback__) if "fl_mcp" in f.filename]
+        frame = (ours or traceback.extract_tb(exc.__traceback__))[-1]
+        detail = f" {exc}" if isinstance(exc, ValueError) and str(exc) else ""
+        if isinstance(exc, OSError) and exc.filename:
+            detail = f" Cannot use {exc.filename}: {exc.strerror or exc}."
+        print(
+            f"fl-mcp could not finish this command ({type(exc).__name__} at "
+            f"{Path(frame.filename).name}:{frame.lineno}).{detail} Run `fl-mcp doctor`, then try "
+            f"again; FL_MCP_DEBUG=1 shows the full error. Logs: {paths.logs_dir()}",
+            file=sys.stderr,
+        )
+        raise SystemExit(1) from None
+
+
+def _run(argv: list[str] | None = None) -> None:
     from fl_mcp.commerce.gate import service_url
 
     parser = argparse.ArgumentParser(
@@ -657,6 +720,12 @@ def main(argv: list[str] | None = None) -> None:
         metavar="PLUGIN",
         help="also load PLUGIN (default Fruity Balance) through FL's browser and undo it, and "
         "play the project for 4 to 12 seconds; save your project first",
+    )
+    test.add_argument(
+        "--render",
+        action="store_true",
+        help="also write a small song, render it in a hidden FL Studio and master it (about a "
+        "minute; no open FL needed)",
     )
     desktop = sub.add_parser(
         "desktop", help="let the model see and drive FL silently (stealth/polite/foreground)"
@@ -1178,7 +1247,14 @@ def main(argv: list[str] | None = None) -> None:
         if args.transport == "stdio":
             serve()
         else:
-            mcp.run(transport=args.transport, host=args.host, port=args.port)
+            import uvicorn
+
+            uvicorn.run(
+                _web_app(args.transport, args.host),
+                host=args.host,
+                port=args.port,
+                log_level=mcp.settings.log_level.lower(),
+            )
     else:
         from fl_mcp.server import serve
 

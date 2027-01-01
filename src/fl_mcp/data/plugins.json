@@ -8,6 +8,7 @@
         "soft clipper",
         "clipper",
         "maximizer",
+        "emphasis",
         "emphasizer",
         "pro-l",
         "purelimit",
@@ -20,7 +21,6 @@
         "compressor",
         "maximus",
         "squeeze",
-        "emphasis",
         "pro-c",
         "pro-mb",
         "pro-ds",
@@ -30,7 +30,10 @@
         "volumeshaper",
         "transient",
         "firepresser",
-        "combustor"
+        "combustor",
+        "soundgoodizer",
+        " pressure ",
+        " transmitter "
       ]
     ],
     [
@@ -121,6 +124,7 @@
       "pitch",
       [
         "pitcher",
+        "pitchhiker",
         "pitch shifter",
         "newtone",
         "newtime",

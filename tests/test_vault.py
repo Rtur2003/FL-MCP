@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from pathlib import Path
 
 import pytest
 from mcp import Client
@@ -266,3 +267,20 @@ def test_a_file_that_came_in_half_is_fetched_again(tmp_path, monkeypatch):
     assert vault.download("soundfonts", fetcher=get)["downloaded"] == ["A.sf2"]
     assert dest.read_bytes() == font and [f.name for f in dest.parent.iterdir()] == ["A.sf2"]
     assert vault.download("soundfonts", fetcher=offline)["skipped"] == ["A.sf2"]
+
+
+def test_a_sample_that_ran_out_of_disk_is_not_kept_as_a_file(tmp_path, monkeypatch):
+    wav = b"RIFF" + bytes(4000)
+    dest = tmp_path / "Kick.wav"
+    real_write = Path.write_bytes
+
+    def full_disk(self, data):
+        real_write(self, data[: len(data) // 2])
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(Path, "write_bytes", full_disk)
+    assert vault._fetch_wavs([("Kick", "u", dest)], lambda url: wav, False)[0] == []
+    assert not dest.exists() and list(tmp_path.iterdir()) == []
+    monkeypatch.setattr(Path, "write_bytes", real_write)
+    assert vault._fetch_wavs([("Kick", "u", dest)], lambda url: wav, False)[0] == ["Kick"]
+    assert dest.read_bytes() == wav

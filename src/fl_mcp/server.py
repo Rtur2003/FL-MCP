@@ -12,6 +12,7 @@ import re
 import secrets
 import threading
 import time
+import traceback
 from collections.abc import AsyncIterator
 from importlib import resources
 from pathlib import Path
@@ -19,25 +20,33 @@ from typing import Annotated, Any, Literal
 
 import anyio
 from mcp.server import MCPServer
-from mcp.server.mcpserver import Image
+from mcp.server.mcpserver import Audio, Context, Image
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.tools import Tool
+from mcp.shared.exceptions import MCPError
 from mcp.types import ToolAnnotations
 from pydantic import BeforeValidator, ConfigDict, Field, model_validator
 from pydantic_core import PydanticCustomError
 
 from fl_mcp import (
     __version__,
+    abtest,
     atlas,
     audio,
+    audition,
+    automix,
+    breed,
     chain,
     chop,
+    clip,
     desk,
     draft,
+    finish,
     flp,
     flpdiff,
     guides,
     hum,
+    jobs,
     knobs,
     library,
     listen,
@@ -45,6 +54,9 @@ from fl_mcp import (
     mastering,
     mixing,
     notebook,
+    oneshot,
+    patches,
+    picture,
     popupkeys,
     produce,
     render,
@@ -52,15 +64,27 @@ from fl_mcp import (
     separate,
     sidechain,
     telemetry,
+    transcribe,
     uiload,
     units,
+    versions,
+    vocal,
 )
+from fl_mcp import deliver as delivery
 from fl_mcp import sections as sectioned
 from fl_mcp.bridge import Bridge, FLError
 from fl_mcp.commerce import Gate, LicenseError, Spend
-from fl_mcp.music import GENRES, compose, theory
+from fl_mcp.music import GENRES, compose, moves, theory
 from fl_mcp.music.genres import BASE_MIX
-from fl_mcp.paths import data_dir, notes_dir, read_json, unused
+from fl_mcp.paths import (
+    allowed,
+    allowed_dirs,
+    data_dir,
+    fl_folder,
+    notes_dir,
+    read_json,
+    unused,
+)
 
 INSTRUCTIONS = (
     "Controls the FL Studio running on this computer through the FL MCP controller script "
@@ -71,7 +95,7 @@ INSTRUCTIONS = (
     "changes clips and automation points in the project file and loads it again. To make music "
     "fast use "
     "fl_produce: one call builds a genre-aware song plan, writes drums into the Channel Rack and "
-    "exports a MIDI file with everything (and a ready .flp when given a template project). fl_mix "
+    "exports a MIDI file with everything; action=flp writes a ready .flp with sounds. fl_mix "
     "measures while the project plays (peaks, loudness, each track alone, how far a sidechain "
     "ducks) and balances levels. Melodies and chords reach the piano "
     "roll through fl_notes (the user runs Tools > Scripting > FL MCP once). Inspect with "
@@ -98,9 +122,34 @@ gate = Gate()
 Beats = Annotated[float, Field(ge=0)]
 Index = Annotated[int, Field(ge=0)]
 Genre = Literal[tuple(GENRES)]  # type: ignore[valid-type]
+AnyGenre = Annotated[str | None, Field(description="as in fl_produce")]
 _PROBE_CACHE: dict[tuple[Any, ...], dict[str, Any]] = {}
 _FEED: dict[str, int | None] = {"epoch": None}  # the last change epoch this process has read
 _FEED_SILENT = {"until": 0.0}
+
+
+def _genre(name: str | None) -> str | None:
+    """The key of a genre from its key or its name, as in `Drum & bass`."""
+    if not name:
+        return None
+
+    def plain(text: str) -> str:
+        return re.sub(r"[\W_]+", "", text.lower().replace("&", "and"))
+
+    if plain(name) in (exact := {plain(key): key for key in GENRES}):
+        return exact[plain(name)]
+    named = [key for key, g in GENRES.items() if plain(name) and plain(name) in plain(g.name)]
+    if len(named) == 1:
+        return named[0]
+    raise ToolError(f"unknown genre {name!r}; one of {', '.join(GENRES)}")
+
+
+def _spelled(name: Any) -> Any:
+    """What `_genre` finds for it; what is no genre stays, for the error that lists them all."""
+    try:
+        return _genre(name) if isinstance(name, str) else name
+    except ToolError:
+        return name
 
 
 def _is_readonly() -> bool:
@@ -110,6 +159,7 @@ def _is_readonly() -> bool:
 
 
 _APPLYING: contextvars.ContextVar[bool] = contextvars.ContextVar("fl_mcp_applying", default=False)
+_CALL: contextvars.ContextVar[Context | None] = contextvars.ContextVar("fl_mcp_call", default=None)
 
 
 def _require_writable(action: str, *, stage: bool = True) -> None:
@@ -351,7 +401,7 @@ async def fl_transport(
         return _out(await _fl({"o": "tr", "a": action, "v": value}))
     except ToolError as exc:
         if (
-            action in ("play", "pause", "stop")
+            action == "play"  # the key also stops a song, and starts one that stop was meant for
             and os.name == "nt"
             and "no answer" in str(exc).lower()
         ):
@@ -360,7 +410,13 @@ async def fl_transport(
             hwnd, title = await _thread(capture.find_fl_window)
             if hwnd and await _thread(capture.toggle_play_space, hwnd):
                 return _out(
-                    {"fallback": "win32_space", "action": action, "hwnd": hwnd, "title": title}
+                    {
+                        "fallback": "win32_space",
+                        "action": action,
+                        "hwnd": hwnd,
+                        "title": title,
+                        "note": "the space bar was pressed: a song that played has stopped",
+                    }
                 )
         raise
 
@@ -444,30 +500,25 @@ async def fl_steps(
     pitch: Annotated[int | None, Field(ge=0, le=127, description="MIDI note for 'on'")] = None,
     length: Annotated[int, Field(ge=1, le=256, description="steps to report")] = 16,
     grid: Annotated[
-        str | None, Field(description="velocities 'z.o.|x.z.' (. 0-9 a-z), '*4' tiles")
+        str | None, Field(description="velocities 'z.o.|x.z.' (. 0-9 a-z), '*4' tiles, or 5/16")
     ] = None,
-    swing: Annotated[int, Field(ge=0, le=48, description="off-16th swing ticks")] = 0,
+    swing: Annotated[float, Field(ge=0, le=75, description="50 straight, 66 triplet")] = 0,
 ) -> str:
     """Step sequencer of one channel. Pass on/off/clear, or grid with swing. Returns active
     steps and a strip per bar."""
     if clear or on or off or grid is not None:
         _require_writable("edit steps")
     if grid is not None:
-        raw_grid = grid.strip()
-        if "*" in raw_grid:
-            base_g, _, rep_s = raw_grid.rpartition("*")
-            if rep_s.strip().isdecimal():
-                reps = max(1, min(16, int(rep_s.strip())))
-                raw_grid = base_g * reps
-        clean = re.sub(r"[\s|-]+", "", raw_grid).lower()
-        if (
-            not clean
-            or len(clean) > 512
-            or any(ch not in ".0123456789abcdefghijklmnopqrstuvwxyz" for ch in clean)
-        ):
-            raise ToolError("grid must be 1..512 characters of . 0-9 a-z (spaces/| allowed)")
+        # percent, as everywhere else; up to 48 it is FL's own unit
+        shift = produce.shift_ticks(swing) if swing > 48 else round(swing)
+        try:
+            clean = moves.grid(grid)
+        except ValueError as exc:
+            raise ToolError(str(exc)) from None
         pat = pattern or (await _fl({"o": "status"}))["pat"]
-        res = await _fl({"o": "grid", "c": channel, "p": pat, "g": clean, "sw": swing})
+        if swing and not shift:  # a step that is on already would keep its old shift
+            await _fl({"o": "steps", "c": channel, "p": pat, "clear": 1})
+        res = await _fl({"o": "grid", "c": channel, "p": pat, "g": clean, "sw": shift})
         readback = await _fl(
             {"o": "steps", "c": channel, "p": pat, "n": min(256, max(length, len(clean)))}
         )
@@ -492,7 +543,21 @@ async def fl_steps(
 
 
 _NOTE_EXTRA_KEYS = frozenset(
-    {"color", "c", "slide", "porta", "pan", "release", "rel", "fcut", "fres", "pitchofs", "repeats"}
+    {
+        "color",
+        "c",
+        "slide",
+        "porta",
+        "pan",
+        "release",
+        "rel",
+        "fcut",
+        "fres",
+        "pitchofs",
+        "repeats",
+        "muted",
+        "group",
+    }  # fmt: skip
 )
 
 
@@ -593,9 +658,22 @@ def _exported_notes(state: Any) -> list[list[Any]]:
 
 def _queue_notes(folder: Path, payload: dict[str, Any]) -> None:
     """Leave notes for the piano roll script: in a file, and in the script itself for an FL that
-    does not let it read the file."""
+    does not let it read the file. Notes that wait there for another roll are not written over."""
     from fl_mcp import install
 
+    try:
+        waits, done = _read_json(folder / "inbox.json"), _read_json(folder / "state.json")
+    except ValueError:
+        waits = done = None
+    # an FL that cannot write state.json never says that notes have arrived
+    if isinstance(waits, dict) and isinstance(done, dict) and waits.get("serial") is not None:
+        at = waits.get("at")
+        if waits["serial"] != done.get("serial") and at and at != payload.get("at"):
+            raise ToolError(
+                f"{len(waits.get('notes') or [])} notes still wait for channel {at[0]}, pattern "
+                f"{at[1]}: run Tools > Scripting > FL MCP in that roll first, or drop them with "
+                "fl_notes clear=queue"
+            )
     _write_json(folder / "inbox.json", payload)
     install.bake_piano_roll_script(payload, None, folder)
 
@@ -619,7 +697,10 @@ async def fl_notes(
     delete: Annotated[list[list[float]] | None, Field(description="[midi] or [midi,start]")] = None,
     transform: Annotated[
         str | None,
-        Field(description="'humanize=10,swing=60,transpose=-2,snap=A minor,legato,ratchet=3'"),
+        Field(
+            description="'humanize=10,swing=60,transpose=-2,snap=A minor,legato,ratchet=3,arp=up,"
+            "strum,rhythm=5/16,bass=walk,voicelead,groove=loop.wav'"
+        ),
     ] = None,
     clear: Literal["roll", "queue"] | None = None,
     replace: Annotated[bool, Field(description="clear old notes first")] = False,
@@ -688,13 +769,13 @@ async def fl_notes(
         rows, replace_flag = _exported_notes(exported), True
     if transform and rows:
         try:
-            rows = theory.transform_notes(rows, transform)
+            rows = await _thread(theory.transform_notes, rows, transform)
         except ValueError as exc:
             raise ToolError(str(exc)) from None
     del_rows = [_delete_spec(d) for d in (delete or [])]
     given = len(rows)
     rows = _one_per_place(rows)
-    joined = {"joined": given - len(rows)} if given > len(rows) else {}
+    joined: dict[str, Any] = {"joined": given - len(rows)} if given > len(rows) else {}
     if preview:
         if not rows:
             raise ToolError("preview needs notes or chords")
@@ -729,6 +810,11 @@ async def fl_notes(
         raise ToolError(
             f"the last export is of channel {of[0]}, pattern {of[1]}, not of channel {here[0]}, "
             f"pattern {here[1]}: run Tools > Scripting > FL MCP in this roll first"
+        )
+    if exported and "at" not in exported:
+        joined["note"] = (
+            "the export does not say which roll it is of: these notes replace those of channel "
+            f"{here[0]}, pattern {here[1]}, once the script runs there"
         )
     payload: dict[str, Any] = {
         "at": here,
@@ -784,7 +870,11 @@ async def fl_param(
     value: Annotated[float | None, Field(description="0-1 for 'param'")] = None,
     real: Annotated[str | None, Field(description="'-6 dB', '2.5 kHz', '120 ms', '4:1'")] = None,
     settings: Annotated[
-        str | None, Field(description="'Threshold=-18 dB, Ratio=4:1, Gain=0.6' (0-1 or real)")
+        str | None,
+        Field(
+            description="'Threshold=-18 dB, Ratio=4:1, Gain=0.6' or mutate=0.1, keep=name, "
+            "blend=0.5:name, back=name"
+        ),
     ] = None,
     preset: Annotated[str | None, Field(description="name, or +1 / -1")] = None,
     start: Annotated[int, Field(ge=0)] = 0,
@@ -798,6 +888,9 @@ async def fl_param(
     where: dict[str, Any] = {"t": target, "i": index, "s": slot}
     req: dict[str, Any] = {"o": "param", **where}
     p_key = param.strip().lower() if param is not None else ""
+    if settings and (patch := patches.asked(settings)):
+        _require_writable("execute 'param'")
+        return _out(await _thread(patches.run, bridge.call, where, *patch, find))
     if settings:
         try:
             items = units.parse_settings(settings)
@@ -864,23 +957,51 @@ async def fl_param(
     return _out(out)
 
 
+async def _presets(query: str, like: str | None, limit: int) -> dict[str, Any]:
+    """Presets by name; with a sound to match or a description behind a ':', by how they sound."""
+    names, described, sound = query.partition(":")
+    breeds = like and sound.strip().lower() == breed.WORD
+    if not like and not described:
+        found = await _thread(library.list_presets, query, None, limit)
+        cols = ["name", "plugin", "kind", "path"]
+        return {"cols": cols, "rows": [[p.get(c, "") for c in cols] for p in found]}
+    _require_writable("play presets in a hidden FL Studio", stage=False)
+    if not like:
+        await _thread(audition.wishes, sound)
+    found = await _thread(library.list_presets, names, "generator", 400)
+    if not found:
+        raise ToolError(f"no generator preset has {names.strip()!r} in its name, plugin or folder")
+    what = like or sound
+    key = ("audition", names.strip().lower(), what, limit, breeds)
+    if breeds:
+        return await _long(key, lambda: breed.design(found, what))
+    hear = audition.by_sound if like else audition.by_words
+    return await _long(key, lambda: hear(found, what, limit))
+
+
 async def fl_library(
     action: Literal["scan", "find", "similar", "kit", "plugins", "info"],
     role: Annotated[
-        str | None, Field(description="kick,snare,hat (CSV ok) bass fx chords pad lead")
+        str | None, Field(description="kick,snare,hat (CSV ok) bass fx pad lead preset")
     ] = None,
-    genre: Genre | None = None,
-    query: Annotated[str | None, Field(description="words in name or folder")] = None,
+    genre: AnyGenre = None,
+    query: Annotated[
+        str | None, Field(description="words in name or folder; ': short dark' by sound")
+    ] = None,
     path: Annotated[str | None, Field(description="info/similar: sample file")] = None,
     limit: Annotated[int, Field(ge=1, le=50)] = 10,
 ) -> str:
     """Samples and plugins on disk. scan indexes them; find ranks by name and sound; similar by
     closeness to path; kit picks a genre drum kit; plugins ranks installed plugins by what they
-    do (query='warm tape', role=effect|generator|reverb..)."""
+    do (query='warm tape', role=effect|generator|reverb..). role=preset plays presets:
+    query='bell: dark short', 'kepler: design'."""
+    genre = _genre(genre)
     if action == "scan":
         _require_writable("rebuild library index", stage=False)
         await _thread(atlas.scan, True)
         return _out(await _thread(library.scan, 45.0))
+    if role == "preset" and action in ("find", "plugins", "similar"):
+        return _out(await _presets(query or "", path if action == "similar" else None, limit))
     if action == "similar":
         if not path:
             raise ToolError("similar needs path")
@@ -910,14 +1031,6 @@ async def fl_library(
                     "rows": [[s["name"], s["k"], s["p"]] for s in sfs],
                 }
             )
-        if role == "preset":
-            presets = await _thread(library.list_presets, query, None, limit)
-            return _out(
-                {
-                    "cols": ["name", "kind", "format", "path"],
-                    "rows": [[p["name"], p["kind"], p["format"], p["path"]] for p in presets],
-                }
-            )
         return _out(await _thread(atlas.search, query, role, limit))
     if action == "info":
         if not path:
@@ -930,6 +1043,23 @@ async def fl_library(
         return _out(
             {"kit": {r: [c["p"], c["k"], c["score"]] for r, c in picked.items()}, "sounds": sounds}
         )
+    names, described, sound = (query or "").partition(":")
+    if described:
+        got = await _thread(library.find_by_words, role, genre, names, sound, limit)
+        facts = ["dur", "decay_ms", "zcr_hz", "low", "attack_ms", "punch", "noise", "width", "note"]
+        heard: dict[str, Any] = {
+            "cols": ["path", "pack", "score", *facts],
+            "rows": [
+                [s["p"], s["k"], round(s["score"], 2), *(s["f"].get(k) for k in facts)]
+                for s in got["rows"]
+            ],
+            "compared": got["compared"],
+        }
+        if got["unmeasured"]:
+            heard["note"] = f"{got['unmeasured']} samples not measured yet: call again to go on"
+        elif not got["rows"]:
+            heard["note"] = f"no {role or ''} sample has {names.strip()!r} in its name or folder"
+        return _out(heard)
     found = await _thread(library.find, role, genre, query, limit)
     cols = ["path", "pack", "score", "dur", "decay_ms"]
     rows = [
@@ -943,31 +1073,69 @@ async def fl_library(
     return _out(out)
 
 
-def _render_blocking(
-    flp: str | Path,
-    fmt: str,
-    *,
-    always_copy: bool = False,
-    out_dir: str | None = None,
-    keep: bool = True,
-    split_mixer: bool = False,
-) -> dict[str, Any]:
-    try:
-        sig = inspect.signature(render.render)
-    except (TypeError, ValueError):
-        return render.render(flp, fmt)
-    kwargs: dict[str, Any] = {}
-    if always_copy and "always_copy" in sig.parameters:
-        kwargs["always_copy"] = True
-        if "isolate" in sig.parameters:
-            kwargs["isolate"] = True
-    if out_dir is not None and "out_dir" in sig.parameters:
-        kwargs["out_dir"] = out_dir
-    if not keep and "keep" in sig.parameters:
-        kwargs["keep"] = False
-    if split_mixer and "split_mixer" in sig.parameters:
-        kwargs["split_mixer"] = True
-    return render.render(flp, fmt, **kwargs)
+async def _render(project: str | Path, kind: str, work: Any, **how: Any) -> Any:
+    """Hidden renders of a project as a job; the same work on the same project, unchanged and with
+    the same options, is done once however often the client asks."""
+    file = Path(project).expanduser().resolve()
+    saved = file.stat().st_mtime_ns if file.is_file() else 0
+    key = (work.__name__, kind, str(file), saved, *sorted((k, str(v)) for k, v in how.items()))
+    return await _long(key, lambda: work(file, **how))
+
+
+def _render_into(project: Path, by: Any, fmt: str, out_dir: str | None, **how: Any) -> Any:
+    there = Path(out_dir).expanduser() / f"{project.stem}.{fmt}" if out_dir else None
+    if there is not None and there.exists():  # FL would replace it without a question
+        raise ValueError(
+            f"{there} is there already and stays: pass another out_dir, or none for a new folder"
+        )
+    return by(project, fmt=fmt, out_dir=out_dir, **how)
+
+
+_PARTS = ("picture", "hear", "pack", *delivery.PARTS)
+
+
+def _parts(ops: str | None, stems: bool) -> set[str]:
+    """What ops asks a render for besides the mix."""
+    text = clip.WORD.sub("hear", (ops or "").lower())
+    parts = {word for word in re.split(r"[\s,;+]+", text) if word}
+    if stems:
+        parts.add("stems")
+    if unknown := ", ".join(sorted(parts - set(_PARTS))):
+        raise ToolError(f"render takes ops of {', '.join(_PARTS)}, not {unknown}")
+    alone = {"loop", "stems", "picture", "hear"}
+    if "pack" not in parts and (extra := ", ".join(sorted(parts - alone))):
+        raise ToolError(f"{extra} comes with a delivery: ops='pack {' '.join(sorted(parts))}'")
+    return parts
+
+
+def _project_file(project: str | None, fmt: str, out_dir: str | None) -> dict[str, Any]:
+    """The MIDI or the package of a saved project, which need no FL Studio."""
+    file = project or render.newest_project()
+    if not file:
+        raise ValueError("no project: save it in FL (Ctrl+S) and call again, or pass project")
+    source = Path(file).expanduser()
+    out = unused(Path(out_dir or data_dir() / "exports").expanduser() / f"{source.stem}.{fmt}")
+    if fmt == "mid":
+        return delivery.song_midi(source, out)
+    return delivery.project_zip(source, out)
+
+
+async def _shown(
+    out: dict[str, Any],
+    ops: str | None,
+    path: str,
+    target: float | None = None,
+    reference: str | None = None,
+) -> Any:
+    """The answer, with the picture and the sound of the file when `ops` names them."""
+    more: list[Any] = []
+    if "picture" in (ops or "").lower():
+        png = await _thread(picture.draw, path, target, reference)
+        more.append(Image(data=png, format="png"))
+    if ops and clip.wanted(ops):
+        made, out["sound"] = await _thread(clip.cut, path, reference, ops)
+        more += [Audio(data=mp3, format="mp3") for mp3 in made]
+    return [_out(out), *more] if more else _out(out)
 
 
 def _section_time(text: str) -> float:
@@ -1034,14 +1202,17 @@ async def fl_audio(
         "status",
     ] = "analyze",
     path: Annotated[
-        str | None, Field(description="audio file, or stem folder/list; default latest export")
+        str | None,
+        Field(description="audio file, 'mic 8', or stem folder/list; default latest export"),
     ] = None,
-    project: Annotated[str | None, Field(description="render: .flp; default just saved")] = None,
+    project: Annotated[
+        str | None, Field(description="render/master: .flp; default just saved")
+    ] = None,
     reference: Annotated[
-        str | None, Field(description="compare/masking: other file; arc: secs")
+        str | None, Field(description="compare/masking: other file; arc: secs or none")
     ] = None,
     fmt: Literal["wav", "mp3", "ogg", "flac", "mid", "zip"] = "wav",
-    genre: Genre | None = None,
+    genre: AnyGenre = None,
     target: Annotated[
         float | None, Field(ge=-30, le=0, description="LUFS; default the genre's or -14")
     ] = None,
@@ -1051,11 +1222,12 @@ async def fl_audio(
     ops: Annotated[
         str | None,
         Field(
-            description="chop: 'slice grid=1/8; order 0 3 2r'; transcribe: 'hum grid=1/16' or "
-            "grid=off"
+            description="chop: 'slice grid=1/8; order 0 3 2r' or 'make 808 note=F1'; transcribe: "
+            "drums|groove|chords|bass|hum; render: loop|pack; master: mix; compare: ab; any: "
+            "picture|hear"
         ),
     ] = None,
-    bpm: Annotated[float | None, Field(description="chop/hum: tempo")] = None,
+    bpm: Annotated[float | None, Field(description="tempo of path")] = None,
     sections: Annotated[
         str | None,
         Field(
@@ -1063,21 +1235,24 @@ async def fl_audio(
             "'0:Verse,30:Chorus' or a .flp with markers"
         ),
     ] = None,
-) -> str:
-    """analyze: LUFS/TP/crest/stereo/spectrum/advice; render: export the project; compare: vs
-    reference; transcribe: BPM+key, with ops='hum' one hummed or sung voice as fl_notes rows
-    (fmt=mid: file too); separate: song into drums/bass/other/vocals files; masking: which stem
-    hides which, with EQ moves, or vocal path vs backing reference; arc:
-    per-section LUFS; stems: stem balance; master: limiter; chop:
-    slice/reorder/stutter/gate/stretch (sample guide)."""
+) -> Any:
+    """analyze: LUFS/TP/crest/stereo/spectrum/faults/advice; render: export the project; compare: vs
+    reference; transcribe: BPM+key, or what ops names (fmt=mid: file too); separate: song into
+    drums/bass/other/vocals files; masking: which stem hides which, with EQ moves, or vocal path
+    vs backing reference; arc: per-section LUFS; stems: balance; master: limiter; chop: cut or
+    make a sample (sample guide)."""
     if action == "status":
         return _out({"analysis": audio.available(), **await _thread(render.status)})
     if action == "chop":
+        if (ops or "").lower().split()[:1] == ["make"]:
+            _require_writable("write a sample", stage=False)
+            return _out(await _thread(oneshot.run, ops, bpm, out_dir))
         if not path:
             raise ToolError("chop needs path: the loop or sample to cut")
         if not ops:
             raise ToolError("chop needs ops, e.g. 'slice grid=1/8; order 0 0 3 2r' (sample guide)")
         return _out(await _thread(chop.run, path, ops, bpm, out_dir))
+    genre = _genre(genre)
     goal = target if target is not None else (GENRES[genre].lufs if genre else None)
     if action == "compare":
         if not reference:
@@ -1085,20 +1260,34 @@ async def fl_audio(
         mine = path or await _thread(render.newest_audio)
         if not mine:
             raise ToolError("compare needs path: no audio was exported recently")
+        if "ab" in (ops or "").lower().split():
+            if out_dir:
+                _require_writable("write the two versions", stage=False)
+            out = await _thread(abtest.ab, mine, reference, out_dir)
+            return await _shown(out, ops, mine, None, reference)
         if not sections:
-            return _out(await _thread(audio.compare, mine, reference))
+            out = await _thread(audio.compare, mine, reference)
+            return await _shown(out, ops, mine, None, reference)
         mix_side, _, ref_side = sections.partition("|")
         marks = [await _thread(_section_side, side) for side in (mix_side, ref_side)]
         return _out(await _thread(sectioned.compare, mine, reference, *marks))
     if action == "transcribe":
+        took = {}
+        if take := re.fullmatch(_MIC, (path or "").strip().lower()):
+            _require_writable("record the microphone", stage=False)
+            seconds = min(60.0, max(1.0, float(take[1] or 10)))
+            took = {"recording": await _thread(listen.microphone, seconds)}
+            path = took["recording"]["file"]
         mine = path or await _thread(render.newest_audio)
         if not mine:
             raise ToolError("transcribe needs path: no audio was exported recently")
         if ops:
-            if fmt == "mid":
+            midi = fmt == "mid"
+            if midi:
                 _require_writable("write a MIDI file", stage=False)
-            return _out(await _thread(hum.run, mine, ops, bpm, fmt == "mid", out_dir))
-        return _out(await _thread(audio.transcribe, mine))
+            read = transcribe.run if ops.lower().strip() in transcribe.READERS else hum.run
+            return _out({**await _thread(read, mine, ops, bpm, midi, out_dir), **took})
+        return _out({**await _thread(audio.transcribe, mine), **took})
     if action == "separate":
         _require_writable("write stems", stage=False)
         mine = path or await _thread(render.newest_audio)
@@ -1122,8 +1311,8 @@ async def fl_audio(
         mine = path or await _thread(render.newest_audio)
         if not mine:
             raise ToolError("arc needs path: no audio was exported recently")
-        secs = _parse_sections(reference) if reference else None
-        return _out(await _thread(audio.section_arc, mine, secs))
+        secs = await _thread(_section_side, reference or "")
+        return _out(await _thread(sectioned.arc, mine, secs))
     if action == "stems":
         target_stems: Any
         if path:
@@ -1134,13 +1323,27 @@ async def fl_audio(
                 raise ToolError("stems needs path: folder of split-mixer stems")
             target_stems = Path(mine).parent
         return _out(await _thread(audio.stem_balance, target_stems))
+    if action == "master" and project:
+        _require_writable("master a copy of the project", stage=False)
+        aim = goal if goal is not None else audio.STREAMING_LUFS
+        options = {"target": aim, "ceiling": ceiling, "reference": reference}
+        words = (ops or "").lower().split()
+        if "mix" in words:
+            wishes = " ".join(w for w in words if w not in ("mix", "master"))
+            options = {
+                "genre": genre, "wishes": wishes, "master": options if "master" in words else None
+            }  # fmt: skip
+        elif words:
+            raise ToolError("master knows ops='mix' (levels and cuts only) and 'mix master'")
+        work = automix.mix if "mix" in words else finish.master
+        return _out(await _render(project, "master", work, out_dir=out_dir, **options))
     if action == "master":
         _require_writable("run mastering")
         if not desk.enabled() or desk.mode() == "stealth":
             raise ToolError(
                 "master exports the open project via File > Export, which needs fl_desk in "
-                "'polite' or 'foreground' mode (fl-mcp desktop polite). Without it set the "
-                "limiter with fl_param, render with fl_audio and repeat (mix guide)"
+                "'polite' or 'foreground' mode (fl-mcp desktop polite). Without it save the "
+                "project and pass project=: a copy is mastered in a hidden FL Studio"
             )
 
         def measure() -> dict[str, Any]:
@@ -1154,7 +1357,16 @@ async def fl_audio(
     if action == "render":
         _require_writable("render audio", stage=False)
         mode = desk.mode()
-        if not project and desk.enabled() and mode == "foreground" and fmt in ("wav", "mp3"):
+        parts = _parts(ops, split_mixer)
+        if fmt in ("mid", "zip"):
+            return _out({"render": await _thread(_project_file, project, fmt, out_dir)})
+        if (
+            not project
+            and not parts
+            and desk.enabled()
+            and mode == "foreground"
+            and fmt in ("wav", "mp3")
+        ):
             target = data_dir() / "exports" / f"mix-{int(time.time())}.{fmt}"
             made = await _thread(lambda: desk.get().export(target, fmt))
         else:
@@ -1173,47 +1385,42 @@ async def fl_audio(
                         "no project to render: save it in FL (Ctrl+S) and call again, or pass "
                         "project"
                     )
-            elif fl_open:
-                if os.name == "nt" and (project or desk.enabled()) and render.find_fl() is not None:
-                    made = await _thread(
-                        _render_blocking,
-                        flp,
-                        fmt,
-                        always_copy=True,
-                        out_dir=out_dir,
-                        split_mixer=split_mixer,
-                    )
-                    made["parallel"] = True
-                    made["note"] = (
-                        "Rendered saved .flp on an isolated hidden desktop while FL Studio "
-                        "remained open (unsaved edits in FL are not included unless saved)."
-                    )
-                else:
+            else:
+                hidden = os.name == "nt" and (project or desk.enabled())
+                if fl_open and not (hidden and render.find_fl() is not None):
                     raise ToolError(
                         "FL Studio is open, and its command-line renderer starts its own copy: "
                         "save and close FL then call again, pass project= on Windows, or turn on "
                         "fl_desk to export the open project"
                     )
-            else:
-                made = await _thread(
-                    _render_blocking,
-                    flp,
-                    fmt,
-                    out_dir=out_dir,
-                    split_mixer=split_mixer,
-                )
-        if fmt in ("mid", "zip"):
-            return _out({"render": made})
-        path = made["audio"]
+                if "pack" in parts:
+                    where = out_dir or data_dir() / "exports"
+                    named = tuple(sorted(parts - {"pack", "picture", "hear"}))
+                    how: dict[str, Any] = {"parts": named, "target": goal, "ceiling": ceiling}
+                    work = delivery.pack
+                    return _out({"pack": await _render(flp, "pack", work, out_dir=where, **how)})
+                how = {"always_copy": fl_open, "out_dir": out_dir, "split_mixer": "stems" in parts}
+                work = finish.loop if "loop" in parts else render.render
+                made = await _render(flp, fmt, _render_into, by=work, fmt=fmt, **how)
+                if made.get("running"):
+                    return _out({"render": made})
+                if fl_open:
+                    made["parallel"] = True
+                    made["note"] = (
+                        "Rendered saved .flp on an isolated hidden desktop while FL Studio "
+                        "remained open (unsaved edits in FL are not included unless saved)."
+                    )
+        path = made["loop"]["audio"] if "loop" in made else made["audio"]
     path = path or await _thread(render.newest_audio)
     if not path:
         raise ToolError("no audio file: pass path, or export one from FL (File > Export) first")
-    out = await _thread(audio.report, path, goal, ceiling)
+    loops = bool(made and "loop" in made)
+    out = await _thread(lambda: audio.report(path, goal, ceiling, loops=loops))
     out["target_lufs"] = goal if goal is not None else audio.STREAMING_LUFS
     if made:
         out["render"] = made
     telemetry.update_snapshot(audio=out)
-    return _out(out)
+    return await _shown(out, ops, path, out["target_lufs"])
 
 
 _WINDOWS = Literal["mixer", "channels", "playlist", "roll", "browser"]
@@ -1432,6 +1639,48 @@ async def _thread(fn: Any, *args: Any, **kwargs: Any) -> Any:
         raise ToolError(str(exc)) from None
 
 
+def _listens(call: Context | None) -> bool:
+    """Whether the client of this call asked to hear how far it is."""
+    if call is None:
+        return False
+    meta: Any = call.request_context.meta or {}
+    return meta.get("progress_token") is not None
+
+
+async def _long(key: Any, work: Any) -> Any:
+    """Run work that can take longer than the client waits, in a job (see jobs.py).
+
+    A client that listens hears of the progress until it is done. Any other gets an answer within
+    a minute, with `running` in it when the work goes on."""
+    call = _CALL.get()
+    listens = _listens(call)
+    job = jobs.join(key, work)
+    until, told = time.monotonic() + jobs.WAIT_S, 0.0
+    try:
+        while job.is_alive():
+            await anyio.to_thread.run_sync(job.join, 1.0, abandon_on_cancel=True)
+            if not job.is_alive():
+                break
+            if call is not None:
+                told = max(told + 0.01, 100 * (job.share or 0.0))  # it may only grow
+                await call.report_progress(told, 100, job.doing or None)
+            if not listens and time.monotonic() > until:
+                jobs.leave(job)
+                return {
+                    **job.progress(),
+                    "next": "the work goes on: make the same call again for the result",
+                }
+    except BaseException:
+        jobs.leave(job, cancelled=True)
+        raise
+    try:
+        return jobs.finish(job)
+    except jobs.Stopped as exc:
+        raise ToolError(f"it was {exc}") from None
+    except (FLError, ValueError) as exc:
+        raise ToolError(str(exc)) from None
+
+
 def _find_pattern(plan: Any, ref: str) -> int:
     if ref.isdecimal() and int(ref) < len(plan.patterns):
         return int(ref)
@@ -1441,14 +1690,31 @@ def _find_pattern(plan: Any, ref: str) -> int:
     raise ToolError("pattern not found; use fl_produce action=show to see the names")
 
 
-def _build_score(template_path: str, score_path: str) -> dict[str, Any]:
+def _build_score(template: str | None, plan: str, bpm: int | None = None) -> dict[str, Any]:
+    from fl_mcp import rebuild
     from fl_mcp.flp import build_from_score
 
-    score = read_json(score_path)
+    inline = plan.lstrip().startswith("{")
+    read: dict[str, Any] = {}
+    if not inline and Path(plan).suffix.lower() in library.SAMPLE_EXT:
+        read = rebuild.score(plan, bpm)
+        score, inline = read.pop("score"), True
+    else:
+        try:
+            score = json.loads(plan) if inline else read_json(plan)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"plan is no whole JSON object: {exc}") from None
     if not isinstance(score, dict):
         raise ValueError("score json must be an object with a 'channels' list")
     out = unused(data_dir() / "exports" / f"score-{int(time.time())}.flp")
-    return build_from_score(template_path, score, out)
+    blank = not template or template.strip().lower() == "empty"
+    base = audition.stage() if blank else template
+    built = {**build_from_score(base, score, out), **read}  # type: ignore[arg-type]
+    if inline:  # kept, to be changed and built again
+        kept = out.with_suffix(".json")
+        kept.write_text(json.dumps(score, ensure_ascii=False, indent=1), encoding="utf-8")
+        built["score"] = str(kept)
+    return built
 
 
 async def fl_produce(
@@ -1468,7 +1734,7 @@ async def fl_produce(
         "show",
         "genres",
     ] = "make",
-    genre: Genre | None = None,
+    genre: Annotated[Genre | None, BeforeValidator(_spelled)] = None,
     key: Annotated[str | None, Field(description="'A minor', 'F# dorian'; default random")] = None,
     bpm: Annotated[int | None, Field(ge=40, le=220)] = None,
     length: Annotated[
@@ -1481,33 +1747,36 @@ async def fl_produce(
     plan: Annotated[
         str | None,
         BeforeValidator(_as_json),
-        Field(description="plan id; score: .json path; diff: newer .flp; edit: JSON edits"),
+        Field(
+            description="plan id; score: JSON, .json or a drum loop; diff: newer .flp, none lists "
+            "versions, 'restore 2'; edit: JSON edits"
+        ),
     ] = None,
     channels: Annotated[str | None, Field(description="'kick=0,bass=3'")] = None,
     pattern: Annotated[str | None, Field(description="queue/show: name or index")] = None,
     role: Annotated[str | None, Field(description="queue: part to send")] = None,
     template: Annotated[
-        str | None, Field(description=".flp path or 'auto'; inspect: 'list', .mid, score .json")
+        str | None,
+        Field(description=".flp or 'auto'; flp/score: none = empty; inspect: 'list', .mid, .json"),
     ] = None,
     replace_playlist: Annotated[bool, Field(description="flp: drop the template's clips")] = False,
     sounds: Annotated[
         str | None,
-        Field(description="flp: 'auto' (a kit) or 'kick=path; snare=path'"),
+        Field(description="flp: 'auto', 'kick=path; vocal=path': a song around a voice"),
     ] = None,
 ) -> str:
-    """make: plan a genre track and deliver steps, tempo, markers, pan, EQ and MIDI. From
-    template (.flp/.zip): flp builds a project, arrange grows a loop into sections and keeps
-    its melodies, score builds a JSON score. queue: a part to the piano roll. diff/audit:
-    compare/check .flp. edit: the open project's playlist clips and automation points; lists them
-    without plan."""
+    """make: plan a genre track and deliver steps, tempo, markers, pan, EQ, MIDI. From template
+    (.flp/.zip): flp builds a project, arrange grows a loop into sections, score builds a JSON
+    score. queue: a part to the piano roll. diff/audit: compare/check .flp. edit: the open
+    project's clips and automation; lists them without plan."""
     if action == "genres":
         return _out({k: [g.name, *g.bpm, g.default_scale] for k, g in GENRES.items()})
     if action == "score":
         _require_writable("build score project", stage=False)
-        if not (template and plan):
-            raise ToolError("score needs template (.flp) and plan (score .json path)")
+        if not plan:
+            raise ToolError("score needs plan: the score, its .json path or a drum loop")
         async with _spend("produce.flp") as bill:
-            built_score = await _thread(_build_score, template, plan)
+            built_score = await _thread(_build_score, template, plan, bpm)
             bill.ok("produce.flp")
         return _out(built_score)
     if action == "inspect":
@@ -1515,15 +1784,25 @@ async def fl_produce(
             raise ToolError("inspect needs template")
         return _out(await _thread(produce.inspect_flp, template))
     if action in ("diff", "audit"):
-        if not template or (action == "diff" and not plan):
+        if not template:
             raise ToolError(
-                "diff needs template (the older .flp) and plan (the newer .flp)"
+                "diff needs template (the older .flp) and plan (the newer .flp); with template "
+                "alone it lists the earlier versions of that project"
                 if action == "diff"
                 else "audit needs template: the .flp to check"
             )
         files = [str(Path(f).expanduser()) for f in ((template, plan) if plan else (template,))]
         try:
+            if action == "diff" and not plan:
+                return _out(await _thread(versions.show, files[0]))
             if action == "diff":
+                word, _, which = plan.strip().partition(" ")
+                if word == "restore":
+                    _require_writable("write a project file", stage=False)
+                    return _out(await _thread(versions.restore, files[0], which.strip() or "1"))
+                if word.isdecimal():
+                    older = str(await _thread(versions.pick, files[0], word))
+                    return _out({"from": older, **await _thread(flpdiff.diff, older, files[0])})
                 return _out(await _thread(flpdiff.diff, files[0], files[1]))
             return _out(await _thread(flpdiff.audit, files[0]))
         except (OSError, flp.FlpError) as exc:
@@ -1551,14 +1830,16 @@ async def fl_produce(
     if action in ("make", "plan") and not genre:
         raise ToolError("genre is required; see action=genres")
     if action == "flp" and not template:
-        raise ToolError("flp needs template: the path of a .flp project to build on")
+        template = "empty"
     writes_flp = bool(template) and action in ("make", "flp")
     ops = [*(["produce.compose"] if genre else []), *(["produce.flp"] if writes_flp else [])]
+    built = None if genre else await _thread(produce.load_plan, plan or "")
     async with _spend(*ops) as bill:
         if genre:
             picked = [r.strip() for r in roles.split(",") if r.strip()] if roles else None
+            voice = produce.voice_in(sounds) if writes_flp else None
             built = await _thread(
-                compose,
+                functools.partial(vocal.write, voice) if voice else compose,
                 genre,
                 key=key,
                 bpm=bpm,
@@ -1570,8 +1851,6 @@ async def fl_produce(
             )
             await _thread(produce.save_plan, built)
             bill.ok("produce.compose")
-        else:
-            built = await _thread(produce.load_plan, plan or "")
         override = await _thread(produce.parse_map, channels) if channels else None
         out: dict[str, Any] = {"plan": built.summary()}
         if action == "show":
@@ -1603,11 +1882,13 @@ async def fl_produce(
             roll = await _fl(
                 {"o": "roll", "c": state["mapping"][role], "p": state["base"] + 1 + idx}
             )
-            q_payload = {"serial": secrets.randbelow(2**31), "replace": True, "notes": rows}
-            _write_json(notes_dir() / "inbox.json", q_payload)
-            from fl_mcp import install
-
-            await _thread(install.bake_piano_roll_script, q_payload, None, notes_dir())
+            q_payload = {
+                "at": [roll["ch"], roll["pat"]],
+                "serial": secrets.randbelow(2**31),
+                "replace": True,
+                "notes": rows,
+            }
+            await _thread(_queue_notes, notes_dir(), q_payload)
             return _out(
                 {
                     "queued": len(rows),
@@ -1875,7 +2156,11 @@ async def fl_api(
             return "\n".join([*rows, "open one: fl_api module=guide query=<topic>"])
         topic = guides.find(query)
         if topic is None:
-            raise ToolError(f"no playbook matches '{query}'; topics: {', '.join(guides.TOPICS)}")
+            lines = [f"{g['topic']}: use when {g['use_when']}" for g in guides.index()]
+            raise ToolError(
+                f"no playbook matches '{query}'; say what you want in a few words, or pick one "
+                "of these and call fl_api module=guide query=<topic> again:\n" + "\n".join(lines)
+            )
         return guides.body(topic)
     if not module:
         mods = ", ".join(f"{m}({len(v)})" for m, v in api.items())
@@ -2042,14 +2327,93 @@ async def _apply_staged(anyway: bool = False) -> dict[str, Any]:
     return out
 
 
+_IS_PATH = re.compile(r"[A-Za-z]:|[\\/~]|\.{1,2}[\\/]")
+
+
+def _check_paths(args: dict[str, Any]) -> None:
+    """Refuse a file outside FL_MCP_ALLOWED_DIRS in any argument, also inside a list or a text such
+    as 'kick=C:/a.wav; snare=C:/b.wav'."""
+    for name, value in args.items():
+        if isinstance(value, str) and "\0" in value:
+            raise ToolError(f"{name} holds a null character")
+    if allowed_dirs() is None:
+        return
+    for name, value in args.items():
+        if not isinstance(value, str):
+            continue
+        if name in _PATH_ARGS or name in _MIXED_ARGS:
+            parts = _path_parts(name, value)
+        else:
+            parts = {p.strip() for p in (value, *re.split(r"[,;|=\"\n]", value))}
+            parts = [
+                p for p in parts if _IS_PATH.match(p) or (p and len(p) < 400 and os.path.exists(p))
+            ]
+        for part in parts:
+            try:
+                allowed(part)
+            except ValueError as exc:
+                raise ToolError(str(exc)) from None
+
+
+# arguments that always name a file or folder: checked even without a slash and when missing
+_PATH_ARGS = frozenset({"path", "project", "reference", "out_dir", "template"})
+# arguments that name a file, a preset or a built-in sound: only what looks like a file
+_MIXED_ARGS = frozenset({"sounds", "plan"})
+_MIC = r"mic(?:\s+(\d+(?:\.\d+)?)\s*s?)?"  # the microphone, with seconds, instead of a file
+_NOT_FILES = frozenset({"", "auto", "empty", "none", "latest", "newest", "stage", "list", "?"})
+
+
+def _path_parts(name: str, value: str) -> list[str]:
+    """The files in a file argument: a list is split, a graft's `#channel` is dropped, and the
+    words that the tools take instead of a file (mic, auto, fst:, sf2:) are left alone. Windows
+    takes `..` back over a folder that is not there, so nothing with one is a word."""
+    mixed = name in _MIXED_ARGS
+    if mixed and value.lstrip()[:1] in ("{", "["):
+        # an inline score: only its text values that look like a file are
+        return [v for v in re.findall(r'"([^"]*)"', value) if _IS_PATH.match(v.strip())]
+    found = []
+    for part in re.split(r"[,;|=\"\n]", value):
+        part = re.sub(r"(?i)(\.flp)#[^\\/]*$", r"\1", part.strip())
+        low = part.lower()
+        if low in _NOT_FILES or re.fullmatch(_MIC, low) or fl_folder(part):
+            continue
+        if mixed and low.startswith(("fst:", "sf2:")) and ".." not in part:
+            continue
+        if mixed and not ("/" in part or "\\" in part or Path(part).suffix or os.path.exists(part)):
+            continue  # a bare name: a sample or preset from the library
+        found.append(part)
+    if mixed:  # 'kick=C:/a,b/../c.wav' is one file for the tool that reads it
+        whole = (p.partition("=")[2].strip().strip("\"'") for p in value.split(";"))
+        found += [p for p in whole if ".." in p]
+    if _IS_PATH.match(value.strip()):
+        found.append(value.strip())  # a folder may have one of these signs in its name
+    return found
+
+
+def _fault(exc: Exception) -> str:
+    """What the client reads of an error that nobody foresaw: the SDK would only say that there
+    was one."""
+    if isinstance(exc, ValueError | OSError | FLError | LicenseError) and str(exc):
+        return str(exc)
+    last = traceback.extract_tb(exc.__traceback__)[-1]
+    return (
+        f"This is a fault in FL-MCP, not in FL Studio, and the call stopped partway: "
+        f"{type(exc).__name__} {exc} ({Path(last.filename).name}:{last.lineno}). Check the project "
+        "with fl_status before the next change; then try the call with fewer options, or report "
+        "it with fl_status log=true"
+    )
+
+
 def _tracked(fn: Any) -> Any:
     """Wrap a tool handler so every MCP invocation logs incoming args and response size/errors."""
     name = fn.__name__
 
     @functools.wraps(fn)
-    async def wrapper(*args: Any, **kwargs: Any) -> Any:
+    async def wrapper(*args: Any, ctx: Context | None = None, **kwargs: Any) -> Any:
         started = time.perf_counter()
+        called = _CALL.set(ctx)
         try:
+            _check_paths(kwargs)
             try:
                 res = await fn(*args, **kwargs)
             except draft.Staged as held:
@@ -2061,9 +2425,13 @@ def _tracked(fn: Any) -> Any:
                 out_bytes=0,
                 ms=(time.perf_counter() - started) * 1000,
                 ok=False,
-                error=str(exc),
+                error=str(exc) or repr(exc),
             )
-            raise
+            if isinstance(exc, (ToolError, MCPError)):
+                raise
+            raise ToolError(_fault(exc)) from exc
+        finally:
+            _CALL.reset(called)
         if isinstance(res, str):
             out_bytes = len(res.encode("utf-8"))
         else:
@@ -2077,6 +2445,11 @@ def _tracked(fn: Any) -> Any:
         )
         return res
 
+    # the SDK fills in a parameter that is annotated as its context, and keeps it out of the schema
+    sig = inspect.signature(fn)
+    ctx = inspect.Parameter("ctx", inspect.Parameter.KEYWORD_ONLY, annotation=Context)
+    wrapper.__signature__ = sig.replace(parameters=[*sig.parameters.values(), ctx])  # type: ignore[attr-defined]
+    wrapper.__annotations__ = {**fn.__annotations__, "ctx": Context}
     return wrapper
 
 
@@ -2138,8 +2511,10 @@ def _near(word: str, names: list[str]) -> str | None:
 
 
 _READ = dict(readOnlyHint=True, destructiveHint=False, idempotentHint=True)
-_EDIT = dict(readOnlyHint=False, destructiveHint=False, idempotentHint=True)
-_ACT = dict(readOnlyHint=False, destructiveHint=False, idempotentHint=False)
+# a hint that is left out is false, except destructiveHint, which is true
+_EDIT = dict(destructiveHint=False, idempotentHint=True)
+_ACT = dict(destructiveHint=False)
+_RISK = dict(destructiveHint=True)
 
 
 PROFILES: dict[str, tuple[str, ...]] = {
@@ -2163,23 +2538,23 @@ PROFILES: dict[str, tuple[str, ...]] = {
 def _tools(with_desk: bool, profile: str | None = None) -> list[Tool]:
     tools = [
         _tool(fl_status, **_READ),
-        _tool(fl_produce, readOnlyHint=False, destructiveHint=False, idempotentHint=False),
-        _tool(fl_mix, readOnlyHint=False, destructiveHint=False, idempotentHint=False),
+        _tool(fl_produce, **_ACT),
+        _tool(fl_mix, **_ACT),
         _tool(fl_list, **_READ),
         _tool(fl_transport, **_ACT),
         _tool(fl_set, **_EDIT),
         _tool(fl_steps, **_EDIT),
         _tool(fl_notes, **_EDIT),
         _tool(fl_param, **_EDIT),
-        _tool(fl_call, readOnlyHint=False, destructiveHint=True, idempotentHint=False),
+        _tool(fl_call, **_RISK),
         _tool(fl_library, **_EDIT),
-        _tool(fl_ui, readOnlyHint=False, destructiveHint=True, idempotentHint=False),
+        _tool(fl_ui, **_RISK),
         _tool(fl_audio, **_ACT),
         _tool(fl_api, **_READ),
     ]
     prof = (profile or os.environ.get("FL_MCP_PROFILE", "full")).strip().lower()
     if with_desk and prof != "read-only":
-        tools.append(_tool(fl_desk, readOnlyHint=False, destructiveHint=True, idempotentHint=False))
+        tools.append(_tool(fl_desk, **_RISK))
     allow = PROFILES.get(prof)
     if allow:
         allowed = set(allow) | ({"fl_desk"} if with_desk and prof != "read-only" else set())
