@@ -258,3 +258,51 @@ def test_a_send_bus_is_named_and_its_share_is_in_the_whole_mix(song, renders, tm
     assert out["buses"][0]["insert"] == 5
     text = " ".join(out["notes"])
     assert "their share is in the whole mix, not in the track levels" in text
+
+
+def test_headroom_is_kept_when_every_track_already_sits_at_its_level(tmp_path, monkeypatch):
+    t = np.arange(4 * FS) / FS
+    wave = np.sin(2 * np.pi * 110 * t)
+    parts = {"Kick": (1, 0.40), "Bass": (2, 0.30), "Lead": (3, 0.25), "Pad": (4, 0.20)}
+    roles = {"Kick": "kick", "Bass": "bass", "Lead": "lead", "Pad": "pad"}
+
+    def rendered(project, fmt="wav", *, out_dir=None, split_mixer=False, only=None, **how):
+        song = Flp.open(project)
+        folder = Path(out_dir)
+        folder.mkdir(parents=True, exist_ok=True)
+        stems, whole = [], np.zeros(len(t))
+        for insert, name in render.stem_names(song, Path(project).stem).items():
+            _, amp = parts[name.rpartition("_")[2]]
+            fader = automix._fader_db(song, insert)
+            x = wave * amp * 10 ** (fader / 20)
+            whole += x
+            if only is not None and insert not in only:
+                continue
+            stems.append(folder / f"{name}.wav")
+            sf.write(stems[-1], np.stack([x, x], 1), FS, subtype="FLOAT")
+        sf.write(folder / f"{Path(project).stem}.wav", np.stack([whole] * 2, 1), FS, "FLOAT")
+        made = {"audio": str(folder / f"{Path(project).stem}.wav"), "fmt": fmt}
+        return {**made, "stems": [str(s) for s in stems]}
+
+    monkeypatch.setattr(render, "render", rendered)
+    base = tmp_path / "base.flp"
+    base.write_bytes(template(version="25.2.5.5319", sampler=True, inserts=6, clips=0))
+    sf.write(tmp_path / "s.wav", np.zeros((FS, 2)), FS)
+    channel = {"kind": "sampler", "sample": str(tmp_path / "s.wav"), "events": [[0, 4, 60, 100]]}
+    channels = [{"name": name, "insert": n, **channel} for name, (n, _) in parts.items()]
+    song = tmp_path / "song.flp"
+    flp.build_from_score(base, {"tempo": 120, "time_unit": "beats", "channels": channels}, song)
+    crest = audio.crest(np.stack([wave, wave], 1).astype("float32"), FS)
+    levels = {
+        roles[name]: 20 * math.log10(amp) - peak_shift(crest - CREST[roles[name]])
+        for name, (_, amp) in parts.items()
+    }
+    monkeypatch.setattr(automix, "levels", lambda genre=None, sung=False: dict(levels))
+    out = automix.mix(song, wishes="nocuts", out_dir=tmp_path / "out")
+    assert automix._peak_db(out["audio"]) <= automix.HEADROOM + 0.1
+
+
+def test_a_wish_with_a_plus_sign_is_read(song, renders, tmp_path):
+    out = automix.mix(song, wishes="nocuts 3=+2", out_dir=tmp_path / "out")
+    rows = {row[1]: dict(zip(out["cols"], row, strict=True)) for row in out["rows"]}
+    assert rows["Pad"]["target_db"] == pytest.approx(2.0, abs=0.1)

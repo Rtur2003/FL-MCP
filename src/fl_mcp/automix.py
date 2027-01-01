@@ -220,7 +220,9 @@ def _buses(song: Flp, tracks: list[_Track]) -> list[int]:
 
 def _targets(text: str) -> dict[int, float]:
     """`1=-8 2=-9`: insert and peak."""
-    return {int(n): float(db) for n, db in re.findall(r"(\d+)\s*=\s*(-?\d+(?:\.\d+)?)", text) if db}
+    return {
+        int(n): float(db) for n, db in re.findall(r"(\d+)\s*=\s*([+-]?\d+(?:\.\d+)?)", text) if db
+    }
 
 
 def mix(
@@ -324,7 +326,6 @@ def mix(
             with paths.scratch(Path(scratch)) as loud:
                 peak, scaled = _together(shifted, Path(loud))
                 over = max(0.0, peak - HEADROOM, _short(heard, notes) if not (turn or own) else 0.0)
-                over = over if moves else 0.0
                 if not turn and "nocuts" not in wishes:
                     index += _cut(heard, scaled, notes)
                     for t in heard:
