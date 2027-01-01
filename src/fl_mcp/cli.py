@@ -71,6 +71,7 @@ def _doctor() -> int:
         info = bridge.call({"o": "ping"})
     except FLError as exc:
         print(f"FL Studio   : {exc}")
+        _extras()
         return 1
     live_ver = int(info.get("ver") or 0)
     if live_ver < SCRIPT_VERSION:
@@ -419,7 +420,7 @@ def _setup(args: argparse.Namespace) -> int:
     except SystemExit as exc:
         steps.append(("scripts", False, str(exc)))
     bridge = Bridge()
-    pick = "FL MCP"
+    pick = bridge.port
     try:
         ins, outs = list_ports()
         found = find_port(outs, bridge.port) if find_port(ins, bridge.port) else None
@@ -485,10 +486,11 @@ def _setup(args: argparse.Namespace) -> int:
             steps.append(("client", False, str(exc)))
     for name, ok, text in steps:
         print(f"[{'ok' if ok else '!!'}] {name:<10} {text}")
+    tail = " Then:" if left else ""
     print(
         f"\nIn FL Studio: Options > MIDI Settings. Under Input, select the {pick} port, set its "
         "controller type to 'FL MCP' and enable it; under Output select the same port and give it "
-        "the same port number. Then:\n"
+        f"the same port number.{tail}\n"
     )
     for name in left:
         where, text = clients.snippet(

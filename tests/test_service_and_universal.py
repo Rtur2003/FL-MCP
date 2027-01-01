@@ -50,6 +50,24 @@ def test_fl_user_dir_env_override_and_redirected_candidates(tmp_path, monkeypatc
     assert paths.fl_user_dir() == moved
 
 
+def test_fl_user_dir_stays_isolated_when_localappdata_is_nested_under_home(tmp_path, monkeypatch):
+    monkeypatch.delenv("FL_MCP_FL_USER_DIR", raising=False)
+    fake_home = tmp_path / "sandbox_home"
+    fake_local = fake_home / "AppData" / "Local"
+    fake_local.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("USERPROFILE", str(fake_home))
+    monkeypatch.setenv("LOCALAPPDATA", str(fake_local))
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(paths, "_win_real_profile", lambda: tmp_path / "real_profile")
+    real_fl = tmp_path / "real_profile" / "Documents" / "Image-Line" / "FL Studio"
+    (real_fl / "Settings").mkdir(parents=True)
+    monkeypatch.setattr(
+        paths, "_win_user_data_candidates", lambda: ([real_fl], real_fl.parent.parent)
+    )
+    assert paths.fl_user_dir() == fake_home / "Documents" / "Image-Line" / "FL Studio"
+
+
 def test_paths_diagnostics_and_mcp_resource(tmp_path, monkeypatch):
     monkeypatch.setenv("FL_MCP_DIR", str(tmp_path / "app"))
     monkeypatch.setenv("FL_MCP_FL_USER_DIR", str(tmp_path / "fl_user"))

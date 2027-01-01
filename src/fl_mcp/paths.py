@@ -236,8 +236,31 @@ def notes_dir(fl_dir: str | Path | None = None) -> Path:
     return scripts.resolve() if scripts.is_dir() else data_dir()
 
 
+def _win_real_profile() -> Path | None:
+    """Real Windows user profile folder (CSIDL_PROFILE), independent of env overrides."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+
+        buf = ctypes.create_unicode_buffer(260)
+        if ctypes.windll.shell32.SHGetFolderPathW(None, 40, None, 0, buf) == 0 and buf.value:
+            return Path(buf.value)
+    except Exception:
+        pass
+    return None
+
+
 def _is_isolated_home(home: Path) -> bool:
     """Return True when HOME/USERPROFILE was overridden for sandboxed isolation."""
+    if sys.platform == "win32":
+        real_profile = _win_real_profile()
+        if real_profile is not None:
+            try:
+                if home.expanduser().resolve() != real_profile.resolve():
+                    return True
+            except OSError:
+                return True
     if "HOME" in os.environ and sys.platform == "win32":
         try:
             if Path(os.environ["HOME"]).expanduser().resolve() != Path.home().resolve():

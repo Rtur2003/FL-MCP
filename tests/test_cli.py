@@ -610,3 +610,42 @@ def test_ctrl_c_ends_quietly_with_130(monkeypatch, capsys):
     with pytest.raises(SystemExit) as stop:
         cli.main(["serve"])
     assert stop.value.code == 130 and capsys.readouterr().err == ""
+
+
+def test_doctor_prints_extras_even_when_fl_does_not_answer(monkeypatch, fl_home, tmp_path, capsys):
+    from tests.test_bridge import FakeMido
+
+    monkeypatch.setitem(sys.modules, "mido", FakeMido([], []))
+    monkeypatch.setenv("FL_MCP_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(paths, "fl_user_dir", lambda: fl_home)
+    monkeypatch.setattr(
+        Bridge,
+        "call",
+        lambda self, req: (_ for _ in ()).throw(FLError("No answer from FL Studio")),
+    )
+    assert cli._doctor() == 1
+    out = capsys.readouterr().out
+    assert "FL Studio   : No answer from FL Studio" in out
+    assert f"user data   : {fl_home}" in out
+    assert "audio       :" in out and "render      :" in out
+
+
+def test_setup_write_omits_dangling_then_and_uses_configured_port(
+    monkeypatch, fl_home, tmp_path, capsys
+):
+    from tests.test_bridge import FakeMido
+
+    monkeypatch.setitem(sys.modules, "mido", FakeMido([], []))
+    monkeypatch.setenv("FL_MCP_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv("FL_MCP_PORT", "Custom Port")
+    monkeypatch.setattr(
+        Bridge, "call", lambda self, req: (_ for _ in ()).throw(FLError("No answer"))
+    )
+    with pytest.raises(SystemExit) as info:
+        cli.main(["setup", "--fl-dir", str(fl_home), "--client", "claude-desktop", "--write"])
+    out = capsys.readouterr().out
+    assert info.value.code == 1
+    assert "select the Custom Port port" in out
+    assert "same port number. Then:" not in out

@@ -50,7 +50,7 @@ uv tool install --python 3.12 "fl-mcp[audio] @ https://github.com/Rtur2003/FL-MC
 fl-mcp setup --write
 ```
 
-`fl-mcp setup` copies the controller script and the piano roll script into `Documents/Image-Line/FL Studio/Settings` (on Linux, the one in the Wine prefix), checks the MIDI port, and prints the exact text that registers the server with your client. (`fl-mcp install` does only the copying; `--fl-dir` points at a user data folder elsewhere.) The `audio` extra adds numpy, scipy and soundfile for loudness analysis; leave it out for a smaller install. The `listen` extra (`fl-mcp[audio,listen]`) adds `soundcard`, which lets `fl_mix action=listen` record the output device on Windows and Linux.
+`fl-mcp setup` copies the controller script and the piano roll script into `Documents/Image-Line/FL Studio/Settings` (on Linux, the one in the Wine prefix), checks the MIDI port, and prints (or with `--write`, writes) the registration for `--client <client|all>` (default `claude-desktop`). (`fl-mcp install` does only the copying; `--fl-dir` points at a user data folder elsewhere.) The `audio` extra adds numpy, scipy and soundfile for loudness analysis; leave it out for a smaller install. The `listen` extra (`fl-mcp[audio,listen]`) adds `soundcard`, which lets `fl_mix action=listen` record the output device on Windows and Linux.
 
 **2. Loopback MIDI port**
 
