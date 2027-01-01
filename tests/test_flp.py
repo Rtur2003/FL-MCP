@@ -1170,6 +1170,37 @@ def test_looking_for_free_slots_changes_nothing():
     assert [s for _, s in back.free_slots(2)] == [0, 1, 2, 3, 5, 6, 7, 8, 9]
 
 
+def before_arrangements(version, slots=True):
+    """A project as FL 12 and older wrote it: no arrangements, so the playlist, its tracks and
+    the mixer follow the last channel. FL 11 has no events for empty effect slots either."""
+    p = Flp.parse(template(version=version, inserts=3, sampler=True))
+    gone = {flp.NEW_ARR, 241} | (set() if slots else {flp.SLOT_END})
+    p.events = [e for e in p.events if e.id not in gone]
+    second = [k for k, e in enumerate(p.events) if e.id == flp.PLAYLIST][1:]
+    p.events = [e for k, e in enumerate(p.events) if k not in second]
+    return Flp.parse(p.dumps())
+
+
+def test_a_copy_of_the_last_channel_of_an_old_project_leaves_the_mixer_out():
+    p = before_arrangements("12.3.0.72")
+    last = max(c.iid for c in p.channels())
+    start, stop = p._channel_spans()[last]
+    held = {e.id for e in p.events[start:stop]}
+    assert not held & {flp.PLAYLIST, flp.TRACK_DATA, flp.INSERT_FLAGS, flp.INIT_EVENTS}
+    inserts = p.last_insert()
+    p.add_sampler("New", "C:/new.wav", 1)
+    back = Flp.parse(p.dumps())
+    assert back.last_insert() == inserts
+    assert sum(e.id == flp.PLAYLIST for e in back.events) == 1
+    assert "New" in {c.name for c in back.channels()}
+
+
+def test_an_effect_in_a_project_of_fl_11_says_why_it_cannot_be_written():
+    p = before_arrangements("11.0.3", slots=False)
+    with pytest.raises(FlpError, match="saved by FL Studio 11.0.3.*save it once in a newer"):
+        p.set_insert_eq(1, [{"hz": 300, "db": -2}])
+
+
 def test_an_old_project_with_an_empty_playlist_has_no_event_for_it():
     """FL 11.1.1 wrote its 53 render tests without event 233; where there are clips, the event
     stands right before the tracks."""

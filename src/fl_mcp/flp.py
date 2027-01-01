@@ -570,13 +570,15 @@ class Flp:
 
     def _channel_spans(self) -> dict[int, tuple[int, int]]:
         """channel iid -> (first event, one past the last): up to the next channel, pattern list
-        or arrangement, because FL writes the pattern list in the middle of the first channel."""
+        or arrangement, because FL writes the pattern list in the middle of the first channel.
+        FL 12 and older have no arrangements: there the playlist follows the last channel."""
+        ends = (NEW_CHAN, NEW_PAT, NEW_ARR, PLAYLIST, TRACK_DATA)
         spans = {}
         for i, e in enumerate(self.events):
             if e.id != NEW_CHAN:
                 continue
             j = i + 1
-            while j < len(self.events) and self.events[j].id not in (NEW_CHAN, NEW_PAT, NEW_ARR):
+            while j < len(self.events) and self.events[j].id not in ends:
                 j += 1
             spans[struct.unpack("<H", e.data)[0]] = (i, j)
         return spans
@@ -1575,6 +1577,7 @@ class Flp:
             held.data, held.raw = state, None
             return slot
         if free is None:
+            self._ten_slots(insert)
             free = next(iter(self.free_slots(insert)), None)
         if free is None:
             raise FlpError(f"mixer insert {insert} has no free effect slot for {name}")
@@ -1597,6 +1600,11 @@ class Flp:
     def _ten_slots(self, insert: int) -> None:
         """Give an insert that FL 26.2 saved with fewer slots the ten that the others have."""
         said, at, have = self._slots_said(insert)
+        if said is None and not have:
+            raise FlpError(
+                f"this project was saved by FL Studio {self.version}, which keeps effects in "
+                "another way: save it once in a newer FL Studio"
+            )
         if said is None or have >= 10:
             return
         new = [Event(SLOT_END, struct.pack("<H", slot)) for slot in range(have, 10)]
