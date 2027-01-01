@@ -130,7 +130,7 @@
 
     body {
       display: grid;
-      grid-template: auto auto 1fr 24px / minmax(0, 1fr);
+      grid-template: auto auto 1fr minmax(24px, auto) / minmax(0, 1fr);
       height: 100vh;
       overflow: hidden;
     }
@@ -388,6 +388,7 @@
       display: inline-flex;
       align-items: center;
       gap: 5px;
+      max-width: 100%;
     }
 
     button:hover,
@@ -528,6 +529,7 @@
     .kpi .sub {
       font-family: var(--mono);
       font-size: 0.67rem;
+      font-variant-numeric: tabular-nums;
       color: var(--muted);
       overflow: hidden;
       text-overflow: ellipsis;
@@ -654,6 +656,8 @@
       text-transform: none;
       letter-spacing: 0;
       font-weight: 500;
+      min-width: 0;
+      overflow-wrap: anywhere;
     }
 
     .toolbar {
@@ -680,6 +684,8 @@
       display: flex;
       flex-direction: column;
       gap: 3px;
+      min-width: 0;
+      max-width: 100%;
     }
 
     .inline-form > .meta-note {
@@ -713,6 +719,8 @@
       align-items: center;
       gap: 6px;
       min-block-size: 28px;
+      max-width: 100%;
+      overflow-wrap: anywhere;
       font-size: 0.74rem;
       cursor: pointer;
     }
@@ -767,7 +775,7 @@
     }
 
     .findings .sev-high .sev {
-      color: var(--red);
+      color: #ff8b8e;
     }
 
     .findings .sev-med .sev {
@@ -900,6 +908,7 @@
       justify-content: space-between;
       font-family: var(--mono);
       font-size: 0.54rem;
+      font-variant-numeric: tabular-nums;
       color: var(--dim);
       line-height: 1;
       text-align: right;
@@ -1021,7 +1030,13 @@
 
     @media (max-width: 640px) {
       .ch {
-        grid-template-columns: 4px 1fr;
+        grid-template-columns: 4px minmax(0, 1fr);
+      }
+
+      .ch > :nth-child(3),
+      .ch > :nth-child(4) {
+        grid-column: 1 / -1;
+        min-width: 0;
       }
     }
 
@@ -1266,6 +1281,11 @@
       border-radius: var(--radius);
     }
 
+    .table-wrap:focus-visible {
+      outline: 2px solid var(--accent-soft);
+      outline-offset: 1px;
+    }
+
     table {
       width: 100%;
       border-collapse: collapse;
@@ -1303,6 +1323,7 @@
     .mono {
       font-family: var(--mono);
       font-size: 0.72rem;
+      font-variant-numeric: tabular-nums;
     }
 
     .badge {
@@ -1735,6 +1756,14 @@
       color: var(--text);
     }
 
+    @media (max-width: 640px) {
+      .status-bar {
+        flex-wrap: wrap;
+        padding: 4px 12px;
+        gap: 4px 10px;
+      }
+    }
+
     @media (forced-colors: active) {
 
       .pill,
@@ -1922,7 +1951,7 @@
           <button type="button" id="errOnlyBtn" aria-pressed="false">Errors Only: Off</button>
           <button type="button" class="danger" id="clearTrafficBtn">Clear</button>
         </div>
-        <div class="table-wrap">
+        <div class="table-wrap" tabindex="0">
           <table>
             <caption class="visually-hidden">MIDI bridge and MCP tool event log</caption>
             <thead>
@@ -2160,7 +2189,7 @@
             <span>MCP Clients</span>
             <button type="button" class="compact primary" id="connectAllClientsBtn">Connect All (HTTP)</button>
           </h2>
-          <div class="table-wrap" style="max-height: 260px;">
+          <div class="table-wrap" tabindex="0" style="max-height: 260px;">
             <table>
               <caption class="visually-hidden">MCP clients and registration status</caption>
               <thead>
@@ -2419,7 +2448,7 @@
               <td>${act}</td>
             </tr>`;
           }).join("");
-          $("journalBox").innerHTML = `<div class="table-wrap journal-wrap"><table class="journal">
+          $("journalBox").innerHTML = `<div class="table-wrap journal-wrap" tabindex="0"><table class="journal">
             <caption class="visually-hidden">Edits made through FL-MCP, newest first</caption>
             <thead><tr><th scope="col">No.</th><th scope="col">Edit</th><th scope="col">Undo steps</th><th scope="col">State</th><th scope="col"><span class="visually-hidden">Roll back</span></th></tr></thead>
             <tbody>${html}${marked ? "" : here}</tbody></table></div>`;
@@ -2679,7 +2708,7 @@
       const silent = (r.silent || []).length ? `<p class="meta-note">Nothing was heard from track ${r.silent.join(", ")}.</p>` : "";
       $("apartMeta").textContent = `${r.per_track_s.toFixed(1)} s each on ${r.device || "the output device"}`;
       $("apartBox").className = "";
-      $("apartBox").innerHTML = (r.rows.length ? `<div class="table-wrap apart-wrap"><table class="apart">
+      $("apartBox").innerHTML = (r.rows.length ? `<div class="table-wrap apart-wrap" tabindex="0"><table class="apart">
         <caption class="visually-hidden">Each track alone: loudness, peak and the share of its energy in seven bands, in dB</caption>
         <thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>` : "")
         + (hits ? `<ul class="apart-hits" aria-label="Crowded bands">${hits}</ul>`
@@ -3429,7 +3458,7 @@
         `<div class="tpl"><div class="tname">${esc(t.name)}</div><div class="tmeta">${esc(t.tempo)} BPM · ${esc(t.channels)} ch · ${t.sampler_ready ? "Sampler" : "MIDI"}</div><div class="tmeta mono" style="margin-top:3px;overflow:hidden;text-overflow:ellipsis">${esc(t.path)}</div></div>`
       ).join("") : '<div class="empty">No .flp templates found.</div>';
 
-      const vlt = data.vault || {};
+      const vlt = latest?.vault || {};
       const vs = vlt.summary || {};
       const vModels = vlt.models || [];
       const vAudio = vlt.audio || {};

@@ -383,3 +383,16 @@ def test_the_mixer_tab_has_a_sidechain_form():
     assert 'id="scMeasureBtn"' in panel and "measure }" in html
     assert '<label for="scSource">' in panel and '<label for="scTarget">' in panel
     assert 'action: "sidechain"' in html and "insertTracks(studio)" in html
+
+
+def test_dashboard_responsive_contrast_keyboard_and_vault_guards():
+    html = dashboard.load_html()
+    assert "const vlt = latest?.vault || {};" in html
+    assert "const vlt = data.vault" not in html
+    assert ".ch > :nth-child(3),\n      .ch > :nth-child(4) {\n        grid-column: 1 / -1;" in html
+    assert ".findings .sev-high .sev {\n      color: #ff8b8e;" in html
+    assert (
+        ".mono {\n      font-family: var(--mono);\n      font-size: 0.72rem;\n"
+        "      font-variant-numeric: tabular-nums;" in html
+    )
+    assert len(re.findall(r'class="table-wrap[^"]*"\s+tabindex="0"', html)) == 4
