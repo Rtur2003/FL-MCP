@@ -123,7 +123,7 @@ def test_what_goes_is_the_entry_that_was_named():
     assert book["notes"][2].endswith("except the reese")
     notebook.write(SONG, "[ ] rendered\n[all] rendered\nrendered")
     with pytest.raises(ValueError, match="4 lines begin with"):
-        notebook.write(SONG, "[-] 2026")
+        notebook.write(SONG, "[-] 20")
     book = notebook.write(SONG, "[-] [all] rendered\n[-] [ ] rendered")
     assert "all" not in book and "plan" not in book and len(book["notes"]) == 4
     with pytest.raises(ValueError, match="belongs to one project"):
